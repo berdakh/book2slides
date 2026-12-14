@@ -61,6 +61,28 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("test-model",preview.call_args.args[0])
             self.assertFalse((self.w.root/"course/settings.json").exists())
 
+    def test_correct_outline_numbers(self):
+        w = self.w
+        w.next.click()
+        self.wait(1)
+        w.lessons.setCurrentRow(1)
+        w.review_notes.setPlainText("Check lesson 777")
+        w.goals.setPlainText("Explain 98.42%")
+        w.lessons.setCurrentRow(0)
+        w.next.click()
+        self.wait(1)
+        self.assertEqual(w.lessons.currentRow(),1)
+        self.assertTrue(w.number_warning.isVisible())
+        self.assertIn("777",w.number_warning.toPlainText())
+        self.assertIn("98.42%",w.number_warning.toPlainText())
+        self.assertFalse((w.root/"approved.json").exists())
+        w.review_notes.clear()
+        w.goals.setPlainText("Explain the result")
+        self.assertFalse(w.number_warning.isVisible())
+        self.assertFalse(gui.load(w.root/"outline.json")["lessons"][1]["warnings"])
+        w.next.click()
+        self.wait(2)
+
     def test_coverage(self):
         from b2s_studio import Editor
         from b2s_coverage import Coverage

@@ -2,6 +2,12 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Correct outline numbers in 1.5.3
+
+If a generated lesson contains a number missing from its cited passages, Book2Slides now saves the otherwise valid outline as a draft. In **Plan**, select a lecture marked **Check numbers**. The amber panel lists the affected fields and values. Compare them with **Source passages**, then correct or remove the unsupported numbers, including any added numbering in review notes. Edits save locally. **Approve outline** checks the source again without calling the model.
+
+For CLI use, edit the flagged fields in the saved draft and run `book2slides approve` with the original chapter, draft and a new output file. Invalid source IDs, missing coverage and malformed responses still fail validation. Earlier versions discarded these rejected outlines, so a failed 1.5.2 run requires a new outline.
+
 ## Test a key and estimate costs in 1.5.2
 
 Open **Claude API** or **OpenAI API** in the top bar. Paste a key or leave the field blank to test the current key. Click **Test connection** to request the provider’s model list. This sends no textbook text and generates no tokens ($0.00 estimated generation cost). Success confirms permission to list models. Billing, quota and access to a specific generation model can still affect a request. Click **Use for session** to keep a new key in memory.

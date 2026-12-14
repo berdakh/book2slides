@@ -88,6 +88,40 @@ $$y\label{eq:x}$$
                 run(args[:-1] + [str(self.root / "new")])
         post.assert_not_called()
 
+    @patch.dict("os.environ", ANTHROPIC_API_KEY="dummy")
+    @patch("b2s_claude.post")
+    def test_repair_claude_outline_locally(self, post):
+        fixture = Offline().outline(self.blocks, "students", None)
+        lesson = fixture["lessons"][0]
+        lesson["objectives"] = ["Explain a 99.7% gain"]
+        lesson["review"] = ["See lesson 888"]
+        post.return_value = json.dumps(dict(stop_reason="end_turn",content=[
+            dict(type="text",text=json.dumps(fixture))]))
+        args = self.plan + ["--claude","claude-test"]
+        with redirect_stdout(io.StringIO()) as preview:
+            run(args)
+        with redirect_stdout(io.StringIO()) as log:
+            run(args + ["--consent",preview.getvalue().split()[-1]])
+        self.assertIn("Objective 1 · 99.7%",log.getvalue())
+        self.assertIn("Review note 1 · 888",log.getvalue())
+        draft = json.loads(self.output.read_text())
+        self.assertEqual(draft["status"],"draft")
+        lesson = draft["lessons"][0]
+        self.assertTrue(lesson["warnings"])
+        dest = self.root / "approved.json"
+        approve = ["approve",str(self.path),str(self.output),str(dest)]
+        lesson["warnings"] = []
+        self.output.write_text(json.dumps(draft))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            run(approve)
+        self.assertFalse(dest.exists())
+        lesson.update(objectives=["Explain the window"],review=[])
+        self.output.write_text(json.dumps(draft))
+        with redirect_stdout(io.StringIO()):
+            run(approve)
+        self.assertEqual(json.loads(dest.read_text())["status"],"approved")
+        post.assert_called_once()
+
     def test_reject(self):
         for key, value in [("source_ids", ["wrong"]), ("title", "99 samples"),
                            ("objectives", []), ("asset", "bogus")]:

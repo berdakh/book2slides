@@ -31,7 +31,7 @@ from b2s_models import Models, preference
 from b2s_course import atomic
 from b2s_figures import catalog, checked_path, figure_entry, place, settings, PLACEMENTS, AUTO_FLAG
 from b2s_draft import check, lesson_data, load
-from b2s_plan import encode
+from b2s_plan import encode, numbers, number_issues, update_number_warnings
 from b2s_reader import Block, select
 from b2s_layout import compose
 from pptx import Presentation
@@ -1103,13 +1103,26 @@ class Studio(QMainWindow):
         left.addWidget(label("LECTURE ORDER","eyebrow"))
         self.lessons = QListWidget()
         left.addWidget(self.lessons,1)
-        for n,l in enumerate(lessons,1):
-            self.lessons.addItem(f"{n:02}     {l['title']}")
+        passages = {b["id"]:b["text"] for b in self.outline["sources"]}
+        self.supported = [numbers(" ".join(passages[k] for k in l["source_ids"])) for l in lessons]
+        self.issues = [number_issues(l,values) for l,values in zip(lessons,self.supported)]
+        for i in range(total):
+            self.lessons.addItem(self.lesson_label(i))
         arrows = box(left,horizontal=True)
         for text,delta in (("↑   Move up",-1),("↓   Move down",1)):
             mover = button(text,lambda d=delta:self.move(d))
             mover.setDisabled(frozen)
             arrows.addWidget(mover)
+        self.number_warning = QPlainTextEdit()
+        self.number_warning.setReadOnly(True)
+        self.number_warning.setStyleSheet("color:#8b4300;background:#fff4dd;border:1px solid #edca87")
+        self.number_warning.setFixedHeight(85)
+        left.addWidget(self.number_warning)
+        left.addWidget(label("REVIEW NOTES · ONE PER LINE","eyebrow"))
+        self.review_notes = QPlainTextEdit()
+        self.review_notes.setReadOnly(frozen)
+        self.review_notes.setMaximumHeight(94)
+        left.addWidget(self.review_notes)
         right = box(body,"card",pad=20,stretch=6,gap=9)
         right.addWidget(label("LESSON DETAILS","eyebrow"))
         self.topic = QLineEdit()
@@ -1127,8 +1140,9 @@ class Studio(QMainWindow):
                 widget.setReadOnly(True)
             right.addWidget(widget,weight)
         self.lessons.currentRowChanged.connect(self.show_lesson)
-        self.lessons.setCurrentRow(0)
+        self.lessons.setCurrentRow(next((i for i,v in enumerate(self.issues) if v),0))
         if not frozen:
+            self.review_notes.textChanged.connect(self.update_lesson)
             self.topic.textEdited.connect(self.update_lesson)
             self.goals.textChanged.connect(self.update_lesson)
             self.prior.textEdited.connect(self.update_lesson)
@@ -1137,10 +1151,23 @@ class Studio(QMainWindow):
                      "This outline is in use. Start another project to change it." if frozen else
                      "Check objectives and lecture order before approving. Edits are saved locally.")
 
+    def lesson_label(self,i):
+        flag = "Check numbers · " if self.issues[i] else ""
+        return f"{i+1:02}     {flag}{self.outline['lessons'][i]['title']}"
+
+    def show_numbers(self,i):
+        issues = self.issues[i]
+        self.number_warning.setVisible(bool(issues))
+        self.number_warning.setPlainText("Missing from cited passages\n" + "\n".join(issues))
+
     def show_lesson(self,n):
         if n<0:
             return
         item = self.outline["lessons"][n]
+        self.show_numbers(n)
+        self.review_notes.blockSignals(True)
+        self.review_notes.setPlainText("\n".join(item["review"]))
+        self.review_notes.blockSignals(False)
         self.goals.blockSignals(True)
         self.topic.setText(item["title"])
         self.goals.setPlainText("\n".join(item["objectives"]))
@@ -1157,8 +1184,13 @@ class Studio(QMainWindow):
         item = self.outline["lessons"][i]
         item["title"] = self.topic.text().strip()
         item["objectives"] = [s.strip() for s in self.goals.toPlainText().splitlines() if s.strip()]
-        item["prerequisites"] = [s.strip() for s in self.prior.text().split(",") if s.strip()]
-        self.lessons.item(i).setText(f"{i+1:02}     {item['title']}")
+        if self.sender() is self.prior:
+            item["prerequisites"] = [s.strip() for s in self.prior.text().split(",") if s.strip()]
+        item["review"] = [s.strip() for s in self.review_notes.toPlainText().splitlines() if s.strip()]
+        self.issues[i] = number_issues(item,self.supported[i])
+        update_number_warnings(item,self.issues[i])
+        self.show_numbers(i)
+        self.lessons.item(i).setText(self.lesson_label(i))
         atomic(self.root/"outline.json",encode(self.outline))
         if self.data["stage"]>1:
             self.save(1)
@@ -1176,6 +1208,11 @@ class Studio(QMainWindow):
             self.lessons.setCurrentRow(j)
 
     def approve(self):
+        for i,issues in enumerate(self.issues):
+            if issues:
+                self.lessons.setCurrentRow(i)
+                self.status.setText("Check the highlighted numbers before approval. Your draft is saved locally.")
+                return
         target = self.root/f"approved-{uuid.uuid4().hex}.json"
         def ready(text):
             atomic(self.root/"approved.json",target.read_text(encoding="utf8"))
