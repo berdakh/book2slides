@@ -1,0 +1,878 @@
+"""Native Book2Slides authoring window. All expensive work runs in a child."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sys
+import tempfile
+import uuid
+from math import ceil
+
+from PySide6.QtCore import Qt, QSize, QProcess, QTimer, QUrl, QPointF
+from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QPainter, QPixmap,
+                           QPolygonF, QFontDatabase)
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+    QProgressBar, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
+import book2slides
+from b2s_course import atomic
+from b2s_draft import check, lesson_data, load
+from b2s_plan import encode
+from b2s_layout import compose
+from pptx import Presentation
+
+STYLE = """
+QWidget {color:#182e43; font-size:14px;}
+QMainWindow, #base {background:#f4f6f9}
+#header {background:#102d42}
+#brand {font-weight:700;font-size:21px;color:white}
+#project {font-size:14px;color:#d1e3ec}
+#nav, #bottom, #card {background:white}
+#card {border:1px solid #dce3eb;border-radius:12px}
+#heading {font-size:26px;font-weight:700;letter-spacing:-0.6px}
+#section {font-size:17px;font-weight:650}
+#muted {color:#53697d;font-size:13px}
+#eyebrow {color:#00746c;font-weight:700;font-size:12px;letter-spacing:1px}
+#badge {color:#00675e;background:#dcf5ec;border-radius:10px;padding:6px 12px;font-weight:600;font-size:12px}
+QPushButton {border:1px solid #cad6e1;background:white;border-radius:7px;padding:8px 14px;font-weight:600}
+QPushButton:hover {background:#edf5f7;border-color:#75b8b0}
+QPushButton:disabled {color:#879aa7;background:#edf1f4;border-color:#e1e7ef}
+QPushButton#main {background:#00736b;color:white;border:1px solid #00736b;padding:10px 19px}
+QPushButton#main:hover {background:#005e57}
+QPushButton#main:disabled {background:#adbfbe;border-color:#adbfbe}
+QPushButton#dark {background:#1f4056;color:white;border:1px solid #426174;padding:7px 12px}
+QPushButton#dark:hover {background:#31556b}
+QPushButton#step {border:none;border-radius:0;padding:15px 20px;color:#597184;border-bottom:3px solid white}
+QPushButton#step:checked {color:#00736b;background:#f2fbf8;border-bottom:3px solid #00736b}
+QPushButton#step:disabled {background:white;color:#92a1ae}
+QPushButton#step:hover {background:#f0f7fa}
+QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QPlainTextEdit {background:white;border:1px solid #cfd9e3;border-radius:6px;padding:8px;selection-background-color:#00736b}
+QPlainTextEdit {font-size:15px}
+QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus {border-color:#008d80}
+QListWidget {border:none;background:white;outline:0}
+QListWidget::item {border:1px solid transparent;border-radius:7px;padding:10px;margin:2px 0}
+QListWidget::item:selected {color:#005f57;background:#e7f6f1;border-color:#8bcec2}
+QListWidget::item:hover {background:#f0f6f7}
+#canvas {background:#e5ebf0;border-radius:8px}
+QProgressBar {border:none;background:#dce7ea;max-height:6px}
+QProgressBar::chunk {background:#149584}
+"""
+
+
+def label(text, style="", wrap=False):
+    w = QLabel()
+    w.setTextFormat(Qt.PlainText)
+    w.setText(str(text))
+    w.setObjectName(style)
+    w.setWordWrap(wrap)
+    return w
+
+
+def button(text, fn, style=""):
+    b = QPushButton(text)
+    b.setObjectName(style)
+    b.clicked.connect(lambda checked=False: fn())
+    return b
+
+
+def box(parent, style="", horizontal=False, pad=0, gap=12, stretch=0):
+    w = QFrame()
+    w.setObjectName(style)
+    layout = (QHBoxLayout if horizontal else QVBoxLayout)(w)
+    layout.setContentsMargins(pad,pad,pad,pad)
+    layout.setSpacing(gap)
+    if parent is not None:
+        parent.addWidget(w, stretch)
+    return layout
+
+
+def logo():
+    pix = QPixmap(80,80)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    for color, points in [("#59d4bd", [(4,13),(36,24),(36,70),(4,59)]),
+                          ("#ffffff", [(43,24),(75,13),(75,59),(43,70)]),
+                          ("#ffba60", [(43,12),(66,4),(66,11),(43,19)])]:
+        p.setBrush(QColor(color))
+        p.drawPolygon(QPolygonF([QPointF(x,y) for x,y in points]))
+    p.end()
+    return pix
+
+
+class Preview(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("canvas")
+        self.setAlignment(Qt.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.setMinimumHeight(180)
+        self.setTextFormat(Qt.PlainText)
+        self.setWordWrap(True)
+        self.image = QPixmap()
+
+    def display(self, path, fallback):
+        self.image = QPixmap(str(path))
+        if self.image.isNull():
+            self.setText(fallback)
+        else:
+            self.scale_image()
+
+    def scale_image(self):
+        if not self.image.isNull():
+            self.setPixmap(self.image.scaled(self.size()-QSize(18,18),
+                                             Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.scale_image()
+
+
+def sample():
+    local = Path(__file__).resolve().parent/"examples/course.md"
+    return local if local.is_file() else Path(sys.prefix)/"share/book2slides/course.md"
+
+
+def reveal(path):
+    if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+        raise OSError(f"Could not open {path}")
+
+
+class Studio(QMainWindow):
+    steps = ["Import", "Plan", "Generate", "Review", "Export"]
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Book2Slides")
+        self.setWindowIcon(QIcon(logo()))
+        self.resize(1280, 850)
+        self.setMinimumSize(960, 690)
+        self.setAcceptDrops(True)
+        self.setStyleSheet(STYLE)
+        self.proc = None
+        self.root = None
+        self.data = {}
+        self.blocks = []
+        self.course = None
+        self.selected = 0
+        self.parent_dir = Path.home()/"Book2Slides"
+        base = QWidget()
+        base.setObjectName("base")
+        self.setCentralWidget(base)
+        self.stack = QVBoxLayout(base)
+        self.stack.setContentsMargins(0,0,0,0)
+        self.stack.setSpacing(0)
+        head = box(self.stack, "header", True, 13)
+        head.addSpacing(7)
+        icon = QLabel()
+        icon.setPixmap(logo().scaled(35,35,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        head.addWidget(icon)
+        head.addWidget(label("Book2Slides","brand"))
+        self.caption = label("","project")
+        head.addWidget(self.caption,1)
+        self.new_btn = button("New project", self.reset, "dark")
+        self.open_btn = button("Open project", self.open_project, "dark")
+        head.addWidget(self.new_btn)
+        head.addWidget(self.open_btn)
+        head.addSpacing(7)
+        nav = box(self.stack,"nav",True,gap=0)
+        nav.addStretch()
+        self.tabs = []
+        for i, title in enumerate(self.steps):
+            b = button("", lambda i=i: self.page(i),"step")
+            b.setCheckable(True)
+            self.tabs.append(b)
+            nav.addWidget(b)
+        nav.addStretch()
+        self.busy = QProgressBar()
+        self.busy.setRange(0,0)
+        self.busy.setTextVisible(False)
+        self.busy.hide()
+        self.stack.addWidget(self.busy)
+        self.center = box(self.stack,pad=22,gap=15,stretch=1)
+        bottom = box(self.stack,"bottom",True,13)
+        self.back = button("Back",lambda: self.page(self.stage-1))
+        bottom.addWidget(self.back)
+        self.status = label("","muted",True)
+        bottom.addWidget(self.status,1)
+        self.cancel = button("Stop",self.stop)
+        self.cancel.hide()
+        bottom.addWidget(self.cancel)
+        self.next = button("",lambda: self.action(),"main")
+        bottom.addWidget(self.next)
+        self.reset()
+
+    def reset(self):
+        self.data = {"stage":0, "demo":False, "audience":"Engineering students", "wpm":135}
+        self.blocks = []
+        self.root = self.course = None
+        self.selected = 0
+        self.page(0)
+
+    def page(self, stage):
+        if self.proc:
+            return
+        self.stage = stage
+        while self.center.count():
+            w = self.center.takeAt(0).widget()
+            w.hide()
+            w.deleteLater()
+        self.caption.setText("    /    " + self.data.get("name","New course")[:55])
+        for i,b in enumerate(self.tabs):
+            b.setText(("✓" if i < stage else str(i+1))+"   "+self.steps[i])
+            b.setChecked(i==stage)
+            b.setEnabled(i<=self.data["stage"])
+        self.back.setVisible(stage>0)
+        self.next.setEnabled(True)
+        self.status.setText("")
+        [self.import_page,self.plan_page,self.generate_page,self.review_page,self.export_page][stage]()
+
+    def title(self, text, info):
+        bar = box(self.center,horizontal=True)
+        bar.addWidget(label(text,"heading"),1)
+        bar.addWidget(label(info,"badge"))
+        return bar
+
+    def proceed(self, text, fn, status):
+        self.next.setText(text)
+        self.action = fn
+        self.status.setText(status)
+
+    def save(self, stage):
+        self.data["stage"] = stage
+        atomic(self.root/"project.b2s", encode(self.data))
+
+    def open_project(self):
+        path = QFileDialog.getOpenFileName(self,"Open a project",str(self.parent_dir),
+                                          "Book2Slides (project.b2s)")[0]
+        if path:
+            self.restore(Path(path))
+
+    def restore(self, path):
+        data = load(path)
+        if not Path(data["source"]).is_file():
+            raise ValueError("Restore the original Markdown chapter before reopening.")
+        if not 1 <= data["stage"] <= 4:
+            raise ValueError("Invalid project stage")
+        self.root, self.data = path.resolve().parent, data
+        self.parent_dir = self.root.parent
+        self.blocks = load(self.root/"blocks.json")
+        self.selected = 0
+        self.course = load(self.root/"course/course.json") if data["stage"]>=3 else None
+        self.page(data["stage"])
+
+    def working(self, yes):
+        for widget in [self.next,self.back,self.open_btn,self.new_btn,self.center.parentWidget()]:
+            widget.setEnabled(not yes)
+        for i,b in enumerate(self.tabs):
+            b.setEnabled(not yes and i<=self.data["stage"])
+        self.cancel.setVisible(yes)
+        self.busy.setVisible(yes)
+
+    def command(self, args, success, message):
+        if self.proc:
+            return
+        proc = self.proc = QProcess(self)
+        self.working(True)
+        self.status.setText(message)
+        self.stopping = False
+        proc.setProgram(sys.executable)
+        proc.setArguments(["-u", str(Path(book2slides.__file__).resolve()), *map(str,args)])
+        proc.setProcessChannelMode(QProcess.SeparateChannels)
+        output = bytearray()
+        def drain():
+            output.extend(bytes(proc.readAllStandardOutput()))
+        proc.readyReadStandardOutput.connect(drain)
+        def finish(code):
+            if self.proc is not proc:
+                return
+            drain()
+            error = bytes(proc.readAllStandardError()).decode(errors="replace")
+            self.proc = None
+            self.working(False)
+            proc.deleteLater()
+            if self.stopping:
+                self.status.setText("Stopped. Saved drafts are available for the next run.")
+            elif code:
+                self.status.setText("Check the message and try again.")
+                self.problem(error.strip().split("error: ")[-1][-1000:] or "Could not run Book2Slides.")
+            else:
+                text = output.decode(errors="replace")
+                consent = re.search(r"--consent ([0-9a-f]{64})\s*$", text)
+                if consent:
+                    self.confirm_cloud(text, args, success, message, consent[1])
+                else:
+                    success(text)
+        proc.finished.connect(lambda code,status: finish(code))
+        proc.errorOccurred.connect(lambda err: finish(1) if err==QProcess.FailedToStart else None)
+        proc.start()
+
+    def confirm_cloud(self, text, args, success, message, code):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Confirm cloud request")
+        dialog.resize(760,590)
+        form = QVBoxLayout(dialog)
+        form.addWidget(label("Review the selected text before sending","section"))
+        form.addWidget(label("OpenAI API charges may apply. Image files stay local.","muted"))
+        content = QPlainTextEdit()
+        content.setPlainText(text.split("To authorize this course")[0])
+        content.setReadOnly(True)
+        form.addWidget(content)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        buttons.addButton("Send to OpenAI",QDialogButtonBox.AcceptRole)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addWidget(buttons)
+        if dialog.exec():
+            self.command([*args,"--consent",code],success,message)
+        else:
+            self.status.setText("Cancelled before sending.")
+
+    def stop(self):
+        if self.proc and self.proc.processId():
+            self.stopping = True
+            try:
+                os.kill(self.proc.processId(),signal.SIGINT)
+            except ProcessLookupError:
+                pass
+
+    def closeEvent(self,event):
+        if self.proc:
+            self.stop()
+            event.ignore()
+        else:
+            event.accept()
+
+    def problem(self, text):
+        dialog = QMessageBox(QMessageBox.Warning,"Book2Slides","",parent=self)
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(str(text))
+        dialog.exec()
+
+    def dragEnterEvent(self,event):
+        if not self.proc and self.stage==0 and event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self,event):
+        if self.stage==0 and not self.proc:
+            self.inspect(Path(event.mimeData().urls()[0].toLocalFile()))
+
+    def import_page(self):
+        self.title("Start with a chapter","Markdown   ·   Local import")
+        row = box(self.center,horizontal=True,stretch=1,gap=18)
+        left = box(row,"card",pad=22,stretch=5)
+        left.addWidget(label("SOURCE DOCUMENT","eyebrow"))
+        left.addWidget(label(self.data.get("name","Choose a Markdown chapter"),"section",True))
+        left.addWidget(label("Drop a .md file here or browse your computer. Keep local figures beside the chapter.","muted",True))
+        choose = box(left,horizontal=True)
+        choose.addWidget(button("Browse files",self.browse))
+        choose.addWidget(button("Try sample course",lambda:self.inspect(sample(),True)))
+        left.addSpacing(7)
+        left.addWidget(label("Audience"))
+        self.audience = QLineEdit(self.data["audience"])
+        left.addWidget(self.audience)
+        left.addWidget(label("Outline method"))
+        self.planner = QComboBox()
+        self.planner.addItems(["Local   ·   Use chapter headings","OpenAI   ·   Suggest a lecture plan"])
+        left.addWidget(self.planner)
+        self.outline_model = QLineEdit()
+        self.outline_model.setPlaceholderText("Model name for outline generation")
+        self.outline_model.hide()
+        self.planner.currentIndexChanged.connect(lambda i:self.outline_model.setVisible(bool(i)))
+        left.addWidget(self.outline_model)
+        left.addWidget(label("Project location"))
+        target = box(left,horizontal=True)
+        self.location = QLineEdit(str(self.parent_dir))
+        self.location.setReadOnly(True)
+        target.addWidget(self.location)
+        target.addWidget(button("Choose",self.choose_parent))
+        left.addStretch()
+        right = box(row,"card",pad=22,stretch=6)
+        right.addWidget(label("CHAPTER CONTENTS","eyebrow"))
+        self.section = QComboBox()
+        self.section.addItem("Entire chapter",None)
+        right.addWidget(self.section)
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        lines = []
+        for b in self.blocks:
+            if b["level"]:
+                self.section.addItem(f"{b['title']}   ·   line {b['start']}", b["id"])
+            for warning in b["warnings"]:
+                lines.append(f"Line {b['start']}   {warning}")
+        self.section.setCurrentIndex(max(0,self.section.findData(self.data.get("section"))))
+        details.setPlainText("\n".join(lines)+"\n\n"+"\n\n".join(b["text"] for b in self.blocks) if self.blocks else "")
+        details.setPlaceholderText("Section headings, source text and warnings appear here after import.")
+        right.addWidget(details,1)
+        stats = (f"{len(self.blocks)} blocks    ·    {sum(len(x['figures']) for x in self.blocks)} figures    ·    "
+                 f"{sum(len(x['math']) for x in self.blocks)} equations") if self.blocks else "No chapter selected"
+        self.proceed("Create outline  →",self.plan,stats.replace(" 1 figures", " 1 figure").replace(" 1 equations"," 1 equation"))
+        self.next.setEnabled(bool(self.blocks))
+
+    def choose_parent(self):
+        path = QFileDialog.getExistingDirectory(self,"Choose parent folder",str(Path.home()))
+        if path:
+            self.parent_dir = Path(path)
+            self.location.setText(path)
+
+    def browse(self):
+        name = QFileDialog.getOpenFileName(self,"Import chapter",str(Path.home()),"Markdown (*.md *.markdown)")[0]
+        if name:
+            self.inspect(Path(name))
+
+    def inspect(self,path,demo=False):
+        path = path.resolve()
+        if path.suffix.lower() not in (".md",".markdown") or not path.is_file():
+            raise ValueError("Choose a Markdown file.")
+        def ready(text):
+            audience = self.audience.text()
+            self.reset()
+            self.blocks = json.loads(text)
+            heading = next((b["title"] for b in self.blocks if b["level"]),path.stem)
+            self.data.update(source=str(path),name=heading,demo=demo,audience=audience)
+            self.page(0)
+        self.command(["inspect",path,"--json"],ready,"Reading chapter and checking figures…")
+
+    def plan(self):
+        if not self.audience.text().strip():
+            raise ValueError("Enter the intended audience.")
+        if self.planner.currentIndex() and not self.outline_model.text().strip():
+            raise ValueError("Enter a model name for the outline.")
+        self.parent_dir.mkdir(parents=True,exist_ok=True)
+        root = Path(tempfile.mkdtemp(prefix="Course-",dir=self.parent_dir))
+        self.data.update(audience=self.audience.text().strip(),section=self.section.currentData())
+        if self.data["demo"]:
+            for name in ("course.md","window.png"):
+                shutil.copyfile(sample().parent/name,root/name)
+            self.data["source"] = str(root/"course.md")
+        args = ["plan",self.data["source"],root/"outline.json","--audience",self.data["audience"]]
+        self.data["ai_outline"] = bool(self.planner.currentIndex())
+        if self.data["ai_outline"]:
+            args += ["--model",self.outline_model.text().strip()]
+            self.data["model"] = self.outline_model.text().strip()
+        if self.data["section"]:
+            args += ["--section",self.data["section"]]
+        def ready(text):
+            self.root = root
+            self.course = None
+            atomic(root/"blocks.json",encode(self.blocks))
+            self.save(1)
+            self.page(1)
+        self.command(args,ready,"Building the local outline…")
+
+    def plan_page(self):
+        self.outline = load(self.root/"outline.json")
+        lessons = self.outline["lessons"]
+        frozen = (self.root/"course/settings.json").exists()
+        self.title("Plan your lectures",f"{len(lessons)} lectures   ·   {len(self.blocks)} source blocks")
+        body = box(self.center,horizontal=True,stretch=1,gap=18)
+        left = box(body,"card",pad=18,stretch=4)
+        left.addWidget(label("LECTURE ORDER","eyebrow"))
+        self.lessons = QListWidget()
+        left.addWidget(self.lessons,1)
+        for n,l in enumerate(lessons,1):
+            self.lessons.addItem(f"{n:02}     {l['title']}")
+        arrows = box(left,horizontal=True)
+        for text,delta in (("↑   Move up",-1),("↓   Move down",1)):
+            mover = button(text,lambda d=delta:self.move(d))
+            mover.setDisabled(frozen)
+            arrows.addWidget(mover)
+        right = box(body,"card",pad=20,stretch=6,gap=9)
+        right.addWidget(label("LESSON DETAILS","eyebrow"))
+        self.topic = QLineEdit()
+        self.goals = QPlainTextEdit()
+        self.prior = QLineEdit()
+        self.prior.setPlaceholderText("Separate prerequisites with commas")
+        self.passages = QPlainTextEdit()
+        self.passages.setReadOnly(True)
+        for title,widget,weight in [("Lecture title",self.topic,0),("Learning objectives · one per line",self.goals,1),
+                                    ("Prerequisites",self.prior,0),("Source passages",self.passages,2)]:
+            right.addWidget(label(title))
+            if weight:
+                widget.setMinimumHeight(55)
+            if frozen:
+                widget.setReadOnly(True)
+            right.addWidget(widget,weight)
+        self.lessons.currentRowChanged.connect(self.show_lesson)
+        self.lessons.setCurrentRow(0)
+        if not frozen:
+            self.topic.textEdited.connect(self.update_lesson)
+            self.goals.textChanged.connect(self.update_lesson)
+            self.prior.textEdited.connect(self.update_lesson)
+        self.proceed("Continue  →" if frozen else "Approve outline  →",
+                     (lambda:self.page(2)) if frozen else self.approve,
+                     "This outline is in use. Start another project to change it." if frozen else
+                     "Check objectives and lecture order before approving. Edits are saved locally.")
+
+    def show_lesson(self,n):
+        if n<0:
+            return
+        item = self.outline["lessons"][n]
+        self.goals.blockSignals(True)
+        self.topic.setText(item["title"])
+        self.goals.setPlainText("\n".join(item["objectives"]))
+        self.prior.setText(", ".join(item["prerequisites"]))
+        self.goals.blockSignals(False)
+        self.passages.setPlainText("\n\n".join(b["text"] for b in self.outline["sources"]
+                                                 if b["id"] in item["source_ids"]))
+
+    def update_lesson(self):
+        i = self.lessons.currentRow()
+        if i<0:
+            return
+        item = self.outline["lessons"][i]
+        item["title"] = self.topic.text().strip()
+        item["objectives"] = [s.strip() for s in self.goals.toPlainText().splitlines() if s.strip()]
+        item["prerequisites"] = [s.strip() for s in self.prior.text().split(",") if s.strip()]
+        self.lessons.item(i).setText(f"{i+1:02}     {item['title']}")
+        atomic(self.root/"outline.json",encode(self.outline))
+        if self.data["stage"]>1:
+            self.save(1)
+            self.tabs[2].setEnabled(False)
+
+    def move(self,delta):
+        i = self.lessons.currentRow()
+        j = i+delta
+        lessons = self.outline["lessons"]
+        if 0<=j<len(lessons):
+            lessons.insert(j,lessons.pop(i))
+            atomic(self.root/"outline.json",encode(self.outline))
+            self.save(1)
+            self.page(1)
+            self.lessons.setCurrentRow(j)
+
+    def approve(self):
+        target = self.root/f"approved-{uuid.uuid4().hex}.json"
+        def ready(text):
+            atomic(self.root/"approved.json",target.read_text(encoding="utf8"))
+            target.unlink()
+            self.save(2)
+            self.page(2)
+        self.command(["approve",self.data["source"],self.root/"outline.json",target],ready,
+                     "Checking the outline against the chapter…")
+
+    def generate_page(self):
+        plan = load(self.root/"approved.json")
+        frozen = (self.root/"course/settings.json").exists()
+        self.title("Generate slides", "Outline approved")
+        body = box(self.center,horizontal=True,stretch=1,gap=18)
+        left = box(body,"card",pad=20,stretch=5)
+        left.addWidget(label("GENERATION SETTINGS","eyebrow"))
+        self.provider = QComboBox()
+        if self.data["demo"] and not self.data["section"] and not self.data.get("ai_outline"):
+            self.provider.addItem("Offline sample",False)
+        self.provider.addItem("OpenAI API",True)
+        if self.data.get("model"):
+            self.provider.setCurrentIndex(self.provider.count()-1)
+        left.addWidget(self.provider)
+        self.model = QLineEdit(self.data.get("model") or "")
+        self.model.setPlaceholderText("Model name")
+        left.addWidget(self.model)
+        self.hint = label("","muted",True)
+        left.addWidget(self.hint)
+        left.addWidget(label("Target minutes per lecture"))
+        self.minutes = QDoubleSpinBox()
+        self.minutes.setRange(0,180)
+        self.minutes.setSpecialValueText("Estimate from source")
+        self.minutes.setValue(self.data.get("minutes",0.65 if self.data["demo"] else 0))
+        left.addWidget(self.minutes)
+        left.addStretch()
+        self.provider.currentIndexChanged.connect(self.provider_hint)
+        self.provider_hint()
+        for widget in (self.provider,self.model,self.minutes):
+            widget.setDisabled(frozen)
+        right = box(body,"card",pad=20,stretch=6)
+        right.addWidget(label("APPROVED LECTURES","eyebrow"))
+        right.addWidget(label(self.data["audience"],"section",True))
+        summary = QListWidget()
+        for i,lesson in enumerate(plan["lessons"],1):
+            summary.addItem(f"{i:02}    {lesson['title']}\n        {len(lesson['source_ids'])} source blocks")
+        right.addWidget(summary,1)
+        right.addWidget(label("Each lecture gets editable slides, native speaker notes and a source-linked review.","muted",True))
+        self.proceed("Resume generation  →" if frozen else "Generate slides  →",self.generate,
+                     "Existing drafts will be reused." if frozen else "Review every lecture before PowerPoint export.")
+
+    def provider_hint(self):
+        cloud = self.provider.currentData()
+        self.model.setVisible(cloud)
+        if cloud:
+            state = "API key detected." if os.getenv("OPENAI_API_KEY") else "Set OPENAI_API_KEY before sending."
+            self.hint.setText(state+" Review the exact request before any text leaves your computer.")
+        else:
+            self.hint.setText("Uses prepared scripts for the bundled example. No network or API key required.")
+
+    def generate(self):
+        model = self.model.text().strip() if self.provider.currentData() else None
+        if model == "":
+            raise ValueError("Enter a model name.")
+        self.data.update(model=model,minutes=self.minutes.value())
+        self.save(2)
+        self.start_course()
+
+    def start_course(self, publish=False):
+        args = ["course",self.data["source"],self.root/"approved.json",self.root/"course"]
+        args += ["--model",self.data["model"]] if self.data["model"] else ["--fixture"]
+        if self.data["minutes"]:
+            args += ["--minutes",str(self.data["minutes"])]
+        if publish:
+            args += ["--approve",self.course["revision"]]
+        def ready(text):
+            self.course = load(self.root/"course/course.json")
+            self.save(4 if self.course["status"]=="Published" else 3)
+            self.page(4 if publish else 3)
+        self.command(args,ready,"Exporting PowerPoint decks…" if publish else "Preparing lecture previews…")
+        if self.proc:
+            timer = QTimer(self.proc)
+            timer.timeout.connect(self.progress)
+            timer.start(450)
+
+    def progress(self):
+        path = self.root/"course/progress.json"
+        if self.proc and path.exists() and not self.stopping:
+            p = load(path)
+            self.status.setText(f"{p['phase']}    ·    {p['completed']} of {p['total']} lectures complete")
+
+    def review_page(self):
+        lectures = self.course["lectures"]
+        total = sum(item["slides"] for item in lectures)
+        bar = self.title("Review slides",f"{len(lectures)} lectures   ·   {total} slides")
+        bar.addWidget(button("Course overview",lambda:reveal(self.root/"course/index.html")))
+        body = box(self.center,horizontal=True,stretch=1,gap=15)
+        side = box(body,"card",pad=12,stretch=3)
+        side.addWidget(label("LECTURES","eyebrow"))
+        self.slide_list = QListWidget()
+        self.slide_list.setIconSize(QSize(80,45))
+        side.addWidget(self.slide_list)
+        self.items = []
+        for item in lectures:
+            folder = self.root/"course"/item["folder"]
+            draft = self.root/"course"/item["draft"]
+            board = load(draft)
+            header = QListWidgetItem(f"{item['number']:02}    {item['title']}")
+            header.setFlags(Qt.NoItemFlags)
+            font = header.font()
+            font.setBold(True)
+            header.setFont(font)
+            self.slide_list.addItem(header)
+            for i,row in enumerate(board["slides"]):
+                path = folder/"preview"/f"{i+1:03}.png"
+                thumbnail = QListWidgetItem(QIcon(str(path)) if path.exists() else QIcon(),row["title"])
+                thumbnail.setToolTip(row["title"])
+                thumbnail.setData(Qt.UserRole,len(self.items))
+                self.slide_list.addItem(thumbnail)
+                self.items.append((item,draft,board,i,path,thumbnail))
+        self.slide_list.setWordWrap(True)
+        self.slide_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        center = box(body,stretch=7,gap=10)
+        self.preview = Preview()
+        center.addWidget(self.preview,5)
+        notes = box(center,"card",pad=14,gap=6,stretch=2)
+        tools = box(notes,horizontal=True)
+        tools.addWidget(label("Speaker notes","section"))
+        self.duration = label("","muted")
+        tools.addWidget(self.duration,1)
+        self.regen = button("Regenerate",self.regenerate)
+        tools.addWidget(self.regen)
+        tools.addWidget(button("Sources",self.sources))
+        tools.addWidget(button("Edit slide",self.edit))
+        self.notes = QPlainTextEdit()
+        self.notes.setReadOnly(True)
+        self.notes.setMinimumHeight(66)
+        notes.addWidget(self.notes,1)
+        self.proceed("View exports  →" if self.data["stage"]==4 else "Approve & export  →",
+                     (lambda:self.page(4)) if self.data["stage"]==4 else lambda:self.start_course(True),"")
+        self.slide_list.currentItemChanged.connect(self.show_slide)
+        self.selected = min(self.selected,len(self.items)-1)
+        self.slide_list.setCurrentItem(self.items[self.selected][-1])
+
+    def show_slide(self,current):
+        if not current or current.data(Qt.UserRole) is None:
+            return
+        self.selected = current.data(Qt.UserRole)
+        item,_,board,i,path,_ = self.items[self.selected]
+        row = board["slides"][i]
+        self.preview.display(path,row["title"]+"\n\n"+row["body"]+"\n\nInstall LibreOffice and Poppler for rendered previews.")
+        self.notes.setPlainText(row["notes"])
+        self.regen.setDisabled(row["locked"])
+        self.regen.setToolTip("Unlock in Edit slide first" if row["locked"] else
+                             "Replace this slide only. Offline mode restores the original sample.")
+        count = len(row["notes"].split())
+        self.duration.setText(f"{count} words  ·  ~{ceil(count*60/self.course['wpm'])} sec")
+        self.status.setText(f"Lecture {item['number']}    /    Slide {i+1} of {item['slides']}    ·    "
+                            + ("Locked" if row["locked"] else "Editable")
+                            + (f"    ·    {len(row['review'])} review flags" if row["review"] else ""))
+
+    def sources(self):
+        item,_,board,i,_,_ = self.items[self.selected]
+        row = board["slides"][i]
+        folder = self.root/"course"/item["folder"]
+        blocks = load(folder/"sources.json")
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Sources and review flags")
+        dialog.resize(690,530)
+        form = QVBoxLayout(dialog)
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        lines = list(row["review"])
+        for key in row["source_ids"]:
+            block = blocks[key]
+            lines.extend([f"{block['file']}   ·   lines {block['start']}–{block['end']}",block["text"],*block["warnings"]])
+        text.setPlainText("\n\n".join(lines))
+        form.addWidget(text)
+        form.addWidget(button("Close",dialog.accept))
+        dialog.exec()
+
+    def regenerate(self):
+        item,path,board,i,_,_ = self.items[self.selected]
+        row = board["slides"][i]
+        if row["locked"] or load(path) != board:
+            raise ValueError("Slide locked or draft changed on disk.")
+        output = self.root/("replacement-"+uuid.uuid4().hex+".json")
+        args = ["regenerate",self.data["source"],self.root/"approved.json",
+                path,output,"--slide",row["id"]]
+        if self.data.get("model"):
+            args += ["--model",self.data["model"]]
+        else:
+            if QMessageBox.question(self,"Restore sample","Replace this slide with the original example?",
+                                    QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:
+                return
+            args.append("--fixture")
+        def ready(text):
+            if load(path) != board:
+                raise ValueError("Draft changed on disk. The replacement was saved separately.")
+            revised = load(output)
+            atomic(path,encode(revised))
+            output.unlink()
+            self.save(2)
+            self.page(2)
+            self.start_course()
+        self.command(args, ready, "Preparing the selected slide…")
+
+    def edit(self):
+        item,path,board,i,_,_ = self.items[self.selected]
+        row = board["slides"][i]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Edit slide")
+        dialog.resize(620,555)
+        form = QVBoxLayout(dialog)
+        title = QLineEdit(row["title"])
+        body = QPlainTextEdit(row["body"])
+        notes = QPlainTextEdit(row["notes"])
+        lock = QCheckBox("Lock this slide against regeneration")
+        lock.setChecked(row["locked"])
+        for name,widget,weight in [("Title",title,0),("Slide text",body,1),("Speaker notes",notes,2)]:
+            form.addWidget(label(name,"section"))
+            form.addWidget(widget,weight)
+        form.addWidget(lock)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        buttons.addButton("Save and refresh",QDialogButtonBox.AcceptRole)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addWidget(buttons)
+        while dialog.exec():
+            edited = dict(row,title=title.text().strip(),body=body.toPlainText().strip(),
+                          notes=notes.toPlainText().strip(),locked=lock.isChecked())
+            rows = board["slides"].copy()
+            rows[i] = edited
+            try:
+                data = lesson_data(load(self.root/"approved.json"),item["number"])
+                check(rows,*data[1:])
+                # Test fit before replacing the last good draft.
+                entry = {k: edited[k] for k in ("title","body","layout") if k in edited}
+                if edited["visual"]:
+                    visual = data[2][edited["visual"]]
+                    if "equation" in visual:
+                        entry["equation"] = visual["equation"]
+                    else:
+                        from urllib.parse import unquote, urlsplit
+                        source = data[1][visual["source"]]
+                        index = int(edited["visual"].rsplit("fig",1)[1])
+                        entry["figure"] = unquote(urlsplit(source["figures"][index]["path"]).path)
+                deck = Presentation()
+                compose(deck.slides.add_slide(deck.slide_layouts[6]),entry,i+1,len(rows),
+                        Path(self.data["source"]).resolve().parent)
+            except ValueError as exc:
+                self.problem(exc)
+                continue
+            if load(path) != board:
+                raise ValueError("This draft changed on disk. Reopen the project.")
+            atomic(path,encode(dict(board,slides=rows)))
+            self.save(2)
+            self.page(2)
+            self.start_course()
+            break
+
+    def export_page(self):
+        root = self.root/"course"
+        entries = self.course["lectures"]
+        self.title("PowerPoint exports",f"{len(entries)} decks ready")
+        body = box(self.center,horizontal=True,stretch=1,gap=18)
+        card = box(body,"card",pad=18,stretch=5)
+        detail = box(body,"card",pad=18,stretch=6)
+        detail.addWidget(label("LECTURE PREVIEW","eyebrow"))
+        current = label("","section",True)
+        detail.addWidget(current)
+        cover = Preview()
+        detail.addWidget(cover,4)
+        thumbnails = box(detail,horizontal=True)
+        info = label("","muted",True)
+        detail.addWidget(info)
+        card.addWidget(label("SLIDESTUDIO IMPORT ORDER","eyebrow"))
+        self.decks = QListWidget()
+        for item in entries:
+            self.decks.addItem(f"{item['number']:02}     {item['title']}\n         {item['slides']} slides   ·   {item['words']} words   ·   {item['seconds']} sec estimated")
+        self.decks.setCurrentRow(0)
+        card.addWidget(self.decks,1)
+        def selected():
+            return entries[self.decks.currentRow()]
+        def display():
+            item = selected()
+            folder = root/item["folder"]/"preview"
+            current.setText(item["title"])
+            cover.display(folder/"001.png",item["title"])
+            while thumbnails.count():
+                thumbnails.takeAt(0).widget().deleteLater()
+            for n in range(1,min(5,item["slides"]+1)):
+                thumb = QLabel()
+                pic = QPixmap(str(folder/f"{n:03}.png"))
+                if not pic.isNull():
+                    thumb.setPixmap(pic.scaled(94,54,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+                    thumbnails.addWidget(thumb)
+            thumbnails.addStretch()
+            info.setText(Path(item["deck"]).name+"    ·    "+str(item["slides"])+" slides with speaker notes")
+        self.decks.currentRowChanged.connect(lambda *_:display())
+        display()
+        def open_deck():
+            reveal(root/selected()["deck"])
+        self.decks.itemDoubleClicked.connect(lambda *_:open_deck())
+        actions = box(card,horizontal=True)
+        actions.addWidget(button("Open PowerPoint",open_deck))
+        actions.addWidget(button("Speaker notes",lambda:reveal(root/selected()["folder"]/"speaker-notes.md")))
+        detail.addWidget(button("Open quality report",lambda:reveal(root/selected()["folder"]/"qa.md")))
+        actions.addStretch()
+        card.addWidget(label("Import the numbered decks in Lecture Director. Keep existing notes and check one lecture before synthesis.","muted",True))
+        self.proceed("Open export folder  →",lambda:reveal((root/entries[0]["deck"]).parent),
+                     "Exported locally with native speaker notes.")
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Book2Slides")
+    app.setStyle("Fusion")
+    if "Inter" in QFontDatabase.families():
+        font = app.font()
+        font.setFamily("Inter")
+        app.setFont(font)
+    window = Studio()
+    sys.excepthook = lambda kind,value,tb: window.problem(value)
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

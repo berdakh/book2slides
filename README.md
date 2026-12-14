@@ -1,6 +1,42 @@
 # Book2Slides
 
-Version 0.5 turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
+Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
+
+## Desktop app
+
+Book2Slides 0.6 adds a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+
+### Install and start on Linux
+
+From the repository root, use a Python 3.10+ virtual environment. The GUI was tested with Python 3.12.16 and PySide6 6.12.1. Install Pandoc with CommonMark source positions and sandbox support (tested with 3.1.11.1), DejaVu Sans, LibreOffice Impress and Poppler utilities. On Pop!_OS 22.04, check the Pandoc version since older repository builds may lack the required reader extensions. The desktop app requires a graphical session.
+
+```bash
+git pull --ff-only
+python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install '.[desktop]'
+.venv/bin/book2slides-desktop
+```
+
+If you already have a working virtual environment, use that Python and skip creating another environment. Start the installed app again with `.venv/bin/book2slides-desktop`. After pulling changes, repeat the pip install command before relaunching.
+
+### Try it without an API key
+
+1. Click **Try sample course**, leave **Entire chapter** selected and use the local outline. Choose a parent folder or keep the default under ~/Book2Slides.
+2. Click **Create outline**. Select a lecture to edit its title, objectives and prerequisites. Use the arrows to change order. Click **Approve outline**.
+3. Select **Offline sample** and click **Generate slides**. The example uses prepared scripts. Changing the objectives does not rewrite fixture text.
+4. Choose slides in the left column. **Sources** shows passages and flags. **Edit slide** changes text and narration or locks the slide against regeneration. Offline regeneration restores the original sample slide. Check the rendered preview and duration before export.
+5. Click **Approve & export**. Select a lecture to open its PowerPoint, script or quality report. **Open export folder** shows the numbered SlideStudio queue. Speech and video remain in SlideStudio.
+
+Each new outline gets its own project folder. Reopen **project.b2s** with **Open project**. Keep the original Markdown and local assets in place and open only trusted projects. Once generation has created checkpoints, start a new project for a different outline or model. **Stop** interrupts the active worker. Reopen the saved project to resume using completed drafts.
+
+### Use your own material
+
+Drop a Markdown file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. AI-assisted outlining and custom slide generation require a compatible model name and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
+
+### Desktop verification
+
+Run `QT_QPA_PLATFORM=offscreen python -m unittest -v test_gui` in the desktop environment. The Qt tests exercise a real two-lecture sample, note editing, locks, ordered export, project reopening, cancellation and a mocked cloud confirmation. Tests used the offscreen Qt platform on Debian Linux. A physical Pop!_OS desktop, application associations and live model responses still need verification.
 
 ## Build a course from a chapter
 

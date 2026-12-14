@@ -1,0 +1,98 @@
+"""Desktop smoke tests using Qt's real offscreen platform and the CLI worker."""
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+if importlib.util.find_spec("PySide6"):
+    import b2s_gui as gui
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QCheckBox, QPlainTextEdit
+else:
+    gui = None
+
+
+@unittest.skipUnless(gui and shutil.which("pandoc"), "Install desktop dependencies and Pandoc")
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        self.errors = []
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.w = gui.Studio()
+        self.w.problem = lambda text:self.errors.append(str(text))
+        self.w.parent_dir = Path(temp.name)
+        self.w.resize(1024,720)
+        self.w.show()
+        self.addCleanup(self.w.close)
+        self.w.inspect(gui.sample(),True)
+        self.wait(0)
+
+    def wait(self, stage):
+        end = time.monotonic()+180
+        while self.w.proc and time.monotonic()<end:
+            self.app.processEvents()
+            time.sleep(.02)
+        self.app.processEvents()
+        self.assertIsNone(self.w.proc)
+        self.assertEqual(self.errors,[])
+        self.assertEqual(self.w.stage,stage)
+        self.assertTrue(self.w.next.isEnabled())
+
+    def test_outline_and_cloud_cancel(self):
+        self.w.next.click()
+        self.wait(1)
+        title = self.w.topic.text()
+        self.w.move(1)
+        self.assertEqual(self.w.lessons.currentRow(),1)
+        self.assertEqual(self.w.topic.text(),title)
+        self.w.next.click()
+        self.wait(2)
+        self.w.provider.setCurrentIndex(1)
+        self.w.model.setText("test-model")
+        with patch.object(self.w,"confirm_cloud") as preview:
+            self.w.next.click()
+            self.wait(2)
+            self.assertIn("test-model",preview.call_args.args[0])
+            self.assertFalse((self.w.root/"course/settings.json").exists())
+
+    def test_stop(self):
+        self.w.next.click()
+        self.assertFalse(self.w.next.isEnabled())
+        self.w.stop()
+        self.wait(0)
+
+    def test_edit_publish_and_restore(self):
+        from book2slides import verify
+        for stage in (1,2,3):
+            self.w.next.click()
+            self.wait(stage)
+        self.assertEqual(len(self.w.items),6)
+        self.w.slide_list.setCurrentItem(self.w.items[1][-1])
+        script = "Which three samples do we include in the first window?"
+        def edit():
+            dialog = self.app.activeModalWidget()
+            dialog.findChildren(QPlainTextEdit)[1].setPlainText(script)
+            dialog.findChild(QCheckBox).setChecked(True)
+            dialog.accept()
+        QTimer.singleShot(20,edit)
+        self.w.edit()
+        self.wait(3)
+        self.assertEqual(self.w.notes.toPlainText(),script)
+        self.assertFalse(self.w.regen.isEnabled())
+        self.w.next.click()
+        self.wait(4)
+        project = self.w.root/"project.b2s"
+        self.w.reset()
+        self.w.restore(project)
+        self.wait(4)
+        self.assertEqual(self.w.decks.count(),2)
+        for entry in self.w.course["lectures"]:
+            root = self.w.root/"course"
+            rows = gui.load(root/entry["draft"])["slides"]
+            verify(root/entry["deck"],[r["notes"] for r in rows])
