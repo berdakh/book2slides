@@ -56,9 +56,10 @@ def export(source, dest, design=Design()):
     deck.slide_width, deck.slide_height = Inches(40 / 3), Inches(7.5)
     scripts, report = [], [f"Theme · {design.theme} / {design.mode}"]
     for i, row in enumerate(rows, 1):
-        if (not isinstance(row, dict) or set(row) - {"title","body","notes","figure","equation","layout"}
+        if (not isinstance(row, dict) or set(row) - {"title","body","notes","figure","equation","layout","figure_view","caption","reference"}
                 or any(not isinstance(row.get(k), str) or not row[k].strip()
-                       for k in {"title","body","notes"} | set(row))
+                       for k in {"title","body","notes"} | (set(row)-{"figure_view"}))
+                or ("figure" not in row and set(row) & {"figure_view","caption","reference"})
                 or ("figure" in row and "equation" in row)):
             raise ValueError(f"Invalid slide {i}. Check title, body, notes and visual.")
         slide = deck.slides.add_slide(deck.slide_layouts[6])

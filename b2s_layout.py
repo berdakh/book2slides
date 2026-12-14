@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from PIL import Image, ImageFont, ImageDraw
+from b2s_figures import settings
 from b2s_theme import Design, THEMES
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
@@ -192,6 +193,65 @@ def motif(c, theme, t, bg, accent, pop):
                     c.shape(x+10,y+10,53,53,bg,True)
 
 
+def draw_figure(c, row, root, ink, accent, full=False):
+    view = settings(row.get("figure_view", {}))
+    path = (root / row["figure"]).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise ValueError("Missing or unsafe local figure")
+    data = path.read_bytes()
+    with Image.open(BytesIO(data)) as img:
+        dims = img.size
+        if any(view["crop"]):
+            c.report.append("Check that the crop still matches the caption")
+            left, top, right, bottom = view["crop"]
+            w, h = dims
+            box = (int(w*left/100), int(h*top/100), w-int(w*right/100), h-int(h*bottom/100))
+            part = img.crop(box).convert("RGBA")
+            dims = part.size
+            buf = BytesIO()
+            part.save(buf, "PNG")
+            data = buf.getvalue()
+    caption = " ".join(row.get("caption", "").split())
+    reference = " ".join(row.get("reference", "").split())
+    description = " · ".join(filter(None,(caption, reference)))
+    if description:
+        for name, text, x, width, color in [
+                ("Caption",caption,52,606,ink), ("Reference",reference,672,236,accent)]:
+            if not text:
+                continue
+            shown = text
+            while True:
+                try:
+                    fit(shown,width,39,[14,13,12],False)
+                    break
+                except ValueError:
+                    shown = shown[:min(150,len(shown)-2)].rstrip()+"…"
+            if shown != text:
+                c.report.append(name+" shortened on slide. See image description for full text.")
+            c.text(name,shown,(x,458 if not full else 493,width,39),[14,13,12],color)
+    end = 450 if description else 485
+    placement = view["placement"]
+    if placement == "auto":
+        placement = "side" if dims[0]/dims[1] < 1.65 else "wide"
+    if full:
+        frame = (0,0,960,487 if description else 540)
+        c.report.append("Full-screen figure · slide text retained in storyboard")
+    elif placement == "side":
+        c.text("Body",row["body"],(52,180,355,end-180),[28,26,24],ink)
+        frame = (430,180,478,end-180)
+        c.report.append("Side-by-side figure")
+    else:
+        c.text("Body",row["body"],(52,176,856,80),[28,26,24],ink)
+        frame = (52,263,856,end-263)
+    x,y,w,h = frame
+    c.shape(*frame,WHITE)
+    scale = view["scale"]/100
+    c.picture(data,dims,(x+w*(1-scale)/2,y+h*(1-scale)/2,w*scale,h*scale))
+    if c.slide is not None and description:
+        c.slide.shapes[-1]._element.nvPicPr.cNvPr.set("descr",description)
+    c.report.append("Inspect figure labels at presentation size")
+
+
 def compose(slide, row, i, count, root, design=Design()):
     visual = next((k for k in ("figure","equation") if k in row), None)
     layout = row.get("layout", visual or ("title" if i == 1 else "recap" if i == count else "concept"))
@@ -207,6 +267,11 @@ def compose(slide, row, i, count, root, design=Design()):
     bg, ink, accent = (t.night,WHITE,t.glow) if dark else (t.paper,t.ink,t.accent)
     pop = t.highlight if dark else t.ink
     c.shape(0,0,960,540,bg)
+    if visual == "figure" and settings(row.get("figure_view", {}))["placement"] == "full":
+        draw_figure(c,row,root,ink,accent,full=True)
+        if slide is None:
+            return c.preview
+        return f"Slide {i} · {layout} · " + " · ".join(c.report)
     c.shape(52,41,24,5,pop if dark else accent)
     label = {"title":"OPENING", "worked-example":"WORKED EXAMPLE",
              "figure":"FIGURE", "equation":"EQUATION", "concept":"CONCEPT", "recap":"RECAP"}[layout]
@@ -237,22 +302,7 @@ def compose(slide, row, i, count, root, design=Design()):
     elif visual:
         c.text("Title",title,(52,72,856,102),[38,36,34,30],ink,True)
         if visual == "figure":
-            path = (root / row["figure"]).resolve()
-            if not path.is_relative_to(root) or not path.is_file():
-                raise ValueError("Missing or unsafe local figure")
-            data = path.read_bytes()
-            with Image.open(BytesIO(data)) as img:
-                dims = img.size
-            if dims[0]/dims[1] < 1.65:
-                c.text("Body",body,(52,184,410,286),[30,28,26,24],ink)
-                c.shape(500,184,408,297,WHITE)
-                c.picture(data,dims,(510,194,388,277))
-                c.report.append("Side-by-side figure")
-            else:
-                c.text("Body",body,(52,176,856,80),[28,26,24],ink)
-                c.shape(52,263,856,222,WHITE)
-                c.picture(data,dims,(52,263,856,222))
-            c.report.append("Inspect figure labels at presentation size")
+            draw_figure(c,row,root,ink,accent)
         else:
             c.text("Body",body,(52,176,856,80),[28,26,24],ink)
             c.shape(52,272,856,197,t.tint)

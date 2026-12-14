@@ -2,7 +2,7 @@
 import argparse
 import base64
 from dataclasses import asdict
-from hashlib import sha256
+from b2s_figures import catalog, checked_path, figure_entry, match, settings
 from html import escape
 import json
 from math import ceil
@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from urllib.parse import unquote, urlsplit
+
 
 from b2s_plan import Cloud, digest, encode, save, strings
 from b2s_reader import read, select
@@ -61,10 +61,11 @@ def lesson_data(plan, number):
     lesson = plan["lessons"][number-1]
     index = {b["id"]: b for b in plan["sources"]}
     blocks = {key: index[key] for key in lesson["source_ids"]}
+    images = catalog(blocks)
     visuals = {}
     for key, block in blocks.items():
         for i, fig in enumerate(block["figures"]):
-            if "sha256" in fig:
+            if f"{key}-fig{i}" in images:
                 visuals[f"{key}-fig{i}"] = dict(source=key, alt=fig["alt"], caption=fig["caption"])
         for i, eq in enumerate(block["math"]):
             text = eq["source"].strip()
@@ -146,7 +147,7 @@ def check(rows, blocks, visuals):
         raise ValueError("Expected an opening and a closing slide")
     seen, scripts = set(), set()
     for i, row in enumerate(rows, 1):
-        if not isinstance(row, dict) or set(row) - {"layout"} != (FIELDS | META):
+        if not isinstance(row, dict) or set(row) - {"layout", "figure_view"} != (FIELDS | META):
             raise ValueError(f"Unexpected or missing fields on slide {i}")
         if (row["id"] != f"s{i}" or type(row["locked"]) is not bool
                        or not strings([row["model"], row["prompt_version"]])):
@@ -159,6 +160,10 @@ def check(rows, blocks, visuals):
         if visual is not None and (not isinstance(visual, str) or visual not in visuals
                                    or visuals[visual]["source"] not in ids):
             raise ValueError(f"Unknown or uncited visual on slide {i}")
+        if "figure_view" in row:
+            if not visual or "equation" in visuals[visual]:
+                raise ValueError("Figure settings require a cited figure")
+            settings(row["figure_view"])
         title, body, notes = row["title"], row["body"], row["notes"]
         if not strings([title, body, notes]) or any(
                 re.search(r"[\x00-\x09\x0b-\x1f]", t) for t in (title, body, notes)):
@@ -227,8 +232,14 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
             raise ValueError("Replacement changed the cited passages")
         if "layout" in board["slides"][target]:
             rows[0]["layout"] = board["slides"][target]["layout"]
+        original = board["slides"][target]
+        if "figure_view" in original and original["visual"] == rows[0]["visual"]:
+            rows[0]["figure_view"] = original["figure_view"]
         board["slides"][target] = rows[0]
     check(board["slides"], blocks, visuals)
+    if target is None:
+        match(rows, blocks)
+        check(rows, blocks, visuals)
     return board
 
 
@@ -259,6 +270,8 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
         stage = Path(tmp)
         ready = stage / "ready"
         simple = []
+        images = catalog(blocks)
+        figures = []
         for row in rows:
             entry = {k: row[k] for k in ("title", "body", "notes")}
             if "layout" in row:
@@ -271,22 +284,18 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
                     entry["equation"] = info["equation"]
                     html = f"<h2>{escape(info['equation'])}</h2>"
                 else:
-                    fig = blocks[info["source"]]["figures"][int(visual.rsplit("fig", 1)[1])]
+                    fig = images[visual]
                     root = chapter.resolve() if chapter.is_dir() else chapter.resolve().parent
-                    path = (root / unquote(urlsplit(fig["path"]).path)).resolve()
-                    if not path.is_relative_to(root):
-                        raise ValueError("Figure outside chapter")
-                    data = path.read_bytes()
-                    if sha256(data).hexdigest() != fig["sha256"]:
-                        raise ValueError("Changed figure")
+                    path, data = checked_path(root, fig)
                     ext = path.suffix.lower()
-                    if ext not in (".png", ".jpg", ".jpeg"):
-                        raise ValueError("Choose a PNG or JPEG for this exporter")
+                    entry.update(figure_entry(row, fig))
+                    figures.append(dict(slide=row["id"], visual=visual, **fig, view=entry["figure_view"]))
                     entry["figure"] = visual + ext
                     (stage / entry["figure"]).write_bytes(data)
                     mime = "png" if ext == ".png" else "jpeg"
                     html = (f'<img alt="{escape(fig["alt"])}" src="data:image/{mime};base64,'
                             + base64.b64encode(data).decode() + '">')
+                    html += f'<p>{escape(fig["caption"])} · {escape(fig["reference"])}</p>'
             words = len(row["notes"].split())
             meta = f"{row['id']} · {words} words · {ceil(60*words/wpm)} s"
             if row["locked"]:
@@ -311,6 +320,8 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
                 page[i-len(rows)-1] = page[i-len(rows)-1].replace(
                     "<article><section>", f'<article><div><img style="max-height:none;width:100%" alt="Slide {i}" src="{uri}"><details><summary>Slide text</summary><section>').replace(
                     "</section>", "</section></details></div>")
+        if figures:
+            (ready / "figures.json").write_text(encode(figures), encoding="utf8")
         if publish:
             for entry in simple:
                 if "figure" in entry:

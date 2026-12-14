@@ -2,6 +2,20 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Textbook figures in 0.9
+
+Open **LaTeX sample**, generate the lectures, then select the second slide in **Review → Figures**. Pick an image from this lesson, trim margins, adjust its size and compare automatic, side-by-side, wide and full-screen placement. Apply the change and inspect the refreshed slide before approval. Full screen hides the heading, body and theme header to maximize space for the figure. The script and storyboard text remain intact. Use **Remove figure** to return to a text slide. Slides containing equations keep their equation.
+
+For new drafts, Book2Slides looks for unused local PNG and JPEG figures in the approved lesson. It ranks explicit figure references, cited source blocks and shared words from captions or alternative text. A text-only match needs at least three shared terms. Only a unique best match in both directions is applied. The draft gains the figure citation and a review flag. Check every suggestion, especially where captions mention details outside a crop. Existing drafts retain their selections.
+
+Published lecture folders include the original selected images. The file `figures.json` records captions, source lines, checksums and placement settings. Long captions may be shortened on the slide. The full text is retained in the picture description and manifest. Image files stay local during drafting. PDF pages, vector artwork and diagrams drawn with TeX commands require separate conversion to supported local images.
+
+For CLI editing, add an optional `figure_view` object to a draft slide with a cited figure or a legacy JSON figure row. Crop percentages run left, top, right, bottom. Keep at least 5% of each dimension. Scale ranges from 25 to 100 percent of the fitted size. Placement accepts `auto`, `side`, `wide` or `full`.
+
+```json
+{"placement":"full","crop":[0,4,0,4],"scale":100}
+```
+
 ## Academic themes in 0.8
 
 Open **Slide design** in Generate or Review to compare sample layouts. Atlas uses teal accents, Signal uses blue, and Folio and Grove pair serif headings with warm ivory or green. The default Atlas mixed mode uses dark title and recap slides with light content slides. Choose light or dark for a consistent background. Check the actual rendered slides in Review before approving.
@@ -47,7 +61,7 @@ Version 0.7 passed 41 tests, including GUI chapter selection, source changes, fi
 
 ## Desktop app
 
-Book2Slides 0.8 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+Book2Slides 0.9 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
 ### Install and start on Linux
 

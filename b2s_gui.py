@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 import book2slides
 from b2s_course import atomic
+from b2s_figures import catalog, checked_path, figure_entry, place, settings, PLACEMENTS, AUTO_FLAG
 from b2s_draft import check, lesson_data, load
 from b2s_plan import encode
 from b2s_reader import Block, select
@@ -151,8 +152,8 @@ def reveal(path):
         raise OSError(f"Could not open {path}")
 
 
-def thumbnail(design, row):
-    image = compose(None,row,1,6,Path.cwd(),design)
+def thumbnail(design, row, number=1, count=6, root=None):
+    image = compose(None,row,number,count,root or Path.cwd(),design)
     data = BytesIO()
     image.save(data,"PNG")
     pix = QPixmap()
@@ -257,6 +258,139 @@ class ThemeDialog(QDialog):
             self.apply.setEnabled(True)
         except ValueError as exc:
             self.info.setText(str(exc))
+            self.apply.setEnabled(False)
+
+
+class FigureDialog(QDialog):
+    def __init__(self, parent, root, images, row, number, count, design):
+        super().__init__(parent)
+        self.setWindowTitle("Textbook figures")
+        self.resize(1080,620)
+        self.setObjectName("base")
+        self.root, self.images, self.row = root, images, row
+        self.number, self.count, self.design = number, count, design
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22,18,22,18)
+        header = box(layout,horizontal=True)
+        header.addWidget(label("Textbook figures","heading"),1)
+        header.addWidget(label(f"Slide {number}    /    {row['title']}","muted"))
+        main = box(layout,horizontal=True,stretch=1)
+        left = box(main,"card",pad=16,gap=8,stretch=3)
+        left.addWidget(label("LECTURE FIGURES","eyebrow"))
+        self.list = QListWidget()
+        self.list.setIconSize(QSize(84,54))
+        self.list.setWordWrap(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left.addWidget(self.list,1)
+        current = 0
+        for i,(key,item) in enumerate(images.items()):
+            try:
+                icon = QIcon(str(checked_path(root,item)[0]))
+            except (OSError,ValueError):
+                icon = QIcon()
+            entry = QListWidgetItem(icon,Path(item["path"]).name+"\n"+item["label"] if item["label"] else Path(item["path"]).name)
+            entry.setData(Qt.UserRole,key)
+            entry.setToolTip(item["caption"])
+            self.list.addItem(entry)
+            if key == row["visual"]:
+                current = i
+        self.list.setCurrentRow(current)
+        left.addWidget(label("Placement","section"))
+        self.mode = QComboBox()
+        self.mode.addItems(["Automatic","Side by side","Wide · below text","Full screen · figure only"])
+        left.addWidget(self.mode)
+        controls = box(left,horizontal=True)
+        controls.addWidget(label("Crop edges","section"),1)
+        controls.addWidget(button("Reset",self.reset))
+        self.edges = []
+        for pair in [("Left","Top"),("Right","Bottom")]:
+            line = box(left,horizontal=True,gap=5)
+            for name in pair:
+                control = QSpinBox()
+                control.setRange(0,95)
+                control.setSuffix("%")
+                control.setAccessibleName(name)
+                line.addWidget(label(name),1)
+                line.addWidget(control)
+                self.edges.append(control)
+        line = box(left,horizontal=True)
+        line.addWidget(label("Figure size","section"),1)
+        self.scale = QSpinBox()
+        self.scale.setRange(25,100)
+        self.scale.setSuffix("%")
+        line.addWidget(self.scale)
+        right = box(main,stretch=7)
+        self.preview = Preview()
+        right.addWidget(self.preview,1)
+        info = box(right,"card",pad=14,gap=6)
+        self.ref = label("","eyebrow",True)
+        self.caption = label("","",True)
+        self.caption.setMaximumHeight(60)
+        info.addWidget(self.ref)
+        info.addWidget(self.caption)
+        bar = box(layout,horizontal=True)
+        if row["visual"] in images:
+            bar.addWidget(button("Remove figure",self.remove))
+        self.hint = label("","muted")
+        bar.addWidget(self.hint,1)
+        bar.addWidget(button("Cancel",self.reject))
+        self.apply = button("Apply figure",self.accept,"main")
+        bar.addWidget(self.apply)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.refresh)
+        self.list.currentRowChanged.connect(self.select)
+        self.mode.currentIndexChanged.connect(self.schedule)
+        for control in [*self.edges,self.scale]:
+            control.valueChanged.connect(self.schedule)
+        self.select()
+
+    def schedule(self):
+        self.apply.setEnabled(False)
+        self.timer.start(90)
+
+    def reset(self):
+        for edge in self.edges:
+            edge.setValue(0)
+        self.scale.setValue(100)
+
+    def select(self):
+        key = self.list.currentItem().data(Qt.UserRole)
+        view = settings(self.row.get("figure_view",{}) if key == self.row["visual"] else {})
+        self.mode.setCurrentIndex(PLACEMENTS.index(view["placement"]))
+        for edge,value in zip(self.edges,view["crop"]):
+            edge.setValue(value)
+        self.scale.setValue(view["scale"])
+        self.refresh()
+
+    def remove(self):
+        self.edited = dict(self.row,visual=None)
+        self.edited.pop("figure_view",None)
+        if self.edited.get("layout") == "figure":
+            self.edited.pop("layout")
+        self.accept()
+
+    def refresh(self):
+        self.timer.stop()
+        key = self.list.currentItem().data(Qt.UserRole)
+        item = self.images[key]
+        self.ref.setText(item["reference"]+"    /    "+Path(item["path"]).name)
+        self.caption.setText(item["caption"])
+        self.caption.setToolTip(item["caption"])
+        try:
+            checked_path(self.root,item)
+            view = dict(placement=PLACEMENTS[self.mode.currentIndex()],
+                        crop=[edge.value() for edge in self.edges],scale=self.scale.value())
+            self.hint.setText("Check that the crop still matches the caption." if any(view["crop"]) else "")
+            self.edited = place(self.row,key,item,view)
+            entry = {k:self.edited[k] for k in ("title","body","layout") if k in self.edited}
+            entry.update(figure_entry(self.edited,item))
+            self.preview.image = thumbnail(self.design,entry,self.number,self.count,self.root)
+            self.preview.scale_image()
+            self.apply.setEnabled(True)
+        except (ValueError,OSError) as exc:
+            self.preview.image = QPixmap()
+            self.preview.setText(str(exc))
             self.apply.setEnabled(False)
 
 
@@ -892,10 +1026,12 @@ class Studio(QMainWindow):
         self.slide_list.setIconSize(QSize(80,45))
         side.addWidget(self.slide_list)
         self.items = []
+        self.figure_keys = {}
         for item in lectures:
             folder = self.root/"course"/item["folder"]
             draft = self.root/"course"/item["draft"]
             board = load(draft)
+            self.figure_keys[item["number"]] = set(catalog(load(folder/"sources.json")))
             header = QListWidgetItem(f"{item['number']:02}    {item['title']}")
             header.setFlags(Qt.NoItemFlags)
             font = header.font()
@@ -921,6 +1057,8 @@ class Studio(QMainWindow):
         tools.addWidget(self.duration,1)
         self.regen = button("Regenerate",self.regenerate)
         tools.addWidget(self.regen)
+        self.figure_button = button("Figures",self.figures)
+        tools.addWidget(self.figure_button)
         tools.addWidget(button("Sources",self.sources))
         tools.addWidget(button("Edit slide",self.edit))
         self.notes = QPlainTextEdit()
@@ -941,6 +1079,10 @@ class Studio(QMainWindow):
         row = board["slides"][i]
         self.preview.display(path,row["title"]+"\n\n"+row["body"]+"\n\nInstall LibreOffice and Poppler for rendered previews.")
         self.notes.setPlainText(row["notes"])
+        keys = self.figure_keys[item["number"]]
+        self.figure_button.setEnabled(bool(keys) and (not row["visual"] or row["visual"] in keys))
+        self.figure_button.setToolTip("Choose, crop and resize a textbook figure" if keys and
+            self.figure_button.isEnabled() else "Equation slide" if row["visual"] else "No figures in this lecture")
         self.regen.setDisabled(row["locked"])
         self.regen.setToolTip("Unlock in Edit slide first" if row["locked"] else
                              "Replace this slide only. Offline mode restores the original sample.")
@@ -949,6 +1091,29 @@ class Studio(QMainWindow):
         self.status.setText(f"Lecture {item['number']}    /    Slide {i+1} of {item['slides']}    ·    "
                             + ("Locked" if row["locked"] else "Editable")
                             + (f"    ·    {len(row['review'])} review flags" if row["review"] else ""))
+
+    def figures(self):
+        item,path,board,i,_,_ = self.items[self.selected]
+        row = board["slides"][i]
+        _,blocks,visuals = lesson_data(load(self.root/"approved.json"),item["number"])
+        images = catalog(blocks)
+        if not images or (row["visual"] and row["visual"] not in images):
+            return
+        source = Path(self.data["source"]).resolve()
+        dialog = FigureDialog(self,source if source.is_dir() else source.parent,
+                              images,row,i+1,len(board["slides"]),self.design())
+        if not dialog.exec() or dialog.edited == row:
+            return
+        rows = board["slides"].copy()
+        rows[i] = dialog.edited
+        rows[i]["review"] = [flag for flag in row["review"] if flag != AUTO_FLAG]
+        check(rows,blocks,visuals)
+        if load(path) != board:
+            raise ValueError("Draft changed on disk. Reopen the project.")
+        atomic(path,encode(dict(board,slides=rows)))
+        self.save(2)
+        self.page(2)
+        self.start_course()
 
     def sources(self):
         item,_,board,i,_,_ = self.items[self.selected]
@@ -1032,10 +1197,7 @@ class Studio(QMainWindow):
                     if "equation" in visual:
                         entry["equation"] = visual["equation"]
                     else:
-                        from urllib.parse import unquote, urlsplit
-                        source = data[1][visual["source"]]
-                        index = int(edited["visual"].rsplit("fig",1)[1])
-                        entry["figure"] = unquote(urlsplit(source["figures"][index]["path"]).path)
+                        entry.update(figure_entry(edited,catalog(data[1])[edited["visual"]]))
                 deck = Presentation()
                 compose(deck.slides.add_slide(deck.slide_layouts[6]),entry,i+1,len(rows),
                         Path(self.data["source"]).resolve() if Path(self.data["source"]).is_dir() else Path(self.data["source"]).resolve().parent, self.design())

@@ -124,3 +124,24 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(d.preview.image.isNull())
         d.reject()
         self.assertEqual(self.w.design(),gui.Design())
+
+    def test_figure_review(self):
+        for stage in (1,2,3):
+            self.w.next.click()
+            self.wait(stage)
+        revision = self.w.course["revision"]
+        self.w.slide_list.setCurrentItem(self.w.items[1][-1])
+        self.assertTrue(self.w.figure_button.isEnabled())
+        def crop():
+            dialog = self.app.activeModalWidget()
+            dialog.edges[0].setValue(10)
+            dialog.mode.setCurrentIndex(3)
+            dialog.refresh()
+            dialog.apply.click()
+        QTimer.singleShot(50,crop)
+        self.w.figure_button.click()
+        self.wait(3)
+        self.assertNotEqual(revision,self.w.course["revision"])
+        self.assertEqual(self.w.items[1][2]["slides"][1]["figure_view"]["crop"],[10,0,0,0])
+        self.w.slide_list.setCurrentItem(self.w.items[2][-1])
+        self.assertFalse(self.w.figure_button.isEnabled())
