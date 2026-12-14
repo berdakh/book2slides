@@ -117,6 +117,8 @@ def rewrite(request,consent=None):
 if __name__=="__main__":
     try:
         job = json.load(sys.stdin)
-        print(json.dumps(rewrite(job,job.get("consent"))))
+        from b2s_science import suggest
+        action = suggest if job.get("task")=="diagram" else rewrite
+        print(json.dumps(action(job,job.get("consent"))))
     except (OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
         sys.exit(str(exc))

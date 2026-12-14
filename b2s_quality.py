@@ -128,6 +128,8 @@ def audit(board, blocks, wpm):
         flags = []
         def flag(kind,message,excerpt=""):
             flags.append(dict(kind=kind,message=message,excerpt=excerpt))
+        if "science" in row:
+            flag("Scientific visual","Check the illustration, labels and parameters against the source.",row["science"]["note"])
         if "equation_edit" in row:
             flag("Equation","Verify this instructor equation against the cited source.",row["equation_edit"])
         lines = re.split(r"(?<=[.!?])\s+",notes)

@@ -149,7 +149,7 @@ def check(rows, blocks, visuals):
         raise ValueError("Expected an opening and a closing slide")
     seen, scripts = set(), set()
     for i, row in enumerate(rows, 1):
-        if not isinstance(row, dict) or set(row) - {"layout", "figure_view","equation_edit"} != (FIELDS | META):
+        if not isinstance(row, dict) or set(row) - {"layout", "figure_view","equation_edit","science"} != (FIELDS | META):
             raise ValueError(f"Unexpected or missing fields on slide {i}")
         if (row["id"] != f"s{i}" or type(row["locked"]) is not bool
                        or not strings([row["model"], row["prompt_version"]])):
@@ -162,6 +162,11 @@ def check(rows, blocks, visuals):
         if visual is not None and (not isinstance(visual, str) or visual not in visuals
                                    or visuals[visual]["source"] not in ids):
             raise ValueError(f"Unknown or uncited visual on slide {i}")
+        if "science" in row:
+            from b2s_science import validate
+            if visual or "equation_edit" in row or "figure_view" in row:
+                raise ValueError("Choose only one visual per slide.")
+            validate(row["science"])
         if "equation_edit" in row:
             expr = row["equation_edit"]
             if (not strings([expr]) or len(expr)>512 or "figure_view" in row
@@ -272,6 +277,9 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
             rows[0]["visual"] = original["visual"]
             if payload["notes_only"]:
                 rows[0].update(title=original["title"],body=original["body"])
+        if "science" in original:
+            rows[0].update(science=original["science"],visual=None)
+            rows[0].pop("layout",None)
         if "equation_edit" in original:
             rows[0]["visual"] = original["visual"]
             rows[0]["equation_edit"] = original["equation_edit"]
@@ -326,7 +334,11 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
                 entry["citation"] = chapter.name+" · p. "+", ".join(map(str,pages))
             simple.append(entry)
             visual, html = row["visual"], ""
-            if "equation_edit" in row:
+            if "science" in row:
+                entry["science"] = row["science"]
+                html = "<pre>"+escape(encode(row["science"]))+"</pre>"
+                qa.append(row["id"]+" · Verify scientific illustration and parameters.")
+            elif "equation_edit" in row:
                 entry["equation"] = row["equation_edit"]
                 html = "<h2>"+escape(entry["equation"])+"</h2><p>Instructor-edited equation</p>"
                 qa.append(row["id"]+" · Check instructor-edited equation against the source.")

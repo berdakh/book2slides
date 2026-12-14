@@ -1292,7 +1292,7 @@ class Studio(QMainWindow):
         self.preview.display(path,row["title"]+"\n\n"+row["body"]+"\n\nInstall LibreOffice and Poppler for rendered previews.")
         self.notes.setPlainText(row["notes"])
         keys = self.figure_keys[item["number"]]
-        self.figure_button.setEnabled(bool(keys) and "equation_edit" not in row and (not row["visual"] or row["visual"] in keys))
+        self.figure_button.setEnabled(bool(keys) and "science" not in row and "equation_edit" not in row and (not row["visual"] or row["visual"] in keys))
         self.figure_button.setToolTip("Choose, crop and resize a textbook figure" if keys and
             self.figure_button.isEnabled() else "Equation slide" if row["visual"] else "No figures in this lecture")
         self.regen.setDisabled(row["locked"])
@@ -1538,7 +1538,9 @@ class Studio(QMainWindow):
                 check(rows,*data[1:])
                 # Test fit before replacing the last good draft.
                 entry = {k: edited[k] for k in ("title","body","layout") if k in edited}
-                if "equation_edit" in edited:
+                if "science" in edited:
+                    entry["science"] = edited["science"]
+                elif "equation_edit" in edited:
                     entry["equation"] = edited["equation_edit"]
                 elif edited["visual"]:
                     visual = data[2][edited["visual"]]

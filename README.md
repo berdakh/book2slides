@@ -2,6 +2,23 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Scientific visuals in 1.4
+
+In **Review → Open visual studio → Visual**, choose **Scientific visuals**. Select a template and compare the live slide with its cited passages. **Apply to slide** replaces the current visual. Click that diagram or plot on the canvas to edit it again. Undo works within the studio session. **Save and review** rebuilds the previews and adds a reminder to verify scientific content.
+
+- **Process flow, concept map and block diagram** use native PowerPoint shapes, arrows and text. Write up to four labels, one per line. A map uses the first label as the root. On an unlocked AI slide, **Suggest from sources** asks the original model for three labels and an annotation. The request includes the slide title and cited passages. OpenAI requires confirmation. Inspect the proposed diagram and adjust its labels before applying.
+- **Moving average** accepts 2–128 comma-separated samples and a window size. A mean is plotted at the final sample of each full window. No padding is added.
+- **Signal in time and frequency spectrum** simulate one second at 256 Hz. Enter up to four distinct whole frequencies from 1 to 60 Hz. Each sine has unit amplitude and zero phase. The spectrum shows the one-sided FFT magnitude scaled by 2/N over 0–64 Hz.
+- **Quadratic function** plots ax² + bx + c on [−4, 4] from three coefficients.
+
+Plots are calculated locally and exported as PNGs. Parameters remain editable in the storyboard. Changing inputs leaves the annotation under your control, so check it after changing values. **Save visual** and **Open visual** reuse a JSON template across lectures. The file includes labels, numbers and the annotation. It excludes source passages and notes. Check new citations when reusing it.
+
+Try the [two-tone storyboard](examples/tones.json) and its [sample source](examples/tones.md). From the repository root, run the following with a new output folder.
+
+```bash
+.venv/bin/book2slides examples/tones.json tones-output
+```
+
 ## Visual studio in 1.3
 
 In **Review**, select a slide and choose **Open visual studio**. Changes stay in a private working copy of that lecture until **Save and review** (Ctrl+S). Cancel discards the session after confirmation. Use Ctrl+Z and Ctrl+Shift+Z for undo and redo within the session.
@@ -150,7 +167,7 @@ Version 0.7 passed 41 tests, including GUI chapter selection, source changes, fi
 
 ## Desktop app
 
-Book2Slides 1.3 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+Book2Slides 1.4 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
 ### Install and start on Linux
 

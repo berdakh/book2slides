@@ -67,6 +67,8 @@ class Canvas(QWidget):
 
     def hit(self,event):
         x,y = self.point(event)
+        if self.editor and "science" in self.editor.session.current and 222<=y<=490 and 52<=x<=908:
+            return "Science"
         for key in ("Title","Body","Equation","Formula","Figure"):
             if key in self.regions and QRectF(*self.regions[key]).adjusted(-6,-6,6,6).contains(x,y):
                 return key
@@ -83,6 +85,9 @@ class Canvas(QWidget):
         elif key in ("Equation","Formula"):
             self.editor.tabs.setCurrentIndex(1)
             self.editor.expr.setFocus()
+        elif key=="Science":
+            self.editor.tabs.setCurrentIndex(1)
+            self.editor.lab()
         elif key=="Figure":
             self.editor.tabs.setCurrentIndex(1)
             x,y = self.point(event)
@@ -285,6 +290,10 @@ class Editor(QDialog):
             self.kind.addItem(title[:60],key)
         self.kind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         visual.addWidget(self.kind)
+        self.lab_btn = button("Scientific visuals…",self.lab,"dark")
+        visual.addWidget(self.lab_btn)
+        self.science_summary = label("","muted",True)
+        visual.addWidget(self.science_summary)
         self.math = QWidget()
         math = QVBoxLayout(self.math)
         math.setContentsMargins(0,8,0,0)
@@ -362,8 +371,8 @@ class Editor(QDialog):
         QShortcut(QKeySequence("F5"),self,activated=self.present)
         self.populate()
 
-    def render(self,i,geometry=None):
-        row = self.session.rows[i]
+    def render(self,i,geometry=None,override=None):
+        row = self.session.rows[i] if override is None else override
         entry = dict(title=row["title"] or "Title",body=row["body"] or "Slide text")
         if "layout" in row:
             entry["layout"] = row["layout"]
@@ -372,7 +381,9 @@ class Editor(QDialog):
         if pages:
             entry["citation"] = self.source.name+" · p. "+", ".join(map(str,pages))
         key = row["visual"]
-        if "equation_edit" in row:
+        if "science" in row:
+            entry["science"] = row["science"]
+        elif "equation_edit" in row:
             if not row["equation_edit"].strip():
                 raise ValueError("Enter an equation or choose No visual.")
             entry["equation"] = row["equation_edit"]
@@ -418,7 +429,18 @@ class Editor(QDialog):
             field.setPlainText(row[key])
         self.lock.setChecked(row["locked"])
         key = row["visual"]
-        self.kind.setCurrentIndex(self.kind.findData(key) if key else int("equation_edit" in row))
+        if self.kind.findData("science")>=0:
+            self.kind.removeItem(self.kind.findData("science"))
+        if "science" in row:
+            from b2s_science import TEMPLATES
+            spec = row["science"]
+            self.kind.addItem(TEMPLATES[spec["kind"]][0],"science")
+            self.kind.setCurrentIndex(self.kind.count()-1)
+            self.science_summary.setText(spec["note"])
+        else:
+            self.kind.setCurrentIndex(self.kind.findData(key) if key else int("equation_edit" in row))
+        self.science_summary.setVisible("science" in row)
+        self.lab_btn.setText("Edit scientific visual…" if "science" in row else "Scientific visuals…")
         self.source_expr = self.visuals.get(key,{}).get("equation","")
         self.expr.setPlainText(row.get("equation_edit",self.source_expr))
         self.math.setVisible(bool(self.source_expr) or "equation_edit" in row)
@@ -500,7 +522,7 @@ class Editor(QDialog):
         self.session.remember()
         row = self.session.current
         key = self.kind.currentData()
-        for k in ("figure_view","equation_edit","layout"):
+        for k in ("figure_view","equation_edit","layout","science"):
             row.pop(k,None)
         row["visual"] = None if key=="custom" else key
         if key=="custom":
@@ -510,6 +532,15 @@ class Editor(QDialog):
             if source not in row["source_ids"]:
                 row["source_ids"].append(source)
         self.select(self.session.index)
+
+    def lab(self):
+        from b2s_lab import Lab
+        dialog = Lab(self)
+        if dialog.exec():
+            self.session.remember()
+            self.session.rows[self.session.index] = dialog.edited
+            self.select(self.session.index)
+        dialog.deleteLater()
 
     def restore_equation(self):
         self.expr.setPlainText(self.source_expr)

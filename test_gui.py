@@ -61,6 +61,43 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("test-model",preview.call_args.args[0])
             self.assertFalse((self.w.root/"course/settings.json").exists())
 
+    def test_scientific_editor(self):
+        from b2s_studio import Editor
+        from b2s_lab import Lab
+        for stage in (1,2,3):
+            self.w.next.click()
+            self.wait(stage)
+        board = self.w.items[0][2]
+        editor = Editor(self.w,board,1)
+        editor.show()
+        self.app.processEvents()
+        lab = Lab(editor)
+        self.assertFalse(lab.ai.isEnabled())
+        lab.list.setCurrentRow(3)
+        lab.window.setValue(8)
+        lab.refresh()
+        self.assertFalse(lab.apply.isEnabled())
+        lab.window.setValue(2)
+        lab.refresh()
+        self.assertTrue(lab.apply.isEnabled(),lab.status.text())
+        lab.reject()
+        self.assertEqual(editor.session.rows,board["slides"])
+        def edit():
+            dialog = self.app.activeModalWidget()
+            dialog.list.setCurrentRow(1)
+            dialog.apply.click()
+        QTimer.singleShot(50,edit)
+        editor.lab()
+        self.assertTrue(editor.validate(),editor.status.text())
+        self.assertEqual(editor.session.current["science"]["kind"],"map")
+        self.assertIsNone(editor.session.current["visual"])
+        editor.undo(False)
+        self.assertEqual(editor.session.rows,board["slides"])
+        editor.undo(True)
+        editor.kind.setCurrentIndex(0)
+        self.assertNotIn("science",editor.session.current)
+        editor.save()
+
     def test_studio(self):
         from b2s_studio import Editor,Presenter
         for stage in (1,2,3):

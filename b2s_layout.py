@@ -272,9 +272,9 @@ def preview_result(c,geometry):
 
 
 def compose(slide, row, i, count, root, design=Design(),geometry=None):
-    visual = next((k for k in ("figure","equation") if k in row), None)
+    visual = next((k for k in ("figure","equation","science") if k in row), None)
     layout = row.get("layout", visual or ("title" if i == 1 else "recap" if i == count else "concept"))
-    if layout not in LAYOUTS or (layout in ("equation","figure") and layout != visual):
+    if layout not in LAYOUTS+("science",) or (layout in ("equation","figure","science") and layout != visual):
         raise ValueError("Unknown layout or missing matching visual")
     if visual and layout not in (visual, "worked-example"):
         raise ValueError("Visual requires its matching layout or worked-example")
@@ -298,7 +298,10 @@ def compose(slide, row, i, count, root, design=Design(),geometry=None):
         return f"Slide {i} · {layout} · " + " · ".join(c.report)
     c.shape(52,41,24,5,pop if dark else accent)
     label = {"title":"OPENING", "worked-example":"WORKED EXAMPLE",
-             "figure":"FIGURE", "equation":"EQUATION", "concept":"CONCEPT", "recap":"RECAP"}[layout]
+             "science":"SCIENTIFIC VISUAL", "figure":"FIGURE", "equation":"EQUATION", "concept":"CONCEPT", "recap":"RECAP"}[layout]
+    if visual=="science":
+        from b2s_science import TEMPLATES,validate
+        label = TEMPLATES[validate(row["science"])["kind"]][0].upper()
     if layout=="figure":
         label = row.get("visual_kind","Figure").upper()
     c.text("Section",label,(88,28,215,30),[14],accent,True)
@@ -325,6 +328,11 @@ def compose(slide, row, i, count, root, design=Design(),geometry=None):
             motif(c,design.theme,t,bg,accent,pop)
             c.text("Title",title,(52,87,580,201),[48,44,40,36,32],ink,True)
             c.text("Body",body,(54,301,570,161),[28,26,24],accent)
+    elif visual=="science":
+        from b2s_science import draw
+        c.text("Title",title,(52,70,856,76),[36,32,29,26],ink,True)
+        c.text("Body",body,(52,147,856,72),[24,22,20,18],ink)
+        draw(c,row["science"],t,ink,accent)
     elif visual:
         c.text("Title",title,(52,72,856,102),[38,36,34,30],ink,True)
         if visual == "figure":
