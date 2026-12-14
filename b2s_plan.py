@@ -65,7 +65,7 @@ def post(body, token):
         if response.status == 429 or 500 <= response.status < 600:
             raise TimeoutError
         if response.status != 200:
-            raise ValueError(f"Outline request failed (HTTP {response.status})")
+            raise ValueError(f"Model request failed (HTTP {response.status})")
         return response.read(2_000_000)
     finally:
         conn.close()
@@ -79,8 +79,11 @@ class Cloud:
         selection = dict(audience=audience, passages=[
             dict(id=b.id, text=b.text, captions=[f["caption"] for f in b.figures])
             for b in blocks])
+        return self.generate(PROMPT, selection, consent)
+
+    def generate(self, prompt, selection, consent):
         request = dict(model=self.model, response_format={"type": "json_object"},
-                       messages=[dict(role="system", content=PROMPT),
+                       messages=[dict(role="system", content=prompt),
                                  dict(role="user", content=encode(selection))])
         body = encode(request).encode()
         code = digest([HOST, ROUTE, request])

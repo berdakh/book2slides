@@ -1,6 +1,6 @@
 # Book2Slides
 
-Version 0.2 adds Markdown inspection and lecture planning. You can review a chapter, select a section and approve an editable outline. The [sample deck](examples/lecture.pptx) uses the separate [storyboard exporter](examples/storyboard.json). Generating narrated storyboards from approved outlines is the next step on the [roadmap](docs/development.md).
+Version 0.3 turns one approved lesson into an editable PowerPoint with full speaker notes. Start with [installation](#run-locally), then try the [offline walkthrough](#offline-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
 ## Plan a chapter
 
@@ -33,6 +33,53 @@ Validation checks structure, references to selected blocks, coverage and unsuppo
 
 Keep local figures under the chapter directory. Remote images and paths escaping that directory are flagged. Use inline image syntax with optional quoted caption, dollar-delimited math, labels such as `{#fig:window}` or `\label{eq:mean}`, and references such as `@fig:window` or `\eqref{eq:mean}`. The reader preserves code and lists. Tables and raw markup require review. Inputs with unmapped lines, including some metadata and reference definitions, stop with a location. Direct LaTeX chapter import is pending.
 
+## Draft one approved lesson
+
+After installation and outline approval, run the following with your chapter and approved plan. Replace MODEL_NAME with a model supporting JSON object responses on OpenAI Chat Completions.
+
+```bash
+book2slides draft examples/sections.md out/approved.json out/slides.json --lesson 1 --minutes 1 --model MODEL_NAME
+```
+
+The first run only previews the request. Check the selected lesson, audience, objectives, glossary and passages. Set OPENAI_API_KEY in your environment and repeat the command with the printed `--consent DIGEST` to send it. Only the selected lesson's passages and relevant metadata are sent. Raw Markdown can contain paths, embedded data and references. Figure files stay local. Model calls may incur charges. A failed or malformed response does not automatically trigger another provider. Review factual accuracy, including spoken numbers, yourself.
+
+Lesson numbers start at one. The default target uses the estimated source duration. Choose a realistic target for the available material. Pass `--glossary terms.json` for a JSON map such as `{"BPE":"byte pair encoding"}`. Glossary entries guide terminology. Preview pronunciation in Kokoro before applying substitutions. Book2Slides does not synthesize speech.
+
+### Review and publish
+
+```bash
+book2slides review examples/sections.md out/approved.json out/slides.json out/review
+# Open out/review/review.html locally and inspect all scripts and citations.
+book2slides publish examples/sections.md out/approved.json out/slides.json out/lecture --approve DIGEST
+```
+
+Replace DIGEST with the exact value printed by review after checking that version. Publication here writes local files only. The output folder contains lecture.pptx, speaker-notes.md, storyboard.json, sources.json, review.html, qa.md and referenced images. Each script is written into the slide's native notes and checked independently against the original text. Reuse the approved deck without another model request.
+
+The HTML page is an approximate preview, not a PowerPoint rendering. Review flags, source links, duration estimates and glossary text stay outside the spoken script. A deviation above 20 percent triggers a length warning. Simple short equations remain editable text. Complex LaTeX stays in the source passages for review. Figures must be local PNG or JPEG files. Inspect long lines and formulas in your presentation application.
+
+### Edit, lock or regenerate
+
+Edit title, body or notes in the draft JSON. Preserve IDs and source links. Set a slide's locked field to true to protect it from regeneration. To replace only the second slide, use the same model and a fresh destination.
+
+```bash
+book2slides regenerate examples/sections.md out/approved.json out/slides.json out/revised.json --slide s2 --model MODEL_NAME
+```
+
+Preview and consent again. The replacement request includes the target slide, its position and the selected lesson's source context. Other scripts are excluded. Review out/revised.json in a new folder before publishing. Changes invalidate the old approval digest. Keep the original draft and approved outline for revisions.
+
+### Offline walkthrough
+
+The hand-authored fixture is specific to examples/chapter.md. It exercises the complete local workflow without calling a model. It does not adapt to custom objectives or generate new content. See the [exported example](examples/pilot/lecture.pptx) and [script](examples/pilot/speaker-notes.md).
+
+```bash
+book2slides plan examples/chapter.md out/demo/plan.json --audience "Engineering students"
+book2slides approve examples/chapter.md out/demo/plan.json out/demo/approved.json
+book2slides draft examples/chapter.md out/demo/approved.json out/demo/slides.json --fixture --minutes 0.75
+book2slides review examples/chapter.md out/demo/approved.json out/demo/slides.json out/demo/review
+# After reviewing the HTML, substitute the printed digest below.
+book2slides publish examples/chapter.md out/demo/approved.json out/demo/slides.json out/demo/deck --approve DIGEST
+```
+
 ## Run locally
 
 Use Python 3.12 with venv and DejaVu Sans. The lock covers the tested Python 3.12 runtime. For Python 3.10 use pip install -e . without the lock until a compatible lock is tested.
@@ -45,7 +92,9 @@ book2slides examples/storyboard.json out/v1
 python -m unittest -v
 ```
 
-Edit one notes field in examples/storyboard.json, leaving the other entries intact. Keep the figure next to the input. Run the same command with out/v2 and compare speaker-notes.md against v1. Existing folders are protected. This rebuilds the whole deck from JSON. Manual PowerPoint edits do not round-trip. Individual AI regeneration and slide locks are pending.
+### Legacy storyboard exporter
+
+Edit one notes field in examples/storyboard.json, leaving the other entries intact. Keep the figure next to the input. Run the same command with out/v2 and compare speaker-notes.md against v1. Existing folders are protected. This rebuilds the whole deck from JSON. Manual PowerPoint edits do not round-trip. For AI regeneration and slide locks use the approved lesson workflow above.
 
 Each slide needs a title, body and spoken notes. Optionally supply a local figure or a short plain-text equation. The sample equation is editable text. Keep copy short and inspect the layout manually. Automatic overflow checks are pending.
 
@@ -57,9 +106,9 @@ Each slide needs a title, body and spoken notes. Optionally supply a local figur
 
 ## Verification
 
-Passed eleven tests (six planning tests and five handoff tests) with Python 3.12.16 and SlideStudio 1.7.0 at 8723b4f. Ran the installed CLI in a virtual environment using preinstalled packages. The original three scripts matched the editable importer manifest exactly. The writer normalizes line endings to LF and strips outer whitespace. The independent XML check follows presentation order, forward and reverse notes relationships and only the body placeholder. SlideStudio tools.deck also strips outer whitespace.
+Passed eighteen tests (seven drafting tests, six planning tests and five handoff tests) with Python 3.12.16 and SlideStudio 1.7.0 at 8723b4f. Ran the installed CLI in a virtual environment using preinstalled packages. The original three scripts matched the editable importer manifest exactly. The writer normalizes line endings to LF and strips outer whitespace. The independent XML check follows presentation order, forward and reverse notes relationships and only the body placeholder. SlideStudio tools.deck also strips outer whitespace.
 
-To include the optional SlideStudio test, make SlideStudio's dependencies available and run from this checkout with the appropriate source path.
+To include the optional SlideStudio tests, make SlideStudio's dependencies available and run from this checkout with the appropriate source path.
 
 ```bash
 TEST_SLIDESTUDIO=1 PYTHONPATH=../slidestudio/src python -m unittest -v
@@ -69,4 +118,4 @@ Blocked here by missing PySide6 and LibreOffice • full Lecture Director UI and
 
 Untested • clean Ubuntu and Pop!_OS 22.04 installation, real textbook pilot, Kokoro, video and caption export, visual review, network isolation and batch recovery.
 
-The 0.2 CLI smoke test used Python 3.12.16 with preinstalled dependencies on Debian 13 and Pandoc 3.1.11.1. Verified chapter and section planning, approval and legacy PPTX export. Cloud tests used a mock transport for consent scope, failure handling and retries. Live model output and billing were not tested.
+The 0.3 CLI smoke test used Python 3.12.16 with preinstalled dependencies on Debian 13 and Pandoc 3.1.11.1. Verified chapter and section planning, approval, offline drafting, review, publication and legacy PPTX export. SlideStudio imported all three new scripts in order. The selected-lesson test verified that lesson two excluded lesson one from the request preview. Cloud tests used a mock transport for consent scope, failure handling and retries. Live model output and billing were not tested.

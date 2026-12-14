@@ -1,0 +1,92 @@
+{
+  "b-3a7b2e0b7069-1": {
+    "end": 13,
+    "figures": [],
+    "file": "chapter.md",
+    "id": "b-3a7b2e0b7069-1",
+    "kind": "Para",
+    "labels": [],
+    "level": 0,
+    "math": [
+      {
+        "kind": "DisplayMath",
+        "source": "\nm = (2 + 8 + 5) / 3 = 5\n"
+      }
+    ],
+    "refs": [],
+    "start": 11,
+    "text": "$$\nm = (2 + 8 + 5) / 3 = 5\n$$",
+    "title": "",
+    "warnings": []
+  },
+  "b-9b22212f3f7c-1": {
+    "end": 6,
+    "figures": [
+      {
+        "alt": "Four samples with the first three highlighted",
+        "caption": "",
+        "label": "",
+        "path": "window.png",
+        "sha256": "35058c24e9fe76fee0417d46f98b562d675b71ebb751f88e0f588e3e209bc43b"
+      }
+    ],
+    "file": "chapter.md",
+    "id": "b-9b22212f3f7c-1",
+    "kind": "Para",
+    "labels": [],
+    "level": 0,
+    "math": [],
+    "refs": [],
+    "start": 6,
+    "text": "![Four samples with the first three highlighted](window.png)",
+    "title": "",
+    "warnings": []
+  },
+  "b-dcfd4dd1729e-1": {
+    "end": 4,
+    "figures": [],
+    "file": "chapter.md",
+    "id": "b-dcfd4dd1729e-1",
+    "kind": "Para",
+    "labels": [],
+    "level": 0,
+    "math": [],
+    "refs": [],
+    "start": 3,
+    "text": "A three-sample moving average gives equal weight to three consecutive samples.\nThe window advances by one sample at a time.",
+    "title": "",
+    "warnings": []
+  },
+  "b-eed37dabc18d-1": {
+    "end": 9,
+    "figures": [],
+    "file": "chapter.md",
+    "id": "b-eed37dabc18d-1",
+    "kind": "Para",
+    "labels": [],
+    "level": 0,
+    "math": [],
+    "refs": [],
+    "start": 8,
+    "text": "For samples 2, 8, 5 and 2, the first window has mean 5.\nThe next window replaces the outgoing 2 with another 2, so the mean stays the same.",
+    "title": "",
+    "warnings": []
+  },
+  "b-fc38be87ef79-1": {
+    "end": 1,
+    "figures": [],
+    "file": "chapter.md",
+    "id": "b-fc38be87ef79-1",
+    "kind": "Header",
+    "labels": [
+      "how-a-moving-average-works"
+    ],
+    "level": 1,
+    "math": [],
+    "refs": [],
+    "start": 1,
+    "text": "# How a moving average works",
+    "title": "How a moving average works",
+    "warnings": []
+  }
+}
