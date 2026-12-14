@@ -159,3 +159,26 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual({b["start"] for b in self.w.outline["sources"]},{2,3})
         self.w.back.click()
         self.assertEqual(self.w.first.value(),2)
+
+    def test_local_provider_isolation(self):
+        self.w.planner.setCurrentIndex(2)
+        self.w.outline_model.setText("demo:3b")
+        with patch.object(self.w,"command") as command:
+            self.w.next.click()
+            args = command.call_args.args[0]
+            self.assertIn("--ollama",args)
+            self.assertNotIn("--model",args)
+        self.w.planner.setCurrentIndex(0)
+        self.w.next.click()
+        self.wait(1)
+        self.w.next.click()
+        self.wait(2)
+        self.w.provider.setCurrentIndex(self.w.provider.findData("ollama"))
+        self.w.model.setText("example:1b")
+        with patch.object(self.w,"command") as command:
+            self.w.next.click()
+            args = command.call_args.args[0]
+            self.assertIn("--ollama",args)
+            self.assertNotIn("--model",args)
+        self.w.provider.setCurrentIndex(1)
+        self.assertNotEqual(self.w.model.text(),"example:1b")

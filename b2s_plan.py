@@ -1,5 +1,6 @@
-"""Reviewable outline generation. No network activity without a matching digest."""
+"""Reviewable outline generation. Cloud requests require a matching digest."""
 import argparse
+import b2s_ollama as ollama
 from dataclasses import asdict
 from hashlib import sha256
 import http.client
@@ -79,6 +80,8 @@ class Cloud:
         selection = dict(audience=audience, passages=[
             dict(id=b.id, text=b.text, captions=[f["caption"] for f in b.figures])
             for b in blocks])
+        if ollama.local(self.model):
+            return ollama.generate(self.model,PROMPT,selection)
         return self.generate(PROMPT, selection, consent)
 
     def request(self, prompt, selection):
@@ -173,10 +176,13 @@ def run(args):
         parser.add_argument("output", type=Path)
     if args[0] == "plan":
         parser.add_argument("--audience", required=True)
-        parser.add_argument("--model", help="Preview a cloud outline request")
+        providers = parser.add_mutually_exclusive_group()
+        providers.add_argument("--model", help="Preview a cloud outline request")
+        providers.add_argument("--ollama", metavar="TAG",help="Use a locally installed Ollama model")
         parser.add_argument("--consent")
     a = parser.parse_args(args[1:])
     try:
+        ollama.normalize(a)
         approving = args[0] == "approve"
         if approving:
             draft = json.loads(a.draft.read_text(encoding="utf-8"))

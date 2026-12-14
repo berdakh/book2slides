@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 import book2slides
+from b2s_models import Models, preference
 from b2s_course import atomic
 from b2s_figures import catalog, checked_path, figure_entry, place, settings, PLACEMENTS, AUTO_FLAG
 from b2s_draft import check, lesson_data, load
@@ -438,6 +439,8 @@ class Studio(QMainWindow):
         head.addWidget(self.caption,1)
         self.new_btn = button("New project", self.reset, "dark")
         self.open_btn = button("Open project", self.open_project, "dark")
+        self.models_btn = button("Local models",self.manage_models,"dark")
+        head.addWidget(self.models_btn)
         head.addWidget(self.new_btn)
         head.addWidget(self.open_btn)
         head.addSpacing(7)
@@ -467,6 +470,23 @@ class Studio(QMainWindow):
         self.next = button("",lambda: self.action(),"main")
         bottom.addWidget(self.next)
         self.reset()
+
+    def manage_models(self):
+        current = ""
+        if self.stage==0 and self.planner.currentIndex()==2:
+            current = self.outline_model.text()
+        elif self.stage==2 and self.provider.currentData()=="ollama":
+            current = self.model.text()
+        dialog = Models(self,current)
+        if dialog.exec():
+            if self.stage==0:
+                self.planner.setCurrentIndex(2)
+                self.outline_model.setText(dialog.choice)
+            elif self.stage==2 and self.provider.isEnabled():
+                self.provider.setCurrentIndex(self.provider.findData("ollama"))
+                self.model.setText(dialog.choice)
+            else:
+                self.status.setText("Default local model saved for future drafts · "+dialog.choice)
 
     def reset(self):
         self.data = {"stage":0, "demo":False, "audience":"Engineering students", "wpm":135}
@@ -528,7 +548,7 @@ class Studio(QMainWindow):
         self.page(data["stage"])
 
     def working(self, yes):
-        for widget in [self.next,self.back,self.open_btn,self.new_btn,self.center.parentWidget()]:
+        for widget in [self.next,self.back,self.open_btn,self.new_btn,self.models_btn,self.center.parentWidget()]:
             widget.setEnabled(not yes)
         for i,b in enumerate(self.tabs):
             b.setEnabled(not yes and i<=self.data["stage"])
@@ -751,12 +771,18 @@ class Studio(QMainWindow):
         left.addWidget(self.audience)
         left.addWidget(label("Outline method"))
         self.planner = QComboBox()
-        self.planner.addItems(["Local   ·   Use chapter headings","OpenAI   ·   Suggest a lecture plan"])
+        self.planner.addItems(["Local   ·   Use chapter headings","OpenAI   ·   Suggest a lecture plan","Ollama   ·   Local AI outline"])
         left.addWidget(self.planner)
         self.outline_model = QLineEdit()
         self.outline_model.setPlaceholderText("Model name for outline generation")
         self.outline_model.hide()
-        self.planner.currentIndexChanged.connect(lambda i:self.outline_model.setVisible(bool(i)))
+        def outline_provider(index):
+            self.outline_model.setVisible(bool(index))
+            self.outline_model.setText(preference() if index==2 else "")
+            self.outline_model.setPlaceholderText("Choose a tag in Local models" if index==2 else "OpenAI model name")
+        self.planner.currentIndexChanged.connect(outline_provider)
+        self.planner.setCurrentIndex(self.data.get("outline_index",0))
+        self.outline_model.setText(self.data.get("outline_tag",""))
         left.addWidget(self.outline_model)
         left.addWidget(label("Project location"))
         target = box(left,horizontal=True)
@@ -864,7 +890,10 @@ class Studio(QMainWindow):
             raise ValueError("Choose a PDF, Markdown or LaTeX file.")
         def ready(text):
             audience = self.audience.text()
+            outline_index = self.planner.currentIndex()
+            outline_tag = self.outline_model.text()
             self.reset()
+            self.data.update(outline_index=outline_index,outline_tag=outline_tag)
             self.blocks = json.loads(text)
             heading = next((b["title"] for b in self.blocks if b["level"]),path.stem)
             tex = path.suffix.lower()==".tex"
@@ -901,8 +930,10 @@ class Studio(QMainWindow):
             self.data["source"] = str(root/"course.md")
         args = ["plan",self.data["source"],root/"outline.json","--audience",self.data["audience"]]
         self.data["ai_outline"] = bool(self.planner.currentIndex())
+        self.data.update(outline_index=self.planner.currentIndex(),outline_tag=self.outline_model.text().strip(),
+                         local=self.planner.currentIndex()==2,model=None)
         if self.data["ai_outline"]:
-            args += ["--model",self.outline_model.text().strip()]
+            args += ["--ollama" if self.data["local"] else "--model",self.outline_model.text().strip()]
             self.data["model"] = self.outline_model.text().strip()
         if self.data["section"]:
             args += ["--section",self.data["section"]]
@@ -915,7 +946,7 @@ class Studio(QMainWindow):
             atomic(root/"blocks.json",encode(self.blocks))
             self.save(1)
             self.page(1)
-        self.command(args,ready,"Building the local outline…")
+        self.command(args,ready,"Ollama is planning lectures locally…" if self.data["local"] else "Preparing the outline…")
 
     def plan_page(self):
         self.outline = load(self.root/"outline.json")
@@ -1066,12 +1097,18 @@ class Studio(QMainWindow):
         if self.data["demo"] and (self.data.get("tex") or self.data.get("pdf") or not self.data["section"]) and not self.data.get("ai_outline"):
             self.provider.addItem("Offline sample",False)
         self.provider.addItem("OpenAI API",True)
+        self.provider.addItem("Ollama   ·   Local AI","ollama")
         if self.data.get("model"):
+            self.provider.setCurrentIndex(self.provider.count()-1 if self.data.get("local") else self.provider.count()-2)
+        elif preference() and not self.data["demo"]:
             self.provider.setCurrentIndex(self.provider.count()-1)
         left.addWidget(self.provider)
-        self.model = QLineEdit(self.data.get("model") or "")
+        self.model = QLineEdit(self.data.get("model") or (preference() if self.provider.currentData()=="ollama" else ""))
         self.model.setPlaceholderText("Model name")
-        left.addWidget(self.model)
+        local_row = box(left,horizontal=True,gap=8)
+        local_row.addWidget(self.model,1)
+        self.manage = button("Manage models",self.manage_models)
+        local_row.addWidget(self.manage)
         self.hint = label("","muted",True)
         left.addWidget(self.hint)
         left.addWidget(label("Target minutes per lecture"))
@@ -1083,9 +1120,9 @@ class Studio(QMainWindow):
         self.design_button = button(self.design_text(),self.choose_design)
         left.addWidget(self.design_button)
         left.addStretch()
-        self.provider.currentIndexChanged.connect(self.provider_hint)
+        self.provider.currentIndexChanged.connect(lambda:self.provider_hint(True))
         self.provider_hint()
-        for widget in (self.provider,self.model,self.minutes):
+        for widget in (self.provider,self.model,self.minutes,self.manage):
             widget.setDisabled(frozen)
         right = box(body,"card",pad=20,stretch=6)
         right.addWidget(label("APPROVED LECTURES","eyebrow"))
@@ -1098,10 +1135,18 @@ class Studio(QMainWindow):
         self.proceed("Resume generation  →" if frozen else "Generate slides  →",self.generate,
                      "Existing drafts will be reused." if frozen else "Review every lecture before PowerPoint export.")
 
-    def provider_hint(self):
-        cloud = self.provider.currentData()
-        self.model.setVisible(cloud)
-        if cloud:
+    def provider_hint(self,changed=False):
+        provider = self.provider.currentData()
+        local = provider=="ollama"
+        if changed:
+            same = bool(self.data.get("local"))==local
+            self.model.setText((self.data.get("model") if same else "") or (preference() if local else ""))
+        self.model.setVisible(bool(provider))
+        self.manage.setVisible(local)
+        self.model.setPlaceholderText("Local model tag" if local else "OpenAI model name")
+        if local:
+            self.hint.setText("Local inference on this computer. Slides and speaker notes use Ollama at 127.0.0.1:11434.")
+        elif provider:
             state = "API key detected." if os.getenv("OPENAI_API_KEY") else "Set OPENAI_API_KEY before sending."
             self.hint.setText(state+" Review the exact request before any text leaves your computer.")
         else:
@@ -1111,13 +1156,13 @@ class Studio(QMainWindow):
         model = self.model.text().strip() if self.provider.currentData() else None
         if model == "":
             raise ValueError("Enter a model name.")
-        self.data.update(model=model,minutes=self.minutes.value())
+        self.data.update(model=model,local=self.provider.currentData()=="ollama",minutes=self.minutes.value())
         self.save(2)
         self.start_course()
 
     def start_course(self, publish=False):
         args = ["course",self.data["source"],self.root/"approved.json",self.root/"course"]
-        args += ["--model",self.data["model"]] if self.data["model"] else ["--fixture"]
+        args += ["--ollama" if self.data.get("local") else "--model",self.data["model"]] if self.data["model"] else ["--fixture"]
         if self.data["minutes"]:
             args += ["--minutes",str(self.data["minutes"])]
         design = self.design()
@@ -1275,7 +1320,7 @@ class Studio(QMainWindow):
         args = ["regenerate",self.data["source"],self.root/"approved.json",
                 path,output,"--slide",row["id"]]
         if self.data.get("model"):
-            args += ["--model",self.data["model"]]
+            args += ["--ollama" if self.data.get("local") else "--model",self.data["model"]]
         else:
             if QMessageBox.question(self,"Restore sample","Replace this slide with the original example?",
                                     QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:

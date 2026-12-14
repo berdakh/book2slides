@@ -1,5 +1,6 @@
 """Draft, review and publish one approved lesson at a time."""
 import argparse
+import b2s_ollama as ollama
 import base64
 from dataclasses import asdict
 from b2s_figures import catalog, checked_path, figure_entry, match, settings
@@ -205,7 +206,10 @@ def generate(a, board, plan, lesson, blocks, visuals, target=None):
             prompt += """ For this revision return exactly one slide in slides.
 Replace only the indicated position, preserving all its citations. Use the
 target length for that slide. Ignore full-deck coverage and minimum count."""
-        response = Cloud(a.model).generate(prompt, payload, a.consent)
+        if ollama.local(a.model):
+            response = ollama.generate(a.model,prompt,payload)
+        else:
+            response = Cloud(a.model).generate(prompt, payload, a.consent)
         if response is None and a.consent is None:
             return None
         if not isinstance(response, dict) or set(response) != {"slides"}:
@@ -366,6 +370,7 @@ def run(args):
     if action in ("draft", "regenerate"):
         provider = p.add_mutually_exclusive_group(required=True)
         provider.add_argument("--model")
+        provider.add_argument("--ollama",metavar="TAG")
         provider.add_argument("--fixture", action="store_true")
         p.add_argument("--consent")
     if action == "regenerate":
@@ -377,6 +382,7 @@ def run(args):
     p.add_argument("output", type=Path)
     a = p.parse_args(args[1:])
     try:
+        ollama.normalize(a)
         if a.output.exists():
             raise ValueError("Choose a new output path to preserve earlier work")
         design = Design.from_args(a) if action in ("review","publish") else Design()

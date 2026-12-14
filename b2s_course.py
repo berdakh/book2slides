@@ -1,5 +1,6 @@
 """Resumable, ordered course drafting and local publication."""
 import argparse
+import b2s_ollama as ollama
 import fcntl
 from hashlib import sha256
 from html import escape
@@ -143,6 +144,7 @@ def execute(a, plan):
         raise ValueError("Provide a model name")
     if not a.model and a.consent:
         raise ValueError("Offline mode does not accept cloud consent")
+    cloud = a.model and not ollama.local(a.model)
     jobs = []
     for i in range(1, len(plan["lessons"])+1):
         data = lesson_data(plan, i)
@@ -150,7 +152,7 @@ def execute(a, plan):
         board = dict(status="draft", lesson=i, plan_revision=plan["revision"],
                      glossary=glossary, target_words=ceil(minutes*plan["wpm"]))
         payload = selection(board, plan, *data)
-        body, code = Cloud(a.model).request(PROMPT, payload) if a.model else (b"", None)
+        body, code = Cloud(a.model).request(PROMPT, payload) if cloud else (b"", None)
         jobs.append(dict(design=design,data=data, board=board, payload=payload, size=len(body), code=code,
                          file=root/"drafts"/f"lecture-{i:03}.json"))
     config = dict(version=VERSION, plan=plan["revision"], model=a.model, minutes=a.minutes,
@@ -165,7 +167,7 @@ def execute(a, plan):
     missing = [j for j in jobs if not j["file"].exists()]
     if a.approve and missing:
         raise ValueError("Prepare and review all drafts before approving")
-    if a.model and missing and a.consent != scope:
+    if cloud and missing and a.consent != scope:
         if a.consent is not None:
             raise ValueError("Consent does not match the approved course requests")
         print(f"https://{HOST}{ROUTE} · {a.model} · one request per missing lesson")
@@ -175,6 +177,8 @@ def execute(a, plan):
             print(encode(j["payload"]))
         print("To authorize this course request set, repeat with --consent", scope)
         return
+    if missing and ollama.local(a.model):
+        ollama.verify(a.model[len(ollama.PREFIX):])
     if not marker.exists():
         save(marker, config)
     progress(root, "Drafting", 0, len(jobs))
@@ -228,6 +232,7 @@ def run(args):
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--fixture", action="store_true")
     group.add_argument("--model")
+    group.add_argument("--ollama",metavar="TAG")
     p.add_argument("--glossary", type=Path)
     p.add_argument("--minutes", type=float, help="Target minutes per lecture")
     p.add_argument("--consent")
@@ -235,6 +240,7 @@ def run(args):
     options(p)
     a = p.parse_args(args)
     try:
+        ollama.normalize(a)
         plan = approved(a.chapter, a.plan)
         a.output.mkdir(parents=True, exist_ok=True)
         fd = os.open(a.output, os.O_RDONLY | os.O_DIRECTORY)

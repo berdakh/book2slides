@@ -2,6 +2,34 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Local generation with Ollama in 1.1
+
+Install Ollama separately and start its local service. If it is already running, open **Local models** in Book2Slides. Otherwise run `ollama serve` in another terminal. Book2Slides uses the fixed loopback address `127.0.0.1:11434`. The built-in Ollama client uses the Python standard library.
+
+1. Choose **Local models → Refresh connection**. Check installed tags, model file sizes, quantization and available Linux RAM. File size alone cannot predict runtime memory use.
+2. Enter a local model tag such as `qwen2.5:3b` and click **Download or update**. This operation contacts the model registry through Ollama and can download several GB. The progress bar tracks individual layers. **Stop** closes the client request. Refresh to see the service's current state. **Remove** asks for confirmation before deleting a local tag.
+3. Select an installed instruction model, click **Test generation**, then **Use selected model**. The test asks an arithmetic question without sending book text. The desktop remembers the selected local tag.
+4. Import your source. Under **Outline method**, choose Ollama for a generated plan or use the existing heading-based outline. Inspect objectives, source coverage and pacing before approving. Short local selections of up to six blocks are grouped into a single lesson.
+5. On **Generate**, choose **Ollama · Local AI**, check the tag and duration, then generate. Review the actual slides, citations and narration before exporting. A slide can be regenerated with the same provider and model. Completed course drafts can be reviewed and exported with Ollama stopped.
+
+Local inference checks installed models and rejects recognized remote tags and remote model metadata. There is no automatic cloud fallback. Use a trusted local Ollama installation with cloud features disabled for private manuscripts. The OpenAI provider remains a separate choice with a request preview and explicit consent. Editing the settings of an existing course requires a new output folder.
+
+### Command line
+
+```bash
+book2slides models list
+book2slides models pull qwen2.5:3b
+book2slides models test qwen2.5:3b
+book2slides plan examples/chapter.md local-plan.json --audience Students --ollama qwen2.5:3b
+# Inspect and edit local-plan.json before approval.
+book2slides approve examples/chapter.md local-plan.json local-approved.json
+book2slides course examples/chapter.md local-approved.json local-course --ollama qwen2.5:3b
+```
+
+After review, repeat the course command with `--approve` and the printed revision. The individual `draft` and `regenerate` commands also accept `--ollama TAG`. For intentional model removal, use `book2slides models remove TAG --yes`.
+
+Local drafting assigns consecutive passages to two through eight slides per lesson and keeps the original citation IDs. Standalone visuals also receive a neighboring passage for context. The target duration guides slide count and narration length. For longer lectures, split the outline into smaller lessons. Check automatic visual choices in Review. Local generation requests an 8,192-token context and limits each serialized input to 18,000 UTF-8 bytes. Choose fewer pages or split long lessons if necessary. Generation on CPU can take several minutes. Small models can produce weak lessons or violate the slide constraints even after passing the connectivity test. Invalid drafts are rejected. Always check the generated text against the textbook.
+
 ## Import a PDF textbook in 1.0
 
 Install the desktop extra below, then click **PDF sample** to try the three-page signal processing booklet with prepared scripts. For your own textbook, open an unlocked PDF with selectable text. Choose the first and last physical PDF pages and use the page dropdown to preview the source. Printed page labels may differ. Inspect the lecture order, extracted text and OCR warnings before approving the outline.
@@ -83,7 +111,7 @@ Version 0.7 passed 41 tests, including GUI chapter selection, source changes, fi
 
 ## Desktop app
 
-Book2Slides 1.0 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+Book2Slides 1.1 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
 ### Install and start on Linux
 
@@ -111,7 +139,7 @@ Each new outline gets its own project folder. Reopen **project.b2s** with **Open
 
 ### Use your own material
 
-Drop a PDF, Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. AI-assisted outlining and custom slide generation require a compatible model name and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
+Drop a PDF, Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. Use Ollama locally or select OpenAI with a compatible model and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
 
 ### Desktop verification
 

@@ -89,6 +89,9 @@ def export(source, dest, design=Design()):
 
 
 def main():
+    if sys.argv[1:2] == ["models"]:
+        from b2s_ollama import run
+        return run(sys.argv[2:])
     if sys.argv[1:2] == ["course"]:
         from b2s_course import run
         return run(sys.argv[2:])
