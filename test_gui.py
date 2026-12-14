@@ -113,3 +113,14 @@ class DesktopTests(unittest.TestCase):
         self.wait(1)
         self.assertEqual(self.w.lessons.count(),2)
         self.assertFalse(any(b["file"]=="chapters/energy.tex" for b in self.w.outline["sources"]))
+
+    def test_theme_dialog(self):
+        d = gui.ThemeDialog(self.w,gui.Design())
+        d.mode.setCurrentIndex(2)
+        d.list.setCurrentRow(1)
+        d.brand.setText("Physics")
+        d.slide_type.setCurrentIndex(2)
+        self.assertEqual(d.design,gui.Design("folio","dark","Physics"))
+        self.assertFalse(d.preview.image.isNull())
+        d.reject()
+        self.assertEqual(self.w.design(),gui.Design())

@@ -7,7 +7,8 @@ import shutil
 import subprocess
 import tempfile
 
-from PIL import Image, ImageFont
+from PIL import Image, ImageFont, ImageDraw
+from b2s_theme import Design, THEMES
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE
@@ -55,16 +56,17 @@ def formula(source):
     return buf.getvalue(), image.width/4, image.height/4
 
 
-@lru_cache(maxsize=2)
-def font(bold):
+@lru_cache(maxsize=4)
+def font(bold, serif=False):
     try:
-        return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", 100)
+        family = "DejaVuSerif" if serif else "DejaVuSans"
+        return ImageFont.truetype(family + ("-Bold" if bold else "") + ".ttf", 100)
     except OSError as exc:
-        raise ValueError("Install DejaVu Sans regular and bold") from exc
+        raise ValueError("Install DejaVu Sans and Serif regular and bold") from exc
 
 
-def fit(text, width, height, sizes, bold):
-    face = font(bold)
+def fit(text, width, height, sizes, bold, serif=False):
+    face = font(bold, serif)
     for size in sizes:
         limit = width * 96 / size
         lines = []
@@ -89,6 +91,8 @@ class Canvas:
         self.slide, self.number = slide, number
         self.regions = []
         self.report = []
+        self.serif = False
+        self.preview = None if slide is not None else Image.new("RGB",(960,540),"white")
 
     def region(self, kind, x, y, w, h):
         if min(x, y, w, h) < 0 or x+w > 960.01 or y+h > 540.01:
@@ -99,6 +103,10 @@ class Canvas:
         self.regions.append((kind, x, y, x+w, y+h))
 
     def shape(self, x, y, w, h, color, circle=False):
+        if self.preview is not None:
+            draw = ImageDraw.Draw(self.preview)
+            (draw.ellipse if circle else draw.rectangle)((x,y,x+w,y+h), fill="#"+color)
+            return
         kind = MSO_SHAPE.OVAL if circle else MSO_SHAPE.RECTANGLE
         obj = self.slide.shapes.add_shape(kind, *map(Pt, (x,y,w,h)))
         obj.fill.solid()
@@ -108,10 +116,17 @@ class Canvas:
 
     def text(self, name, value, rect, sizes, color=NAVY, bold=False):
         x, y, w, h = rect
-        size, lines = fit(value, w, h, sizes, bold)
+        serif = self.serif and name == "Title"
+        size, lines = fit(value, w, h, sizes, bold, serif)
         height = len(lines)*size*1.28
         y += (h-height)/2
         self.region(name, x,y,w,height)
+        if self.preview is not None:
+            draw = ImageDraw.Draw(self.preview)
+            face = font(bold,serif).font_variant(size=size)
+            for i, line in enumerate(lines):
+                draw.text((x,y+(i+.5)*size*1.28),line,fill="#"+color,font=face,anchor="lm")
+            return
         shape = self.slide.shapes.add_textbox(*map(Pt, (x,y,w,height)))
         shape.name = name
         frame = shape.text_frame
@@ -124,13 +139,13 @@ class Canvas:
             paragraph.space_before = paragraph.space_after = Pt(0)
             paragraph.line_spacing = Pt(size*1.24)
             for run in paragraph.runs:
-                run.font.name = "DejaVu Sans"
+                run.font.name = "DejaVu Serif" if serif else "DejaVu Sans"
                 run.font.size, run.font.bold = Pt(size), bold
                 run.font.color.rgb = RGBColor.from_string(color)
         if name in ("Title", "Body"):
             self.report.append(f"{name} {size} pt")
 
-    def picture(self, data, dims, rect, equation=False):
+    def picture(self, data, dims, rect, equation=False, logo=False):
         x,y,w,h = rect
         aw,ah = dims
         scale = min(w/aw, h/ah)
@@ -138,17 +153,46 @@ class Canvas:
             scale = min(1.23, scale)
             if scale*38 < 24:
                 raise ValueError("Equation too wide. Split it before export.")
-        elif scale > .75:
+        elif scale > .75 and not logo:
             self.report.append("Check low-resolution figure labels")
         pw,ph = aw*scale, ah*scale
         left,top = x+(w-pw)/2,y+(h-ph)/2
-        name = "Equation" if equation else "Figure"
+        name = "Logo" if logo else "Equation" if equation else "Figure"
         self.region(name, left,top,pw,ph)
+        if self.preview is not None:
+            image = Image.open(BytesIO(data)).convert("RGBA").resize((max(1,round(pw)),max(1,round(ph))))
+            self.preview.paste(image,(round(left),round(top)),image)
+            return
         obj = self.slide.shapes.add_picture(BytesIO(data), *map(Pt, (left,top,pw,ph)))
         obj.name = name
 
 
-def compose(slide, row, i, count, root):
+def motif(c, theme, t, bg, accent, pop):
+    """Editable cover marks, all contained in the right-hand column."""
+    if theme == "atlas":
+        for d,color in [(244,accent),(228,bg),(172,accent),(152,bg),(96,accent),(46,pop)]:
+            c.shape(788-d/2,263-d/2,d,d,color,True)
+    elif theme == "folio":
+        for j in range(3):
+            x,y = 676+23*j,134+21*j
+            c.shape(x,y,165,210,accent)
+            c.shape(x+3,y+3,159,204,bg)
+        c.shape(742,178,5,204,pop)
+        for i,w in enumerate([95,68,95,81,53]):
+            c.shape(766,217+i*19,w,4,accent)
+    elif theme == "signal":
+        for i,h in enumerate([36,74,126,206,112,54,88,164,234,134,72,36]):
+            c.shape(660+i*21,265-h/2,11,h,pop if i in (3,8) else accent)
+    else:
+        for j in range(3):
+            for i in range(3):
+                x,y = 662+i*84,142+j*84
+                c.shape(x,y,73,73,pop if i==j else accent,True)
+                if i!=j:
+                    c.shape(x+10,y+10,53,53,bg,True)
+
+
+def compose(slide, row, i, count, root, design=Design()):
     visual = next((k for k in ("figure","equation") if k in row), None)
     layout = row.get("layout", visual or ("title" if i == 1 else "recap" if i == count else "concept"))
     if layout not in LAYOUTS or (layout in ("equation","figure") and layout != visual):
@@ -156,27 +200,42 @@ def compose(slide, row, i, count, root):
     if visual and layout not in (visual, "worked-example"):
         raise ValueError("Visual requires its matching layout or worked-example")
     c = Canvas(slide, i)
-    dark = layout in ("title","recap")
-    if dark:
-        c.shape(0,0,960,540,NAVY)
-    accent = MINT if dark else TEAL
-    c.shape(52,41,24,5,GOLD if dark else TEAL)
+    t = THEMES[design.theme]
+    c.serif = t.serif
+    cover = layout in ("title","recap")
+    dark = design.mode == "dark" or (cover and design.mode == "mixed")
+    bg, ink, accent = (t.night,WHITE,t.glow) if dark else (t.paper,t.ink,t.accent)
+    pop = t.highlight if dark else t.ink
+    c.shape(0,0,960,540,bg)
+    c.shape(52,41,24,5,pop if dark else accent)
     label = {"title":"OPENING", "worked-example":"WORKED EXAMPLE",
              "figure":"FIGURE", "equation":"EQUATION", "concept":"CONCEPT", "recap":"RECAP"}[layout]
-    c.text("Section",label,(88,28,420,30),[14],accent,True)
-    c.text("Page",f"{i:02} / {count:02}",(814,28,100,30),[14],accent,True)
-    c.shape(52,504,856,3,"345368" if dark else "D6E8E6")
-    c.shape(52,504,856*i/count,3,GOLD if dark else TEAL)
+    c.text("Section",label,(88,28,215,30),[14],accent,True)
+    if design.logo:
+        with Image.open(BytesIO(design.logo)) as logo:
+            c.shape(324,19,98,48,WHITE)
+            c.picture(design.logo,logo.size,(329,22,88,42),logo=True)
+    if design.brand:
+        c.text("Institution",design.brand,(436 if design.logo else 318,26,
+                                          357 if design.logo else 475,34),[15,14,13,12],ink,True)
+    c.text("Page",f"{i:02} / {count:02}",(814,28,110,30),[14],accent,True)
+    c.shape(52,504,856,3,"51647A" if dark else "D8DEE5")
+    c.shape(52,504,856*i/count,3,pop if dark else accent)
     title,body = row["title"],row["body"]
-    if dark:
-        for d,color in [(258,"17445A"),(196,"1B6171"),(132,"27867E"),(70,MINT)]:
-            c.shape(788-d/2,262-d/2,d,d,color,True)
-        c.shape(772,246,32,32,GOLD,True)
-        c.text("Title",title,(52,87,580,201),[48,44,40,36,32],WHITE,True)
-        c.text("Body",body,(54,301,570,161),[28,26,24],MINT)
+    if cover:
+        try:
+            fit(title,580,201,[48,44,40,36,32],True,c.serif)
+            fit(body,570,161,[28,26,24],False)
+        except ValueError:
+            c.text("Title",title,(52,80,856,188),[44,40,36,32,28],ink,True)
+            c.text("Body",body,(54,277,850,190),[30,28,26,24],accent)
+            c.report.append("Full-width opening")
+        else:
+            motif(c,design.theme,t,bg,accent,pop)
+            c.text("Title",title,(52,87,580,201),[48,44,40,36,32],ink,True)
+            c.text("Body",body,(54,301,570,161),[28,26,24],accent)
     elif visual:
-        c.text("Title",title,(52,72,856,102),[38,36,34,30],NAVY,True)
-        c.text("Body",body,(52,176,856,80),[28,26,24],INK)
+        c.text("Title",title,(52,72,856,102),[38,36,34,30],ink,True)
         if visual == "figure":
             path = (root / row["figure"]).resolve()
             if not path.is_relative_to(root) or not path.is_file():
@@ -184,25 +243,36 @@ def compose(slide, row, i, count, root):
             data = path.read_bytes()
             with Image.open(BytesIO(data)) as img:
                 dims = img.size
-            c.picture(data,dims,(52,263,856,222))
+            if dims[0]/dims[1] < 1.65:
+                c.text("Body",body,(52,184,410,286),[30,28,26,24],ink)
+                c.shape(500,184,408,297,WHITE)
+                c.picture(data,dims,(510,194,388,277))
+                c.report.append("Side-by-side figure")
+            else:
+                c.text("Body",body,(52,176,856,80),[28,26,24],ink)
+                c.shape(52,263,856,222,WHITE)
+                c.picture(data,dims,(52,263,856,222))
             c.report.append("Inspect figure labels at presentation size")
         else:
-            c.shape(52,272,856,197,PALE)
-            c.shape(52,272,6,197,TEAL)
+            c.text("Body",body,(52,176,856,80),[28,26,24],ink)
+            c.shape(52,272,856,197,t.tint)
+            c.shape(52,272,6,197,t.accent)
             eq = row["equation"]
             if re.fullmatch(r"[a-zA-Z0-9 +*/().,=\-]+",eq) and len(eq) <= 32:
-                c.text("Formula",eq,(88,295,790,150),[38,34,30,26,24],TEAL,True)
+                c.text("Formula",eq,(88,295,790,150),[38,34,30,26,24],t.accent,True)
                 c.report.append("Editable equation")
             else:
                 data,w,h = formula(eq)
                 c.picture(data,(w,h),(78,286,804,170),True)
                 c.report.append("Equation PNG · source retained")
     else:
-        c.shape(52,98,856,1,"BBD8D4")
-        c.text("Title",title,(52,116,856,134),[42,38,34,30],NAVY,True)
-        c.shape(52,270,856,197,PALE if layout == "concept" else "FFF2DC")
-        c.shape(52,270,6,197,TEAL if layout == "concept" else GOLD)
-        c.text("Body",body,(82,285,795,168),[32,30,28,26,24],INK)
+        c.shape(52,98,856,1,accent)
+        c.text("Title",title,(52,116,856,134),[42,38,34,30],ink,True)
+        c.shape(52,270,856,197,t.tint)
+        c.shape(52,270,6,197,t.accent if layout == "concept" else t.highlight)
+        c.text("Body",body,(82,285,795,168),[32,30,28,26,24],t.ink)
+    if slide is None:
+        return c.preview
     return f"Slide {i} · {layout} · " + " · ".join(c.report)
 
 

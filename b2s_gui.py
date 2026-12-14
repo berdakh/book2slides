@@ -1,5 +1,8 @@
 """Native Book2Slides authoring window. All expensive work runs in a child."""
 import json
+from io import BytesIO
+from hashlib import sha256
+from b2s_theme import Design, THEMES, MODES, load_logo
 import os
 from pathlib import Path
 import re
@@ -146,6 +149,115 @@ def sample():
 def reveal(path):
     if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
         raise OSError(f"Could not open {path}")
+
+
+def thumbnail(design, row):
+    image = compose(None,row,1,6,Path.cwd(),design)
+    data = BytesIO()
+    image.save(data,"PNG")
+    pix = QPixmap()
+    pix.loadFromData(data.getvalue())
+    return pix
+
+
+class ThemeDialog(QDialog):
+    """Preview the same geometry and typography as the PowerPoint renderer."""
+    def __init__(self, parent, design, opening=None):
+        super().__init__(parent)
+        self.setWindowTitle("Slide design")
+        self.resize(1060,665)
+        self.setObjectName("base")
+        self.logo_bytes = design.logo
+        self.opening = opening or dict(title="How a moving average works",
+                                     body="What changes when a new sample enters the window?")
+        self.opening = dict(self.opening,layout="title")
+        self.design = design
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20,20,20,16)
+        layout.setSpacing(14)
+        layout.addWidget(label("Slide design","heading"))
+        body = box(layout,horizontal=True,stretch=1,gap=16)
+        left = box(body,"card",pad=14,stretch=3)
+        left.addWidget(label("ACADEMIC THEMES","eyebrow"))
+        self.list = QListWidget()
+        self.list.setIconSize(QSize(122,69))
+        self.list.setMinimumWidth(232)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        for key, palette in THEMES.items():
+            pic = thumbnail(Design(key),dict(title="Lecture title",body="A question to explore"))
+            entry = QListWidgetItem(QIcon(pic),palette.name)
+            entry.setData(Qt.UserRole,key)
+            self.list.addItem(entry)
+        self.list.setCurrentRow(list(THEMES).index(design.theme))
+        left.addWidget(self.list)
+        right = box(body,"card",pad=16,stretch=8,gap=10)
+        bar = box(right,horizontal=True)
+        self.heading = label("","section")
+        bar.addWidget(self.heading,1)
+        self.slide_type = QComboBox()
+        self.slide_type.addItems(["Opening","Concept","Equation","Recap"])
+        bar.addWidget(self.slide_type)
+        self.mode = QComboBox()
+        for value in MODES:
+            self.mode.addItem(value.title(),value)
+        self.mode.setCurrentIndex(MODES.index(design.mode))
+        bar.addWidget(self.mode)
+        self.preview = Preview()
+        right.addWidget(self.preview,1)
+        right.addWidget(label("Institution or course name","muted"))
+        line = box(right,horizontal=True,gap=6)
+        self.brand = QLineEdit(design.brand)
+        self.brand.setPlaceholderText("Optional header on every slide")
+        self.brand.setMaxLength(40)
+        line.addWidget(self.brand,1)
+        line.addWidget(button("Choose logo",self.choose))
+        self.remove = button("Remove",self.clear_logo)
+        line.addWidget(self.remove)
+        bottom = box(layout,horizontal=True)
+        self.info = label("","muted",True)
+        bottom.addWidget(self.info,1)
+        bottom.addWidget(button("Cancel",self.reject))
+        self.apply = button("Apply to course",self.accept,"main")
+        bottom.addWidget(self.apply)
+        self.list.currentRowChanged.connect(self.refresh)
+        self.slide_type.currentIndexChanged.connect(self.refresh)
+        self.mode.currentIndexChanged.connect(self.refresh)
+        self.brand.textChanged.connect(self.refresh)
+        self.refresh()
+
+    def choose(self):
+        path = QFileDialog.getOpenFileName(self,"Choose a local logo","","Image (*.png *.jpg *.jpeg)")[0]
+        if path:
+            try:
+                self.logo_bytes = load_logo(path)
+            except ValueError as exc:
+                self.parent().problem(exc)
+                return
+            self.refresh()
+
+    def clear_logo(self):
+        self.logo_bytes = b""
+        self.refresh()
+
+    def refresh(self):
+        key = self.list.currentItem().data(Qt.UserRole)
+        self.heading.setText(THEMES[key].name+"   ·   "+("Serif" if THEMES[key].serif else "Sans serif"))
+        self.remove.setVisible(bool(self.logo_bytes))
+        try:
+            self.design = Design(key,self.mode.currentData(),self.brand.text().strip(),self.logo_bytes)
+            row = [self.opening,
+                   dict(layout="concept",title="Choose a window",body="Give each sample inside the window the same weight."),
+                   dict(layout="equation",title="Average the samples",body="Divide the sum by the window length.",
+                        equation=r"m = \frac{1}{N}\sum_{i=1}^{N} x_i"),
+                   dict(layout="recap",title="What changes?",body="Predict the mean as the window moves forward.")
+                   ][self.slide_type.currentIndex()]
+            self.preview.image = thumbnail(self.design,row)
+            self.preview.scale_image()
+            self.info.setText("Layout preview   ·   Mixed uses dark opening and recap slides. Branding stays local.")
+            self.apply.setEnabled(True)
+        except ValueError as exc:
+            self.info.setText(str(exc))
+            self.apply.setEnabled(False)
 
 
 class Studio(QMainWindow):
@@ -635,6 +747,51 @@ class Studio(QMainWindow):
         self.command(["approve",self.data["source"],self.root/"outline.json",target],ready,
                      "Checking the outline against the chapter…")
 
+    def design(self):
+        logo_key = self.data.get("logo")
+        data = b""
+        if logo_key:
+            if not re.fullmatch("[0-9a-f]{64}",logo_key):
+                raise ValueError("Invalid project logo")
+            data = (self.root/(logo_key+".png")).read_bytes()
+            if sha256(data).hexdigest()!=logo_key:
+                raise ValueError("Project logo changed. Restore the original logo.")
+        return Design(self.data.get("theme","atlas"),self.data.get("mode","mixed"),
+                      self.data.get("brand",""),data)
+
+    def choose_design(self):
+        current = self.design()
+        slide = None
+        if self.stage==3:
+            row = self.items[0][2]["slides"][0]
+            slide = dict(title=row["title"],body=row["body"])
+        dialog = ThemeDialog(self,current,slide)
+        if not dialog.exec() or current==dialog.design:
+            return
+        new = dialog.design
+        key = new.metadata["logo_sha256"]
+        if key:
+            path = self.root/(key+".png")
+            if not path.exists():
+                with tempfile.TemporaryDirectory(dir=self.root) as work:
+                    temp = Path(work)/"logo.png"
+                    temp.write_bytes(new.logo)
+                    temp.rename(path)
+        self.data.update(theme=new.theme,mode=new.mode,brand=new.brand,logo=key)
+        if self.stage==3:
+            self.save(2)
+            self.page(2)
+            self.start_course()
+        else:
+            self.save(2)
+            self.design_button.setText(self.design_text())
+            self.tabs[3].setEnabled(False)
+            self.tabs[4].setEnabled(False)
+
+    def design_text(self):
+        d = self.design()
+        return "Slide design    ·    "+THEMES[d.theme].name+"    /    "+d.mode.title()
+
     def generate_page(self):
         plan = load(self.root/"approved.json")
         frozen = (self.root/"course/settings.json").exists()
@@ -660,6 +817,8 @@ class Studio(QMainWindow):
         self.minutes.setSpecialValueText("Estimate from source")
         self.minutes.setValue(self.data.get("minutes",0.65 if self.data["demo"] else 0))
         left.addWidget(self.minutes)
+        self.design_button = button(self.design_text(),self.choose_design)
+        left.addWidget(self.design_button)
         left.addStretch()
         self.provider.currentIndexChanged.connect(self.provider_hint)
         self.provider_hint()
@@ -698,6 +857,10 @@ class Studio(QMainWindow):
         args += ["--model",self.data["model"]] if self.data["model"] else ["--fixture"]
         if self.data["minutes"]:
             args += ["--minutes",str(self.data["minutes"])]
+        design = self.design()
+        args.extend(["--theme",design.theme,"--mode",design.mode,"--brand="+design.brand])
+        if design.logo:
+            args.extend(["--logo",self.root/(self.data["logo"]+".png")])
         if publish:
             args += ["--approve",self.course["revision"]]
         def ready(text):
@@ -720,6 +883,7 @@ class Studio(QMainWindow):
         lectures = self.course["lectures"]
         total = sum(item["slides"] for item in lectures)
         bar = self.title("Review slides",f"{len(lectures)} lectures   ·   {total} slides")
+        bar.addWidget(button("Slide design",self.choose_design))
         bar.addWidget(button("Course overview",lambda:reveal(self.root/"course/index.html")))
         body = box(self.center,horizontal=True,stretch=1,gap=15)
         side = box(body,"card",pad=12,stretch=3)
@@ -874,7 +1038,7 @@ class Studio(QMainWindow):
                         entry["figure"] = unquote(urlsplit(source["figures"][index]["path"]).path)
                 deck = Presentation()
                 compose(deck.slides.add_slide(deck.slide_layouts[6]),entry,i+1,len(rows),
-                        Path(self.data["source"]).resolve() if Path(self.data["source"]).is_dir() else Path(self.data["source"]).resolve().parent)
+                        Path(self.data["source"]).resolve() if Path(self.data["source"]).is_dir() else Path(self.data["source"]).resolve().parent, self.design())
             except ValueError as exc:
                 self.problem(exc)
                 continue

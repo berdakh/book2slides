@@ -149,3 +149,20 @@ class CourseTests(unittest.TestCase):
         self.chapter.write_text("Changed source")
         with self.assertRaises(SystemExit):
             self.cli("--fixture")
+
+    def test_restyle_preserves_drafts(self):
+        original = self.cli("--fixture")
+        self.cli("--fixture", "--approve", original)
+        prior = self.manifest()
+        args = ["--fixture","--theme","signal","--mode","dark","--brand","Physics"]
+        with patch("b2s_course.generate",side_effect=AssertionError):
+            with self.assertRaises(SystemExit):
+                self.cli(*args,"--approve",original)
+            token = self.cli(*args)
+            self.assertNotEqual(original,token)
+            self.assertEqual(self.manifest()["status"],"Review")
+            self.cli(*args,"--approve",token)
+        current = self.manifest()
+        self.assertEqual(current["design"]["theme"],"signal")
+        self.assertNotEqual(current["lectures"][0]["deck"],prior["lectures"][0]["deck"])
+        self.assertTrue((self.out/prior["lectures"][0]["deck"]).exists())

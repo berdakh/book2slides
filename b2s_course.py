@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 from b2s_draft import (PROMPT, VERSION, approved, check, generate, lesson_data,
                        load, render, selection)
+from b2s_theme import Design, options
 from b2s_plan import Cloud, HOST, ROUTE, digest, encode, save, strings
 from book2slides import verify
 
@@ -39,7 +40,7 @@ def inventory(folder):
 
 def stage(chapter, plan, entry, root, publish):
     board = entry["board"]
-    key = digest(board)
+    key = digest([board,entry["design"].metadata])
     number = board["lesson"]
     name = f"lecture-{number:03}"
     parent = root / name
@@ -51,7 +52,7 @@ def stage(chapter, plan, entry, root, publish):
     else:
         with tempfile.TemporaryDirectory(dir=parent) as tmp:
             ready = Path(tmp) / "ready"
-            render(chapter, board, plan, *entry["data"], ready, publish, quiet=True)
+            render(chapter, board, plan, *entry["data"], ready, publish, quiet=True, design=entry["design"])
             if publish:
                 verify(ready/"lecture.pptx", [r["notes"] for r in board["slides"]])
             (ready/"receipt.json").write_text(encode(inventory(ready)), encoding="utf8")
@@ -96,7 +97,7 @@ def index(root, plan, jobs, token, paths=None):
                           deck=paths[i-1] if paths else None))
     status = "Published" if paths else "Review"
     seconds = sum(r["seconds"] for r in items)
-    manifest = dict(status=status, revision=token, plan_revision=plan["revision"],
+    manifest = dict(design=jobs[0]["design"].metadata, status=status, revision=token, plan_revision=plan["revision"],
                     estimated_seconds=seconds, wpm=plan["wpm"], lectures=items)
     page = ['''<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -131,6 +132,7 @@ h2{margin:0}a{color:#00645f;font-weight:600;margin-right:1em}small{color:#356173
 
 
 def execute(a, plan):
+    design = Design.from_args(a)
     root = a.output
     glossary = load(a.glossary) if a.glossary else {}
     if not isinstance(glossary, dict) or not strings(list(glossary)+list(glossary.values())):
@@ -149,7 +151,7 @@ def execute(a, plan):
                      glossary=glossary, target_words=ceil(minutes*plan["wpm"]))
         payload = selection(board, plan, *data)
         body, code = Cloud(a.model).request(PROMPT, payload) if a.model else (b"", None)
-        jobs.append(dict(data=data, board=board, payload=payload, size=len(body), code=code,
+        jobs.append(dict(design=design,data=data, board=board, payload=payload, size=len(body), code=code,
                          file=root/"drafts"/f"lecture-{i:03}.json"))
     config = dict(version=VERSION, plan=plan["revision"], model=a.model, minutes=a.minutes,
                   glossary=digest(glossary), requests=[j["code"] for j in jobs])
@@ -190,7 +192,7 @@ def execute(a, plan):
             generate(args, job["board"], plan, *job["data"])
             save(path, job["board"])
         progress(root, "Drafting", i, len(jobs))
-    token = digest([scope, [digest(j["board"]) for j in jobs]])
+    token = digest([scope, design.metadata, [digest(j["board"]) for j in jobs]])
     if a.approve and a.approve != token:
         raise ValueError("Drafts changed. Run without --approve and review the new course.")
     published = root/f"course-{token}.json"
@@ -198,7 +200,7 @@ def execute(a, plan):
     progress(root, "Rendering reviews", 0, len(jobs))
     for job in jobs:
         if a.approve and not (root / f"lecture-{job['board']['lesson']:03}" /
-                               ("review-" + digest(job["board"]))).exists():
+                               ("review-" + digest([job["board"],design.metadata]))).exists():
             raise ValueError("Missing review. Run without --approve first.")
         job["review"] = stage(a.chapter, plan, job, root, False)
         progress(root, "Rendering reviews", job["board"]["lesson"], len(jobs))
@@ -230,6 +232,7 @@ def run(args):
     p.add_argument("--minutes", type=float, help="Target minutes per lecture")
     p.add_argument("--consent")
     p.add_argument("--approve")
+    options(p)
     a = p.parse_args(args)
     try:
         plan = approved(a.chapter, a.plan)

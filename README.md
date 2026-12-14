@@ -2,6 +2,18 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Academic themes in 0.8
+
+Open **Slide design** in Generate or Review to compare sample layouts. Atlas uses teal accents, Signal uses blue, and Folio and Grove pair serif headings with warm ivory or green. The default Atlas mixed mode uses dark title and recap slides with light content slides. Choose light or dark for a consistent background. Check the actual rendered slides in Review before approving.
+
+Add a course or institution name of up to 40 characters and an optional local PNG or JPEG logo (up to 8 MiB and 16 megapixels). Branding stays local during drafting. Changing design reuses existing course drafts and creates a new review revision. Previous course exports remain available.
+
+```bash
+book2slides examples/design.json out/signal --theme signal --mode dark --brand "Digital Signal Processing"
+```
+
+The storyboard exporter, course command and single-lesson review and publish commands accept the same options. Use `--theme atlas|folio|signal|grove`, `--mode mixed|light|dark`, `--brand` and `--logo path/to/logo.png`. Repeat the same settings when publishing so the approval matches the reviewed slides. The export records the settings in `design.json` and includes a normalized `brand.png` when supplied.
+
 ## Import a LaTeX textbook or chapter folder
 
 Use **LaTeX sample** to try the bundled [Digital Signal Processing textbook](examples/textbook/book.tex). The book includes three chapter files, a local figure, cross-references and equations. Keep local outline generation selected to use the prepared sample scripts. Check any chapters, edit the lesson objectives and proceed through Review and Export. Each checked chapter in this sample produces a separate deck. For your own source, lesson boundaries follow the headings or the approved AI outline.
@@ -35,7 +47,7 @@ Version 0.7 passed 41 tests, including GUI chapter selection, source changes, fi
 
 ## Desktop app
 
-Book2Slides 0.7 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+Book2Slides 0.8 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
 ### Install and start on Linux
 

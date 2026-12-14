@@ -10,6 +10,7 @@ from posixpath import normpath, dirname, basename, join
 
 from pptx import Presentation
 from b2s_layout import compose, previews
+from b2s_theme import Design, options
 from pptx.util import Inches
 
 
@@ -44,7 +45,7 @@ def verify(path, scripts):
                 raise ValueError(f"Script mismatch on slide {i}")
 
 
-def export(source, dest):
+def export(source, dest, design=Design()):
     source, dest = Path(source).resolve(), Path(dest)
     if dest.exists():
         raise FileExistsError("Choose a new output directory to preserve existing edits")
@@ -53,7 +54,7 @@ def export(source, dest):
         raise ValueError("Expected a nonempty slide list")
     deck = Presentation()
     deck.slide_width, deck.slide_height = Inches(40 / 3), Inches(7.5)
-    scripts, report = [], []
+    scripts, report = [], [f"Theme · {design.theme} / {design.mode}"]
     for i, row in enumerate(rows, 1):
         if (not isinstance(row, dict) or set(row) - {"title","body","notes","figure","equation","layout"}
                 or any(not isinstance(row.get(k), str) or not row[k].strip()
@@ -62,7 +63,7 @@ def export(source, dest):
             raise ValueError(f"Invalid slide {i}. Check title, body, notes and visual.")
         slide = deck.slides.add_slide(deck.slide_layouts[6])
         try:
-            report.append(compose(slide, row, i, len(rows), source.parent))
+            report.append(compose(slide, row, i, len(rows), source.parent, design))
         except ValueError as exc:
             raise ValueError(f"Slide {i} · {exc}") from exc
         script = row["notes"].replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -77,6 +78,9 @@ def export(source, dest):
         notes = "\n\n".join(f"## Slide {i}\n\n{s}" for i,s in enumerate(scripts, 1))
         (folder / "speaker-notes.md").write_text(notes + "\n", encoding="utf8")
         (folder / "storyboard.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf8")
+        (folder / "design.json").write_text(json.dumps(design.metadata, indent=2), encoding="utf8")
+        if design.logo:
+            (folder / "brand.png").write_bytes(design.logo)
         report.append(previews(folder, len(rows)))
         (folder / "qa.md").write_text("\n\n".join(report), encoding="utf8")
         folder.rename(dest)
@@ -95,8 +99,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog="Also available: inspect, plan, approve, course, draft, regenerate, review, publish. Use COMMAND --help.")
     parser.add_argument("storyboard", type=Path)
     parser.add_argument("output", type=Path)
+    options(parser)
     args = parser.parse_args()
-    export(args.storyboard, args.output)
+    try:
+        export(args.storyboard, args.output, Design.from_args(args))
+    except (OSError,ValueError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":
