@@ -112,6 +112,9 @@ class Run:
     def advance(self,phase,count=0,total=0):
         if any(type(v)!=int or not 0<=v<=1_000_000_000 for v in (count,total)):
             return
+        if phase=="restored":
+            self.log(f"Assigned {count} omitted passages locally · {total}/{total} covered · review in Plan")
+            return
         if phase=="usage":
             price = b2s_price.dollars(b2s_price.cost(self.model,count,total))
             self.log(f"Reported tokens: {count} input, {total} output | approximate list cost {price} USD")

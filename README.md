@@ -2,11 +2,19 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Review omitted passages in 1.5.4
+
+Ollama receives short passage IDs during planning. Book2Slides restores the original IDs and removes repeated references within a local lesson. For any provider, if an otherwise valid outline omits passages, the app attaches each omission to the closest original citation in reading order, preferring the same PDF page. This requires no second model request. The run log reports how many passages were assigned locally.
+
+In **Plan**, open each lecture marked **Check sources**. Review the **AUTO-ASSIGNED** passages against the title and objectives. Placement depends on proximity and can be wrong. Complete source coverage does not guarantee the model discussed each passage. To change a placement, close the project, move that ID between the lessons’ `source_ids` and `restored_ids` lists in the draft `outline.json`, then reopen the project. Approval checks every reference and rejects missing coverage. Malformed replies, unknown IDs and outlines without any usable citations still fail.
+
+To skip local inference for planning, select **Local · Use chapter headings** during import. You can still choose Ollama or a cloud model for slide generation.
+
 ## Correct outline numbers in 1.5.3
 
 If a generated lesson contains a number missing from its cited passages, Book2Slides now saves the otherwise valid outline as a draft. In **Plan**, select a lecture marked **Check numbers**. The amber panel lists the affected fields and values. Compare them with **Source passages**, then correct or remove the unsupported numbers, including any added numbering in review notes. Edits save locally. **Approve outline** checks the source again without calling the model.
 
-For CLI use, edit the flagged fields in the saved draft and run `book2slides approve` with the original chapter, draft and a new output file. Invalid source IDs, missing coverage and malformed responses still fail validation. Earlier versions discarded these rejected outlines, so a failed 1.5.2 run requires a new outline.
+For CLI use, edit the flagged fields in the saved draft and run `book2slides approve` with the original chapter, draft and a new output file. Earlier versions discarded these rejected outlines, so a failed 1.5.2 run requires a new outline.
 
 ## Test a key and estimate costs in 1.5.2
 

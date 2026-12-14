@@ -61,6 +61,24 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("test-model",preview.call_args.args[0])
             self.assertFalse((self.w.root/"course/settings.json").exists())
 
+    def test_restored_passages(self):
+        w = self.w
+        w.next.click()
+        self.wait(1)
+        path = w.root/"outline.json"
+        data = gui.load(path)
+        lesson = data["lessons"][1]
+        lesson["restored_ids"] = lesson["source_ids"][:1]
+        gui.atomic(path,gui.encode(data))
+        w.page(1)
+        self.assertEqual(w.lessons.currentRow(),1)
+        self.assertIn("Check sources",w.lessons.item(1).text())
+        self.assertIn("AUTO-ASSIGNED",w.passages.toPlainText())
+        w.move(-1)
+        self.assertIn("AUTO-ASSIGNED",w.passages.toPlainText())
+        w.next.click()
+        self.wait(2)
+
     def test_correct_outline_numbers(self):
         w = self.w
         w.next.click()

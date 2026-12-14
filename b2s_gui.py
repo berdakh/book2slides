@@ -1140,7 +1140,9 @@ class Studio(QMainWindow):
                 widget.setReadOnly(True)
             right.addWidget(widget,weight)
         self.lessons.currentRowChanged.connect(self.show_lesson)
-        self.lessons.setCurrentRow(next((i for i,v in enumerate(self.issues) if v),0))
+        restored = sum(len(l.get("restored_ids",[])) for l in lessons)
+        self.lessons.setCurrentRow(next((i for i,l in enumerate(lessons)
+                                          if self.issues[i] or l.get("restored_ids")),0))
         if not frozen:
             self.review_notes.textChanged.connect(self.update_lesson)
             self.topic.textEdited.connect(self.update_lesson)
@@ -1149,16 +1151,23 @@ class Studio(QMainWindow):
         self.proceed("Continue  →" if frozen else "Approve outline  →",
                      (lambda:self.page(2)) if frozen else self.approve,
                      "This outline is in use. Start another project to change it." if frozen else
+                     f"Auto-assigned passages to review before approval · {restored}" if restored else
                      "Check objectives and lecture order before approving. Edits are saved locally.")
 
     def lesson_label(self,i):
         flag = "Check numbers · " if self.issues[i] else ""
+        if self.outline["lessons"][i].get("restored_ids"):
+            flag += "Check sources · "
         return f"{i+1:02}     {flag}{self.outline['lessons'][i]['title']}"
 
     def show_numbers(self,i):
         issues = self.issues[i]
-        self.number_warning.setVisible(bool(issues))
-        self.number_warning.setPlainText("Missing from cited passages\n" + "\n".join(issues))
+        messages = ["Missing from cited passages",*issues] if issues else []
+        count = len(self.outline["lessons"][i].get("restored_ids",[]))
+        if count:
+            messages.append(f"Check source placement · {count} added automatically. Review the marked passages on the right.")
+        self.number_warning.setVisible(bool(messages))
+        self.number_warning.setPlainText("\n".join(messages))
 
     def show_lesson(self,n):
         if n<0:
@@ -1173,9 +1182,16 @@ class Studio(QMainWindow):
         self.goals.setPlainText("\n".join(item["objectives"]))
         self.prior.setText(", ".join(item["prerequisites"]))
         self.goals.blockSignals(False)
-        self.passages.setPlainText("\n\n".join((f"{b['file']}  ·  page {b['start']}\n{b['text']}" if self.data.get("pdf") else
-            f"{b['file']}  ·  {b['start']}–{b['end']}\n{b['text']}") for b in self.outline["sources"]
-                                                 if b["id"] in item["source_ids"]))
+        restored = set(item.get("restored_ids",[]))
+        lines = []
+        for b in self.outline["sources"]:
+            if b["id"] in item["source_ids"]:
+                prefix = "AUTO-ASSIGNED · " if b["id"] in restored else ""
+                location = f"page {b['start']}" if self.data.get("pdf") else f"{b['start']}–{b['end']}"
+                lines.append(f"{prefix}{b['file']}  ·  {location}\n{b['text']}")
+        self.passages.setPlainText("\n\n".join(lines))
+        if restored:
+            self.passages.find("AUTO-ASSIGNED")
 
     def update_lesson(self):
         i = self.lessons.currentRow()

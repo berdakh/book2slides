@@ -88,7 +88,19 @@ class Cloud:
             dict(id=b.id, text=b.text, captions=[f["caption"] for f in b.figures])
             for b in blocks])
         if ollama.local(self.model):
-            return ollama.generate(self.model,PROMPT,selection)
+            # Short references reduce copying errors and local decoding work.
+            aliases = {}
+            for n,passage in enumerate(selection["passages"],1):
+                alias = f"p{n}"
+                aliases[alias] = passage["id"]
+                passage["id"] = alias
+            result = ollama.generate(self.model,PROMPT,selection)
+            if isinstance(result,dict) and isinstance(result.get("lessons"),list):
+                for lesson in result["lessons"]:
+                    if isinstance(lesson,dict) and strings(lesson.get("source_ids")):
+                        lesson["source_ids"] = list(dict.fromkeys(
+                            aliases.get(key,key) for key in lesson["source_ids"]))
+            return result
         return self.generate(PROMPT, selection, consent)
 
     def request(self, prompt, selection):
@@ -168,12 +180,41 @@ def update_number_warnings(lesson,issues):
     lesson["warnings"].extend(NUMBER_WARNING + issue for issue in issues)
 
 
+def restore_passages(lessons,blocks,seen):
+    """Attach gaps to original citations only. Never propagate guessed assignments."""
+    from bisect import bisect_left
+    order = {b.id:i for i,b in enumerate(blocks)}
+    owners = {}
+    for lesson in lessons:
+        for key in lesson["source_ids"]:
+            owners.setdefault(order[key],lesson)
+    anchors = sorted(owners)
+    for i,b in enumerate(blocks):
+        if b.id in seen:
+            continue
+        pos = bisect_left(anchors,i)
+        def rank(j):
+            other = blocks[j]
+            same_page = (b.file.lower().endswith(".pdf") and b.file==other.file
+                         and b.start==other.start)
+            # For equal distances prefer the following text for a heading.
+            return (not same_page,b.file!=other.file,abs(i-j), (j<i) == bool(b.level))
+        nearest = min(anchors[max(0,pos-1):pos+1],key=rank)
+        target = owners[nearest]
+        target["source_ids"].append(b.id)
+        target.setdefault("restored_ids",[]).append(b.id)
+    for lesson in lessons:
+        if "restored_ids" in lesson:
+            lesson["source_ids"].sort(key=order.get)
+    emit("restored",len(blocks)-len(seen),len(blocks))
+
+
 def validate(result, blocks, wpm, *, draft=False):
     if not isinstance(result, dict) or set(result) != {"lessons"} or not isinstance(result["lessons"], list):
         raise ValueError("Expected a lessons array")
     index = {b.id: b for b in blocks}
     seen = set()
-    for position,lesson in enumerate(result["lessons"],1):
+    for lesson in result["lessons"]:
         keys = {"objectives", "prerequisites", "review", "source_ids"}
         if (not isinstance(lesson, dict) or set(lesson) != keys | {"title"}
                 or not strings([lesson["title"]]) or not all(strings(lesson[k]) for k in keys)
@@ -183,7 +224,12 @@ def validate(result, blocks, wpm, *, draft=False):
         if not set(ids) <= index.keys() or len(set(ids)) != len(ids):
             raise ValueError("Unknown or duplicate source ID in lesson")
         seen.update(ids)
-        cited = [index[i] for i in ids]
+    if seen != index.keys():
+        if not draft or not seen:
+            raise ValueError("Outline does not cover all selected blocks")
+        restore_passages(result["lessons"],blocks,seen)
+    for position,lesson in enumerate(result["lessons"],1):
+        cited = [index[i] for i in lesson["source_ids"]]
         text = " ".join(b.text for b in cited)
         issues = number_issues(lesson, numbers(text))
         if issues and not draft:
@@ -192,8 +238,6 @@ def validate(result, blocks, wpm, *, draft=False):
         lesson["estimated_seconds"] = ceil(len(text.split()) * 60 / wpm)
         lesson["warnings"] = [f"{b.file}:{b.start} {msg}" for b in cited for msg in b.warnings]
         update_number_warnings(lesson,issues)
-    if seen != index.keys():
-        raise ValueError("Outline does not cover all selected blocks")
     return result["lessons"]
 
 
@@ -254,7 +298,7 @@ def run(args):
             if draft["status"] != "draft" or draft["source_hash"] != digest(source) or draft["sources"] != source:
                 raise ValueError("Source changed or wrong draft. Replan before approving.")
             for lesson in draft["lessons"]:
-                for key in ("estimated_seconds", "ranges", "warnings"):
+                for key in ("estimated_seconds", "ranges", "warnings", "restored_ids"):
                     lesson.pop(key, None)
             emit("check")
             validate({"lessons": draft["lessons"]}, blocks, a.wpm)
@@ -275,6 +319,8 @@ def run(args):
         save(a.output, draft)
         if not approving:
             for i,lesson in enumerate(draft["lessons"],1):
+                if lesson.get("restored_ids"):
+                    print(f"Check lesson {i} · automatically assigned passages", *lesson["restored_ids"])
                 for warning in lesson["warnings"]:
                     if warning.startswith(NUMBER_WARNING):
                         print(f"Check lesson {i} before approval · {warning}")

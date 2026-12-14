@@ -91,6 +91,40 @@ class LocalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"JSON"):
             local.chat("demo:3b","system","test",{})
 
+    def test_omitted_pdf_passages(self):
+        from b2s_reader import Block
+        from dataclasses import asdict
+        blocks = [Block(f"block-{i}", "test.pdf", i//2+1, i//2+1,
+                        "PDFPage" if i%2 else "Header", "Memory", level=1-i%2)
+                  for i in range(28)]
+        def lesson(ids):
+            return dict(title="Memory",objectives=["Explain memory"],review=[],
+                        prerequisites=[],source_ids=ids)
+        self.result = dict(lessons=[lesson(["p2","p2","p13"]),lesson(["p16","p27"])])
+        outline,approved = self.root/"plan",self.root/"approved"
+        with patch.object(plan,"scoped",return_value=blocks):
+            log = self.cli(plan.run,"plan",self.source,outline,"--audience","Students",
+                           "--ollama","demo:3b","--pages","1-14")
+            self.assertIn("automatically assigned",log)
+            data = draft.load(outline)
+            self.assertEqual(data["sources"],[asdict(b) for b in blocks])
+            a,b = data["lessons"]
+            self.assertEqual(a["source_ids"],[x.id for x in blocks[:14]])
+            self.assertEqual(b["source_ids"],[x.id for x in blocks[14:]])
+            self.assertEqual(len(a["restored_ids"])+len(b["restored_ids"]),24)
+            original = outline.read_text()
+            b["source_ids"].pop()
+            outline.write_text(json.dumps(data))
+            with self.assertRaises(SystemExit):
+                self.cli(plan.run,"approve",self.source,outline,approved)
+            outline.write_text(original)
+            self.cli(plan.run,"approve",self.source,outline,approved)
+        self.assertNotIn("restored_ids",draft.load(approved)["lessons"][0])
+        calls = [body for _,path,body,_ in self.calls if path=="/api/chat"]
+        self.assertEqual(len(calls),1)
+        request = json.loads(calls[0]["messages"][1]["content"])
+        self.assertEqual(request["passages"][-1]["id"],"p28")
+
     def test_pipeline(self):
         from b2s_reader import read
         blocks = read(self.source)

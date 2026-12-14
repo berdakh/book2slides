@@ -122,6 +122,22 @@ $$y\label{eq:x}$$
         self.assertEqual(json.loads(dest.read_text())["status"],"approved")
         post.assert_called_once()
 
+    def test_restore_only_valid_drafts(self):
+        for ids in ([],["unknown"],[self.blocks[0].id]*2):
+            obj = Offline().outline(self.blocks,"students",None)
+            obj["lessons"][0]["source_ids"] = ids
+            with self.assertRaises(ValueError):
+                validate(obj,self.blocks,135,draft=True)
+        with self.assertRaises(ValueError):
+            validate({"lessons":[]},self.blocks,135,draft=True)
+        obj = Offline().outline(self.blocks,"students",None)
+        missing = obj["lessons"][0]["source_ids"].pop(0)
+        with self.assertRaisesRegex(ValueError,"cover all"):
+            validate(obj,self.blocks,135)
+        lessons = validate(obj,self.blocks,135,draft=True)
+        self.assertEqual(lessons[0]["restored_ids"],[missing])
+        self.assertEqual(lessons[0]["source_ids"][0],missing)
+
     def test_reject(self):
         for key, value in [("source_ids", ["wrong"]), ("title", "99 samples"),
                            ("objectives", []), ("asset", "bogus")]:
