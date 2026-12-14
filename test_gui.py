@@ -92,7 +92,24 @@ class DesktopTests(unittest.TestCase):
         self.w.restore(project)
         self.wait(4)
         self.assertEqual(self.w.decks.count(),2)
+        self.w.decks.setCurrentRow(1)
+        self.app.processEvents()
+        self.assertEqual(self.w.decks.currentRow(),1)
         for entry in self.w.course["lectures"]:
             root = self.w.root/"course"
             rows = gui.load(root/entry["draft"])["slides"]
             verify(root/entry["deck"],[r["notes"] for r in rows])
+
+    def test_tex_selection(self):
+        self.w.inspect(gui.textbook(), True)
+        self.wait(0)
+        self.assertEqual(self.w.chapters.count(),3)
+        self.w.tick(False)
+        self.assertFalse(self.w.next.isEnabled())
+        self.w.tick(True)
+        self.w.chapters.item(1).setCheckState(gui.Qt.Unchecked)
+        self.assertIn("outside selection",self.w.details.toPlainText())
+        self.w.next.click()
+        self.wait(1)
+        self.assertEqual(self.w.lessons.count(),2)
+        self.assertFalse(any(b["file"]=="chapters/energy.tex" for b in self.w.outline["sources"]))

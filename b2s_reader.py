@@ -73,6 +73,11 @@ def figure(block, root, c):
 
 def read(path: Path) -> list[Block]:
     path = path.resolve(strict=True)
+    if path.is_dir():
+        return collection(path)
+    if path.suffix.lower() == ".tex":
+        from b2s_tex import read_tex
+        return resolve_labels(read_tex(path))
     text = path.read_text(encoding="utf-8")
     lines = text.split("\n")
     result = subprocess.run(
@@ -80,7 +85,7 @@ def read(path: Path) -> list[Block]:
          "-t", "json"], input=text.encode(), capture_output=True, timeout=60)
     if result.returncode:
         raise ValueError("Markdown parsing failed. Check Pandoc and sourcepos support.")
-    blocks, counts, labels = [], {}, {}
+    blocks, counts = [], {}
     consumed = 0
     positioned = []
     for outer in json.loads(result.stdout)["blocks"]:
@@ -139,10 +144,16 @@ def read(path: Path) -> list[Block]:
             b.labels.extend(re.findall(r"\\label\{([^}]+)\}", prose))
             b.refs.extend(re.findall(r"\\(?:eq)?ref\{([^}]+)\}", prose))
             b.refs.extend(re.findall(r"@((?:fig|eq|sec|tbl):[\w.-]+[\w-]|(?:fig|eq|sec|tbl):\w)", prose))
-        for label in b.labels:
-            labels.setdefault(label, []).append(b)
     if any(s.strip() for s in lines[consumed:]) or not blocks:
         raise ValueError(f"Empty or unsupported source near {path.name} line {consumed+1}")
+    return resolve_labels(blocks)
+
+
+def resolve_labels(blocks):
+    labels = {}
+    for b in blocks:
+        for key in b.labels:
+            labels.setdefault(key, []).append(b)
     for b in blocks:
         for label in set(b.labels + b.refs):
             if label not in labels:
@@ -166,20 +177,34 @@ def sections(blocks):
 def select(blocks, section):
     if not section:
         return blocks
+    chosen = set(section.split(","))
+    if "" in chosen:
+        raise ValueError("Empty section ID")
+    active = None
+    result = []
     for i, b in enumerate(blocks):
-        if b.id == section and (i == 0 or b.level):
-            j = i + 1
-            while j < len(blocks) and (not blocks[j].level or blocks[j].level > b.level):
-                j += 1
-            return blocks[i:j]
-    raise ValueError("Unknown section. Run inspect to see section IDs.")
+        if active is not None and b.level and b.level <= active:
+            active = None
+        if b.id in chosen and (i == 0 or b.level):
+            chosen.remove(b.id)
+            if active is None:
+                active = b.level
+        if active is not None:
+            result.append(b)
+    if chosen:
+        raise ValueError("Unknown section. Run inspect to see section IDs.")
+    labels = {name for b in blocks for name in b.labels}
+    kept = {name for b in result for name in b.labels}
+    from dataclasses import replace
+    return [replace(b, warnings=b.warnings + [f"Reference outside selection {ref}"
+                    for ref in sorted(set(b.refs) & (labels-kept))]) for b in result]
 
 
 def describe(blocks, wpm):
     for group in sections(blocks):
         b = group[0]
         words = sum(len(x.text.split()) for x in group)
-        print(f"{b.id}  {b.title or b.file}  lines {b.start}–{group[-1].end}  "
+        print(f"{b.id}  {b.title or b.file}  {b.file} lines {b.start}–{group[-1].end}  "
               f"~{words/wpm:.2f} min")
         for item in group:
             for fig in item.figures:
@@ -188,3 +213,33 @@ def describe(blocks, wpm):
                 print(f"  L{item.start} {eq['kind']} {eq['source'].strip()}")
             for warning in item.warnings:
                 print(f"  {item.file}:{item.start} {warning}")
+
+def collection(folder):
+    """Treat top-level, standalone Markdown and TeX documents as chapters."""
+    files = sorted((p for p in folder.iterdir() if not p.name.startswith(".")
+                    and p.suffix.lower() in {".md",".markdown",".tex"} and p.is_file()),
+                   key=lambda p:(p.name.casefold(),p.name))
+    if not 1 <= len(files) <= 256:
+        raise ValueError("Choose a folder of 1–256 standalone Markdown or TeX chapters")
+    if any(p.is_symlink() for p in files) or sum(p.stat().st_size for p in files)>16*1024**2:
+        raise ValueError("Only regular chapter files totalling at most 16 MiB are supported")
+    blocks = []
+    seen = set()
+    for path in files:
+        part = read(path)
+        level = min((b.level for b in part if b.level),default=1)
+        for b in part:
+            if b.id in seen:
+                raise ValueError(f"Repeated source {b.file}. Choose the main book instead of its folder.")
+            seen.add(b.id)
+            if b.level:
+                b.level = b.level-level+1
+            b.warnings = [w for w in b.warnings if not w.startswith(("Unresolved reference ","Ambiguous label "))]
+        if part[0].level != 1 or sum(b.level==1 for b in part)>1:
+            for b in part:
+                if b.level:
+                    b.level += 1
+            key = sha256(path.name.encode()).hexdigest()[:12]
+            part.insert(0,Block(f"b-{key}-0",path.name,1,1,"Header",path.stem,1,path.stem))
+        blocks.extend(part)
+    return resolve_labels(blocks)

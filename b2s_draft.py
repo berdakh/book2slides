@@ -95,7 +95,31 @@ def course_fixture(ids):
             dict(title="Why did the mean stay the same?", body="The incoming and outgoing values were equal.",
                  notes="Can you explain the result without doing the calculation again? Replacing a two with a two leaves the sum unchanged. The number of samples also stays the same, so the mean cannot change.",
                  source_ids=[ids[1]], visual=None, review=[])]
-    raise ValueError("Use examples/course.md or examples/chapter.md for offline fixtures.")
+    if ids == ["b-253141d6cb5b-1","b-4057666fe436-1","b-bccfd473928c-1","b-702c8e602b50-1"]:
+        return [
+            dict(title="What is a signal window?", body="Choose a group of consecutive samples.",
+                 notes="Imagine looking at a recording one short segment at a time. The values inside that segment form a window. Which values belong to our first window?",
+                 source_ids=ids[:3],visual=None,review=[]),
+            dict(title="Read the first three samples", body="Inside the window we have 2, 8 and 5.",
+                 notes="Follow the three green points from left to right. Their values are two, eight and five. The gray point is outside the window. Would you include that final point in the calculation?",
+                 source_ids=ids[2:],visual=ids[3]+"-fig0",review=[])]
+    if ids == ["b-52999eff7a48-1","b-addb89367191-1","b-882c1ad3e389-1","b-e835fe689067-1"]:
+        return [
+            dict(title="How much energy is in a window?", body="Square each sample before adding the results.",
+                 notes="How can we summarize the energy of a short signal? We square each sample separately and add those squares. Let’s use the three values from the window.",
+                 source_ids=ids[:3],visual=None,review=[]),
+            dict(title="Sum the squared samples", body="The energy of this window is 93.",
+                 notes="Square two, eight and five, then add the results. The sum is ninety-three. Which of those three samples contributes the most energy?",
+                 source_ids=ids[2:],visual=ids[3]+"-eq0",review=[])]
+    if ids == ["b-98ddcbcbc6e2-1","b-e7b9d2fa4c94-1","b-3c6e77a622cf-1","b-0806b1f0a6f4-1"]:
+        return [
+            dict(title="What does RMS measure?", body="Start with the mean squared sample value.",
+                 notes="How can we use the energy to calculate root mean square amplitude? First divide the energy by the number of samples. Then take the square root.",
+                 source_ids=ids[:3],visual=None,review=[]),
+            dict(title="Calculate the RMS amplitude", body="Divide the energy by 3, then take the root.",
+                 notes="The energy is ninety-three. Dividing by three gives thirty-one. We take the square root of thirty-one to get the root mean square amplitude. Which step converts the sum into a mean?",
+                 source_ids=ids[2:],visual=ids[3]+"-eq0",review=[])]
+    raise ValueError("Use a bundled sample with its original lesson groups for offline generation.")
 
 
 def fixture(blocks):
@@ -247,7 +271,7 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
                     html = f"<h2>{escape(info['equation'])}</h2>"
                 else:
                     fig = blocks[info["source"]]["figures"][int(visual.rsplit("fig", 1)[1])]
-                    root = chapter.resolve().parent
+                    root = chapter.resolve() if chapter.is_dir() else chapter.resolve().parent
                     path = (root / unquote(urlsplit(fig["path"]).path)).resolve()
                     if not path.is_relative_to(root):
                         raise ValueError("Figure outside chapter")

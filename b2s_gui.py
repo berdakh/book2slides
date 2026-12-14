@@ -22,6 +22,7 @@ import book2slides
 from b2s_course import atomic
 from b2s_draft import check, lesson_data, load
 from b2s_plan import encode
+from b2s_reader import Block, select
 from b2s_layout import compose
 from pptx import Presentation
 
@@ -131,6 +132,10 @@ class Preview(QLabel):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.scale_image()
+
+
+def textbook():
+    return sample().parent/"textbook/book.tex"
 
 
 def sample():
@@ -255,8 +260,8 @@ class Studio(QMainWindow):
 
     def restore(self, path):
         data = load(path)
-        if not Path(data["source"]).is_file():
-            raise ValueError("Restore the original Markdown chapter before reopening.")
+        if not Path(data["source"]).exists():
+            raise ValueError("Restore the original source before reopening.")
         if not 1 <= data["stage"] <= 4:
             raise ValueError("Invalid project stage")
         self.root, self.data = path.resolve().parent, data
@@ -363,15 +368,19 @@ class Studio(QMainWindow):
             self.inspect(Path(event.mimeData().urls()[0].toLocalFile()))
 
     def import_page(self):
-        self.title("Start with a chapter","Markdown   ·   Local import")
+        tex = self.data.get("tex",False)
+        self.title("Import a textbook", "LaTeX   ·   Local import" if tex else "Markdown & LaTeX   ·   Local import")
         row = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(row,"card",pad=22,stretch=5)
         left.addWidget(label("SOURCE DOCUMENT","eyebrow"))
-        left.addWidget(label(self.data.get("name","Choose a Markdown chapter"),"section",True))
-        left.addWidget(label("Drop a .md file here or browse your computer. Keep local figures beside the chapter.","muted",True))
+        left.addWidget(label(self.data.get("name","Choose a book or chapter"),"section",True))
+        left.addWidget(label("Drop a .tex or .md file here. For a multi-file book, choose the main LaTeX file.","muted",True))
         choose = box(left,horizontal=True)
         choose.addWidget(button("Browse files",self.browse))
-        choose.addWidget(button("Try sample course",lambda:self.inspect(sample(),True)))
+        choose.addWidget(button("Chapter folder",self.browse_folder))
+        examples = box(left,horizontal=True,gap=8)
+        examples.addWidget(button("Markdown sample",lambda:self.inspect(sample(),True)))
+        examples.addWidget(button("LaTeX sample",lambda:self.inspect(textbook(),True)))
         left.addSpacing(7)
         left.addWidget(label("Audience"))
         self.audience = QLineEdit(self.data["audience"])
@@ -393,26 +402,84 @@ class Studio(QMainWindow):
         target.addWidget(button("Choose",self.choose_parent))
         left.addStretch()
         right = box(row,"card",pad=22,stretch=6)
-        right.addWidget(label("CHAPTER CONTENTS","eyebrow"))
+        self.proceed("Create outline  →",self.plan,"No chapter selected")
         self.section = QComboBox()
-        self.section.addItem("Entire chapter",None)
-        right.addWidget(self.section)
-        details = QPlainTextEdit()
-        details.setReadOnly(True)
-        lines = []
-        for b in self.blocks:
-            if b["level"]:
-                self.section.addItem(f"{b['title']}   ·   line {b['start']}", b["id"])
-            for warning in b["warnings"]:
-                lines.append(f"Line {b['start']}   {warning}")
-        self.section.setCurrentIndex(max(0,self.section.findData(self.data.get("section"))))
-        details.setPlainText("\n".join(lines)+"\n\n"+"\n\n".join(b["text"] for b in self.blocks) if self.blocks else "")
-        details.setPlaceholderText("Section headings, source text and warnings appear here after import.")
-        right.addWidget(details,1)
-        stats = (f"{len(self.blocks)} blocks    ·    {sum(len(x['figures']) for x in self.blocks)} figures    ·    "
-                 f"{sum(len(x['math']) for x in self.blocks)} equations") if self.blocks else "No chapter selected"
-        self.proceed("Create outline  →",self.plan,stats.replace(" 1 figures", " 1 figure").replace(" 1 equations"," 1 equation"))
-        self.next.setEnabled(bool(self.blocks))
+        self.section.addItem("Entire source",None)
+        self.chapters = None
+        levels = [b["level"] for b in self.blocks if b["level"]]
+        level = 2 if tex and 2 in levels else min(levels,default=1)
+        top = [b for b in self.blocks if b["level"] == level]
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.details.setPlaceholderText("Import a textbook to see its chapters, source text and warnings.")
+        if len(top)>1:
+            bar = box(right,horizontal=True)
+            bar.addWidget(label("CHAPTERS","eyebrow"),1)
+            bar.addWidget(button("All",lambda:self.tick(True)))
+            bar.addWidget(button("None",lambda:self.tick(False)))
+            self.chapters = QListWidget()
+            self.chapters.setMaximumHeight(212)
+            self.chapters.setMinimumHeight(104)
+            self.chapters.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            saved = (self.data.get("section") or "").split(",")
+            for n,b in enumerate(top,1):
+                item = QListWidgetItem(f"{n:02}     {b['title']}     ·     {b['file']}")
+                item.setData(Qt.UserRole,b["id"])
+                item.setToolTip(b["file"]+"  ·  "+b["title"])
+                item.setCheckState(Qt.Checked if not saved[0] or b["id"] in saved else Qt.Unchecked)
+                self.chapters.addItem(item)
+            self.chapters.itemChanged.connect(self.update_selection)
+            right.addWidget(self.chapters,1)
+        else:
+            right.addWidget(label("CHAPTER CONTENTS","eyebrow"))
+            for b in self.blocks:
+                if b["level"]:
+                    self.section.addItem(f"{b['title']}   ·   line {b['start']}", b["id"])
+            self.section.setCurrentIndex(max(0,self.section.findData(self.data.get("section"))))
+            self.section.currentIndexChanged.connect(self.update_selection)
+            right.addWidget(self.section)
+        self.summary = label("","muted",True)
+        right.addWidget(self.summary)
+        right.addWidget(self.details,1)
+        self.update_selection()
+
+    def tick(self,checked):
+        self.chapters.blockSignals(True)
+        for i in range(self.chapters.count()):
+            self.chapters.item(i).setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        self.chapters.blockSignals(False)
+        self.update_selection()
+
+    def update_selection(self):
+        self.scope = self.section.currentData()
+        selected = [Block(**b) for b in self.blocks]
+        count = ""
+        if self.chapters is not None:
+            size = self.chapters.count()
+            keys = [self.chapters.item(i).data(Qt.UserRole) for i in range(size)
+                    if self.chapters.item(i).checkState()==Qt.Checked]
+            count = f"{len(keys)} of {size} chapters selected    ·    "
+            self.scope = ",".join(keys) if len(keys)<size else None
+            if not keys:
+                selected = []
+        if self.scope and selected:
+            selected = select(selected,self.scope)
+        warnings = [f"{b.file}:{b.start}   {w}" for b in selected for w in b.warnings]
+        preview = [f"{b.file}   ·   {b.start}–{b.end}\n{b.text}" for b in selected[:100]]
+        if len(selected)>100:
+            preview.append("Showing the first 100 source blocks. All selected blocks will be included.")
+        self.details.setPlainText("\n\n".join(warnings+preview))
+        self.summary.setText(count+(("1 warning" if len(warnings)==1 else f"{len(warnings)} warnings") if warnings else "No warnings") if self.blocks else "")
+        values = [(len(selected),"block"),(sum(len(b.figures) for b in selected),"figure"),
+                  (sum(len(b.math) for b in selected),"equation")]
+        self.status.setText("    ·    ".join(f"{n} {k}" + ("" if n==1 else "s") for n,k in values)
+                            if self.blocks else "No source selected")
+        self.next.setEnabled(bool(selected))
+
+    def browse_folder(self):
+        name = QFileDialog.getExistingDirectory(self,"Choose a folder of standalone chapters",str(Path.home()))
+        if name:
+            self.inspect(Path(name))
 
     def choose_parent(self):
         path = QFileDialog.getExistingDirectory(self,"Choose parent folder",str(Path.home()))
@@ -421,20 +488,26 @@ class Studio(QMainWindow):
             self.location.setText(path)
 
     def browse(self):
-        name = QFileDialog.getOpenFileName(self,"Import chapter",str(Path.home()),"Markdown (*.md *.markdown)")[0]
+        name = QFileDialog.getOpenFileName(self,"Import a book or chapter",str(Path.home()),"Textbook (*.tex *.md *.markdown)")[0]
         if name:
             self.inspect(Path(name))
 
     def inspect(self,path,demo=False):
         path = path.resolve()
-        if path.suffix.lower() not in (".md",".markdown") or not path.is_file():
-            raise ValueError("Choose a Markdown file.")
+        if not path.is_dir() and (path.suffix.lower() not in (".md",".markdown",".tex") or not path.is_file()):
+            raise ValueError("Choose a Markdown or LaTeX file.")
         def ready(text):
             audience = self.audience.text()
             self.reset()
             self.blocks = json.loads(text)
             heading = next((b["title"] for b in self.blocks if b["level"]),path.stem)
-            self.data.update(source=str(path),name=heading,demo=demo,audience=audience)
+            tex = path.suffix.lower()==".tex"
+            if tex:
+                match = re.search(r"\\title\s*\{([^{}]+)\}",path.read_text(encoding="utf8")[:64000])
+                if match:
+                    heading = match[1]
+            self.data.update(source=str(path),name=path.name if path.is_dir() else heading,
+                             demo=demo,tex=tex,audience=audience)
             self.page(0)
         self.command(["inspect",path,"--json"],ready,"Reading chapter and checking figures…")
 
@@ -445,8 +518,13 @@ class Studio(QMainWindow):
             raise ValueError("Enter a model name for the outline.")
         self.parent_dir.mkdir(parents=True,exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix="Course-",dir=self.parent_dir))
-        self.data.update(audience=self.audience.text().strip(),section=self.section.currentData())
-        if self.data["demo"]:
+        self.data.update(audience=self.audience.text().strip(),section=self.scope)
+        if self.data["demo"] and self.data.get("tex"):
+            for name in ("book.tex","window.png","chapters/samples.tex","chapters/energy.tex","chapters/rms.tex"):
+                (root/name).parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(textbook().parent/name,root/name)
+            self.data["source"] = str(root/"book.tex")
+        elif self.data["demo"]:
             for name in ("course.md","window.png"):
                 shutil.copyfile(sample().parent/name,root/name)
             self.data["source"] = str(root/"course.md")
@@ -469,7 +547,8 @@ class Studio(QMainWindow):
         self.outline = load(self.root/"outline.json")
         lessons = self.outline["lessons"]
         frozen = (self.root/"course/settings.json").exists()
-        self.title("Plan your lectures",f"{len(lessons)} lectures   ·   {len(self.blocks)} source blocks")
+        total = len(lessons)
+        self.title("Plan your lectures",f"{total} lecture{'s' if total!=1 else ''}   ·   {len(self.outline['sources'])} source blocks")
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(body,"card",pad=18,stretch=4)
         left.addWidget(label("LECTURE ORDER","eyebrow"))
@@ -518,7 +597,7 @@ class Studio(QMainWindow):
         self.goals.setPlainText("\n".join(item["objectives"]))
         self.prior.setText(", ".join(item["prerequisites"]))
         self.goals.blockSignals(False)
-        self.passages.setPlainText("\n\n".join(b["text"] for b in self.outline["sources"]
+        self.passages.setPlainText("\n\n".join(f"{b['file']}  ·  {b['start']}–{b['end']}\n{b['text']}" for b in self.outline["sources"]
                                                  if b["id"] in item["source_ids"]))
 
     def update_lesson(self):
@@ -564,7 +643,7 @@ class Studio(QMainWindow):
         left = box(body,"card",pad=20,stretch=5)
         left.addWidget(label("GENERATION SETTINGS","eyebrow"))
         self.provider = QComboBox()
-        if self.data["demo"] and not self.data["section"] and not self.data.get("ai_outline"):
+        if self.data["demo"] and (self.data.get("tex") or not self.data["section"]) and not self.data.get("ai_outline"):
             self.provider.addItem("Offline sample",False)
         self.provider.addItem("OpenAI API",True)
         if self.data.get("model"):
@@ -795,7 +874,7 @@ class Studio(QMainWindow):
                         entry["figure"] = unquote(urlsplit(source["figures"][index]["path"]).path)
                 deck = Presentation()
                 compose(deck.slides.add_slide(deck.slide_layouts[6]),entry,i+1,len(rows),
-                        Path(self.data["source"]).resolve().parent)
+                        Path(self.data["source"]).resolve() if Path(self.data["source"]).is_dir() else Path(self.data["source"]).resolve().parent)
             except ValueError as exc:
                 self.problem(exc)
                 continue
@@ -836,7 +915,10 @@ class Studio(QMainWindow):
             current.setText(item["title"])
             cover.display(folder/"001.png",item["title"])
             while thumbnails.count():
-                thumbnails.takeAt(0).widget().deleteLater()
+                old = thumbnails.takeAt(0).widget()
+                if old is not None:
+                    old.hide()
+                    old.deleteLater()
             for n in range(1,min(5,item["slides"]+1)):
                 thumb = QLabel()
                 pic = QPixmap(str(folder/f"{n:03}.png"))

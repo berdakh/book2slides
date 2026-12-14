@@ -2,9 +2,40 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Import a LaTeX textbook or chapter folder
+
+Use **LaTeX sample** to try the bundled [Digital Signal Processing textbook](examples/textbook/book.tex). The book includes three chapter files, a local figure, cross-references and equations. Keep local outline generation selected to use the prepared sample scripts. Check any chapters, edit the lesson objectives and proceed through Review and Export. Each checked chapter in this sample produces a separate deck. For your own source, lesson boundaries follow the headings or the approved AI outline.
+
+- **Browse files** opens a standalone chapter or a main .tex file. Choose the main file for books with includes. The importer follows braced input and include commands within the main file's folder. It checks the book root first, then the including file's directory. The .tex extension is optional.
+- **Chapter folder** reads the visible top-level .tex, .md and .markdown files in filename order. Use a dedicated folder with standalone chapters, for example 01-intro.tex and 02-method.md. Avoid combining a master and its included chapters in the same collection. Markdown files require Pandoc.
+- **Chapters** selects any combination in source order. With a single chapter, use the section selector. Selecting a chapter includes subordinate headings. If you exclude a referenced chapter, the preview flags that reference. Inspect the sources and warnings before drafting.
+- Keep the original project tree available. File paths and line ranges appear in Plan, Sources and the exported review. Changing selected chapter content or a figure invalidates the previous approval. Keep course output outside a standalone chapter folder.
+
+### Command line
+
+Run these commands from the checkout. The sample requires no API key or TeX distribution.
+
+~~~bash
+book2slides inspect examples/textbook/book.tex
+book2slides plan examples/textbook/book.tex out/tex-plan.json --audience "Engineering students"
+# Check the objectives and chapter order before approval.
+book2slides approve examples/textbook/book.tex out/tex-plan.json out/tex-approved.json
+book2slides course examples/textbook/book.tex out/tex-course --fixture --minutes 0.65
+~~~
+
+After reviewing the HTML index, repeat the course command with --approve and the printed digest. To import a subset, pass --section with comma-separated heading IDs from inspect to the plan command. Use the same master file for approval and generation. For standalone files, pass a directory in place of the master file.
+
+### Reader boundaries
+
+This reader scans UTF-8 LaTeX source locally without compiling the document or executing commands. It handles common structural headings, paragraphs, simple lists and verbatim blocks, figure captions, labels, references, inline math and display math. Common equation environments include equation, displaymath, align, gather and multline. MathText renders supported single expressions only. Split multiline expressions for rendering. Figure paths may use a simple graphicspath declaration. Supply PNG or JPEG for PowerPoint.
+
+Only literal braced local includes are supported. The reader restricts included text to 16 levels, 256 file visits and 16 MiB per main file. It rejects cycles and missing or escaping include paths. No package loading, macro expansion, conditional evaluation, bibliography resolution, includeonly filtering or TeX typesetting occurs. Preamble inputs are ignored. Complex macros, nested environments, unusual comments and literal command examples may require cleanup. Check all source warnings and compare imported content with the original before cloud use. The cloud preview may contain raw TeX.
+
+Version 0.7 passed 41 tests, including GUI chapter selection, source changes, file boundaries, mixed folders and duplicate labels. The installed offscreen desktop app exported three sample decks. The SlideStudio importer preserved all six scripts in editable and rendered modes. This demonstration used prepared scripts. Live AI, a full external textbook and narrated video production remain unverified.
+
 ## Desktop app
 
-Book2Slides 0.6 adds a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+Book2Slides 0.7 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
 ### Install and start on Linux
 
@@ -22,17 +53,17 @@ If you already have a working virtual environment, use that Python and skip crea
 
 ### Try it without an API key
 
-1. Click **Try sample course**, leave **Entire chapter** selected and use the local outline. Choose a parent folder or keep the default under ~/Book2Slides.
+1. Click **Markdown sample**, leave **Entire source** selected and use the local outline. Choose a parent folder or keep the default under ~/Book2Slides.
 2. Click **Create outline**. Select a lecture to edit its title, objectives and prerequisites. Use the arrows to change order. Click **Approve outline**.
 3. Select **Offline sample** and click **Generate slides**. The example uses prepared scripts. Changing the objectives does not rewrite fixture text.
 4. Choose slides in the left column. **Sources** shows passages and flags. **Edit slide** changes text and narration or locks the slide against regeneration. Offline regeneration restores the original sample slide. Check the rendered preview and duration before export.
 5. Click **Approve & export**. Select a lecture to open its PowerPoint, script or quality report. **Open export folder** shows the numbered SlideStudio queue. Speech and video remain in SlideStudio.
 
-Each new outline gets its own project folder. Reopen **project.b2s** with **Open project**. Keep the original Markdown and local assets in place and open only trusted projects. Once generation has created checkpoints, start a new project for a different outline or model. **Stop** interrupts the active worker. Reopen the saved project to resume using completed drafts.
+Each new outline gets its own project folder. Reopen **project.b2s** with **Open project**. Keep the original sources and local assets in place and open only trusted projects. Once generation has created checkpoints, start a new project for a different outline or model. **Stop** interrupts the active worker. Reopen the saved project to resume using completed drafts.
 
 ### Use your own material
 
-Drop a Markdown file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. AI-assisted outlining and custom slide generation require a compatible model name and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
+Drop a Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. AI-assisted outlining and custom slide generation require a compatible model name and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
 
 ### Desktop verification
 
@@ -40,7 +71,7 @@ Run `QT_QPA_PLATFORM=offscreen python -m unittest -v test_gui` in the desktop en
 
 ## Build a course from a chapter
 
-The course command takes one approved Markdown chapter outline and processes every lesson in the approved order. It creates an offline review page, then writes a separate editable PowerPoint with native speaker notes for each lecture after your approval. Try this two-lecture example after [installation](#run-locally).
+The course command takes an approved source outline and processes every lesson in the approved order. It creates an offline review page, then writes a separate editable PowerPoint with native speaker notes for each lecture after your approval. Try this two-lecture example after [installation](#run-locally).
 
 | Lesson | SlideStudio deck | Spoken script | Estimate at 135 wpm |
 |---|---|---|---|
@@ -76,7 +107,7 @@ Follow [Plan a chapter](#plan-a-chapter) and approve the outline. Use the same c
 book2slides course chapter.md out/approved.json out/my-course --model MODEL_NAME --minutes 10
 ```
 
-This first run shows each lesson's selected Markdown, caption metadata, objectives, glossary, model and request size. The preview can contain sensitive text. Review it privately. Set OPENAI_API_KEY in the environment and repeat with `--consent DIGEST` to authorize the listed set. Each pending lesson uses a separate request. Retries can incur additional charges. The model receives no figure files. The glossary is optional via `--glossary terms.json`. Omit `--minutes` to use the individual source estimates.
+This first run shows each lesson's selected source text, caption metadata, objectives, glossary, model and request size. The preview can contain sensitive text. Review it privately. Set OPENAI_API_KEY in the environment and repeat with `--consent DIGEST` to authorize the listed set. Each pending lesson uses a separate request. Retries can incur additional charges. The model receives no figure files. The glossary is optional via `--glossary terms.json`. Omit `--minutes` to use the individual source estimates.
 
 After reviewing index.html, run the same command with `--approve DIGEST` using the new course approval digest. Completed drafts need no cloud credentials or consent for local review and export. Cloud consent and local approval serve different purposes.
 
@@ -142,13 +173,13 @@ Use a model supporting JSON object responses through OpenAI Chat Completions. Re
 book2slides plan examples/sections.md out/ai.json --audience "Engineering students" --model MODEL_NAME
 ```
 
-This previews the selected Markdown, captions, audience, model, request size and consent digest locally. Review the terminal output privately. Raw Markdown includes embedded paths and any inline data. No image files are attached. To send, set OPENAI_API_KEY in the environment and repeat the command with `--consent DIGEST` using the displayed digest. Any change to the request requires a fresh preview. Cancel with Ctrl+C. Transient errors retry twice. A retry can incur another charge. There is no fallback. Use approve locally without another model request.
+This previews the selected source text, captions, audience, model, request size and consent digest locally. Review the terminal output privately. Raw Markdown includes embedded paths and any inline data. No image files are attached. To send, set OPENAI_API_KEY in the environment and repeat the command with `--consent DIGEST` using the displayed digest. Any change to the request requires a fresh preview. Cancel with Ctrl+C. Transient errors retry twice. A retry can incur another charge. There is no fallback. Use approve locally without another model request.
 
 Validation checks structure, references to selected blocks, coverage and unsupported numeric literals. It cannot prove scientific accuracy. Review claims and mathematical meaning against the cited lines.
 
 ### Markdown boundaries
 
-Keep local figures under the chapter directory. Remote images and paths escaping that directory are flagged. Use inline image syntax with optional quoted caption, dollar-delimited math, labels such as `{#fig:window}` or `\label{eq:mean}`, and references such as `@fig:window` or `\eqref{eq:mean}`. The reader preserves code and lists. Tables and raw markup require review. Inputs with unmapped lines, including some metadata and reference definitions, stop with a location. Direct LaTeX chapter import is pending.
+Keep local figures under the chapter directory. Remote images and paths escaping that directory are flagged. Use inline image syntax with optional quoted caption, dollar-delimited math, labels such as `{#fig:window}` or `\label{eq:mean}`, and references such as `@fig:window` or `\eqref{eq:mean}`. The reader preserves code and lists. Tables and raw markup require review. Inputs with unmapped lines, including some metadata and reference definitions, stop with a location.
 
 ## Draft one approved lesson
 
