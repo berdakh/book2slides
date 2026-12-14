@@ -2,13 +2,35 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Import a PDF textbook in 1.0
+
+Install the desktop extra below, then click **PDF sample** to try the three-page signal processing booklet with prepared scripts. For your own textbook, open an unlocked PDF with selectable text. Choose the first and last physical PDF pages and use the page dropdown to preview the source. Printed page labels may differ. Inspect the lecture order, extracted text and OCR warnings before approving the outline.
+
+In **Review**, use **Compare PDF** to see the cited page alongside the rendered slide and narration. For slides citing several pages, switch between them with the page dropdown. Use **Figures** to choose or crop a detected visual. The exported slides include page references. The lecture folder retains the selected PNG crops and records their PDF coordinates in `figures.json`. Keep the source PDF in place. Changes anywhere in the PDF invalidate the approved source.
+
+For CLI use, install `python -m pip install '.[pdf]'`. The optional `--pages` flag accepts one-based ranges and individual pages, including nonconsecutive ranges. Omit it to inspect the entire book.
+
+```bash
+book2slides inspect textbook.pdf --pages 3-7,10
+book2slides plan textbook.pdf outline.json --pages 3-7,10 --audience "Engineering students"
+# Review and edit the outline before approval.
+book2slides approve textbook.pdf outline.json approved.json
+book2slides course textbook.pdf approved.json course --model "$MODEL"
+```
+
+The last command previews the cloud request for a configured model. Review the text and captions before authorizing it. The original PDF and page images stay local. The bundled offline scripts cover only the sample chapters.
+
+### PDF reader boundaries
+
+The reader uses bookmarks and prominent headings to group pages, with page-level fallbacks. It can recognize embedded images, some captioned vector drawings, ruled tables and short or centered equations with common math operators. These visuals are page crops. Complex math, borderless tables, two-column text and several sections on one page may require manual review. The reader does not perform OCR. Apply OCR separately to scanned books. The desktop inspects the whole file before selection, so for a large textbook try a limited CLI page range first.
+
 ## Textbook figures in 0.9
 
 Open **LaTeX sample**, generate the lectures, then select the second slide in **Review → Figures**. Pick an image from this lesson, trim margins, adjust its size and compare automatic, side-by-side, wide and full-screen placement. Apply the change and inspect the refreshed slide before approval. Full screen hides the heading, body and theme header to maximize space for the figure. The script and storyboard text remain intact. Use **Remove figure** to return to a text slide. Slides containing equations keep their equation.
 
 For new drafts, Book2Slides looks for unused local PNG and JPEG figures in the approved lesson. It ranks explicit figure references, cited source blocks and shared words from captions or alternative text. A text-only match needs at least three shared terms. Only a unique best match in both directions is applied. The draft gains the figure citation and a review flag. Check every suggestion, especially where captions mention details outside a crop. Existing drafts retain their selections.
 
-Published lecture folders include the original selected images. The file `figures.json` records captions, source lines, checksums and placement settings. Long captions may be shortened on the slide. The full text is retained in the picture description and manifest. Image files stay local during drafting. PDF pages, vector artwork and diagrams drawn with TeX commands require separate conversion to supported local images.
+Published lecture folders include the original selected images. The file `figures.json` records captions, source lines, checksums and placement settings. Long captions may be shortened on the slide. The full text is retained in the picture description and manifest. Image files stay local during drafting. For Markdown and LaTeX sources, convert linked vector artwork or diagrams drawn with TeX commands to PNG or JPEG first.
 
 For CLI editing, add an optional `figure_view` object to a draft slide with a cited figure or a legacy JSON figure row. Crop percentages run left, top, right, bottom. Keep at least 5% of each dimension. Scale ranges from 25 to 100 percent of the fitted size. Placement accepts `auto`, `side`, `wide` or `full`.
 
@@ -61,7 +83,7 @@ Version 0.7 passed 41 tests, including GUI chapter selection, source changes, fi
 
 ## Desktop app
 
-Book2Slides 0.9 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+Book2Slides 1.0 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
 ### Install and start on Linux
 
@@ -89,7 +111,7 @@ Each new outline gets its own project folder. Reopen **project.b2s** with **Open
 
 ### Use your own material
 
-Drop a Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. AI-assisted outlining and custom slide generation require a compatible model name and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
+Drop a PDF, Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. AI-assisted outlining and custom slide generation require a compatible model name and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
 
 ### Desktop verification
 

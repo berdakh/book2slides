@@ -128,6 +128,12 @@ class Preview(QLabel):
         else:
             self.scale_image()
 
+    def pdf(self,path,number):
+        from b2s_pdf import render_page
+        self.image = QPixmap()
+        self.image.loadFromData(render_page(Path(path),number))
+        self.scale_image()
+
     def scale_image(self):
         if not self.image.isNull():
             self.setPixmap(self.image.scaled(self.size()-QSize(18,18),
@@ -285,7 +291,9 @@ class FigureDialog(QDialog):
         current = 0
         for i,(key,item) in enumerate(images.items()):
             try:
-                icon = QIcon(str(checked_path(root,item)[0]))
+                pixmap = QPixmap()
+                pixmap.loadFromData(checked_path(root,item)[1])
+                icon = QIcon(pixmap)
             except (OSError,ValueError):
                 icon = QIcon()
             entry = QListWidgetItem(icon,Path(item["path"]).name+"\n"+item["label"] if item["label"] else Path(item["path"]).name)
@@ -378,13 +386,15 @@ class FigureDialog(QDialog):
         self.caption.setText(item["caption"])
         self.caption.setToolTip(item["caption"])
         try:
-            checked_path(self.root,item)
+            _,image_data = checked_path(self.root,item)
             view = dict(placement=PLACEMENTS[self.mode.currentIndex()],
                         crop=[edge.value() for edge in self.edges],scale=self.scale.value())
             self.hint.setText("Check that the crop still matches the caption." if any(view["crop"]) else "")
             self.edited = place(self.row,key,item,view)
             entry = {k:self.edited[k] for k in ("title","body","layout") if k in self.edited}
             entry.update(figure_entry(self.edited,item))
+            if "pdf" in item:
+                entry["_pdf_bytes"] = image_data
             self.preview.image = thumbnail(self.design,entry,self.number,self.count,self.root)
             self.preview.scale_image()
             self.apply.setEnabled(True)
@@ -613,20 +623,128 @@ class Studio(QMainWindow):
         if self.stage==0 and not self.proc:
             self.inspect(Path(event.mimeData().urls()[0].toLocalFile()))
 
+    def pdf_sample(self):
+        from b2s_pdf_sample import sample_pdf
+        self.demo_folder = tempfile.TemporaryDirectory()
+        path = Path(self.demo_folder.name)/"Signal-Processing.pdf"
+        sample_pdf(path,sample().parent/"window.png")
+        self.inspect(path,True)
+
+    def pdf_import(self,right):
+        pages = [b for b in self.blocks if b["kind"]=="PDFPage"]
+        count = len(pages)
+        row = box(right,horizontal=True,gap=8)
+        row.addWidget(label("PAGE RANGE","eyebrow"),1)
+        self.first, self.last = QSpinBox(), QSpinBox()
+        saved = self.data.get("section") or f"pages:1-{count}"
+        start,end = map(int,saved[6:].split("-"))
+        for name,control,value in (("From",self.first,start),("To",self.last,end)):
+            row.addWidget(label(name))
+            control.setRange(1,count)
+            control.setValue(value)
+            control.setAccessibleName(name+" PDF page")
+            row.addWidget(control)
+        row.addWidget(label(f"of {count}","muted"))
+        self.pdf_index = QComboBox()
+        self.pdf_index.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        headings = {b["start"]:b["title"] for b in self.blocks if b["level"]}
+        title = ""
+        for p in pages:
+            n = p["start"]
+            title = headings.get(n,title)
+            self.pdf_index.addItem(f"Page {n}    /    {title[:64]}",n)
+        right.addWidget(self.pdf_index)
+        self.pdf_preview = Preview()
+        right.addWidget(self.pdf_preview,1)
+        self.summary = label("","muted",True)
+        right.addWidget(self.summary)
+        def display():
+            self.pdf_preview.pdf(self.data["source"],self.pdf_index.currentData())
+        def update(first):
+            if self.first.value()>self.last.value():
+                if first:
+                    self.last.setValue(self.first.value())
+                else:
+                    self.first.setValue(self.last.value())
+            a,b = self.first.value(),self.last.value()
+            self.scope = f"pages:{a}-{b}"
+            selected = pages[a-1:b]
+            counts = [fig["pdf"]["kind"] for p in selected for fig in p["figures"]]
+            self.status.setText("    ·    ".join([f"{len(selected)} pages selected"]+
+                [f"{counts.count(k)} {k.lower()}"+("s" if counts.count(k)!=1 else "")
+                 for k in ["Figure","Table","Equation"]]))
+            blank = [p["start"] for p in selected if any(w.startswith("No text") for w in p["warnings"])]
+            self.next.setEnabled(len(blank)<len(selected))
+            self.summary.setText("OCR needed on pages "+", ".join(map(str,blank[:12])) if blank else
+                f"Pages {a}–{b}    ·    Check reading order and visual boundaries before approval.")
+            self.pdf_index.setCurrentIndex(a-1 if first else b-1)
+        self.pdf_index.currentIndexChanged.connect(display)
+        self.first.valueChanged.connect(lambda:update(True))
+        self.last.valueChanged.connect(lambda:update(False))
+        update(True)
+        display()
+
+    def compare_pdf(self):
+        item,_,board,i,path,_ = self.items[self.selected]
+        row = board["slides"][i]
+        blocks = load(self.root/"course"/item["folder"]/"sources.json")
+        from b2s_pdf import fingerprint
+        signature = fingerprint(Path(self.data["source"]))
+        pages = sorted({blocks[k]["start"] for k in row["source_ids"]})
+        if self.data.get("pdf_hash") and signature != self.data["pdf_hash"]:
+            raise ValueError("The PDF changed. Restore the original file to compare pages.")
+        dialog = QDialog(self)
+        dialog.setObjectName("base")
+        dialog.setWindowTitle("Compare with textbook")
+        dialog.resize(1220,730)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20,18,20,18)
+        header = box(layout,horizontal=True)
+        header.addWidget(label("Compare with textbook","heading"),1)
+        header.addWidget(label(Path(self.data["source"]).name,"muted"))
+        body = box(layout,horizontal=True,stretch=1,gap=16)
+        left = box(body,"card",pad=14,stretch=4)
+        combo = QComboBox()
+        for p in pages:
+            combo.addItem(f"Source page {p}",p)
+        left.addWidget(combo)
+        original = Preview()
+        left.addWidget(original,1)
+        def display():
+            original.pdf(self.data["source"],combo.currentData())
+        combo.currentIndexChanged.connect(display)
+        display()
+        right = box(body,stretch=6)
+        right.addWidget(label(f"LECTURE {item['number']:02}    /    SLIDE {i+1:02}","eyebrow"))
+        slide = Preview()
+        right.addWidget(slide,1)
+        slide.display(path,row["title"]+"\n"+row["body"])
+        notes = box(right,"card",pad=16)
+        notes.addWidget(label("Speaker notes","section"))
+        text = QPlainTextEdit(row["notes"])
+        text.setReadOnly(True)
+        text.setMaximumHeight(100)
+        notes.addWidget(text)
+        bar = box(layout,horizontal=True)
+        bar.addWidget(label("Check the slide and narration against the cited PDF page.","muted"),1)
+        bar.addWidget(button("Close",dialog.accept,"main"))
+        dialog.exec()
+
     def import_page(self):
         tex = self.data.get("tex",False)
-        self.title("Import a textbook", "LaTeX   ·   Local import" if tex else "Markdown & LaTeX   ·   Local import")
+        self.title("Import a textbook", "LaTeX   ·   Local import" if tex else "PDF, Markdown & LaTeX   ·   Local import")
         row = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(row,"card",pad=22,stretch=5)
         left.addWidget(label("SOURCE DOCUMENT","eyebrow"))
         left.addWidget(label(self.data.get("name","Choose a book or chapter"),"section",True))
-        left.addWidget(label("Drop a .tex or .md file here. For a multi-file book, choose the main LaTeX file.","muted",True))
+        left.addWidget(label("Drop a PDF, .tex or .md file here. For a multi-file book, choose the main LaTeX file.","muted",True))
         choose = box(left,horizontal=True)
         choose.addWidget(button("Browse files",self.browse))
         choose.addWidget(button("Chapter folder",self.browse_folder))
         examples = box(left,horizontal=True,gap=8)
         examples.addWidget(button("Markdown sample",lambda:self.inspect(sample(),True)))
         examples.addWidget(button("LaTeX sample",lambda:self.inspect(textbook(),True)))
+        examples.addWidget(button("PDF sample",self.pdf_sample))
         left.addSpacing(7)
         left.addWidget(label("Audience"))
         self.audience = QLineEdit(self.data["audience"])
@@ -649,6 +767,8 @@ class Studio(QMainWindow):
         left.addStretch()
         right = box(row,"card",pad=22,stretch=6)
         self.proceed("Create outline  →",self.plan,"No chapter selected")
+        if self.data.get("pdf"):
+            return self.pdf_import(right)
         self.section = QComboBox()
         self.section.addItem("Entire source",None)
         self.chapters = None
@@ -734,14 +854,14 @@ class Studio(QMainWindow):
             self.location.setText(path)
 
     def browse(self):
-        name = QFileDialog.getOpenFileName(self,"Import a book or chapter",str(Path.home()),"Textbook (*.tex *.md *.markdown)")[0]
+        name = QFileDialog.getOpenFileName(self,"Import a book or chapter",str(Path.home()),"Textbook (*.pdf *.tex *.md *.markdown)")[0]
         if name:
             self.inspect(Path(name))
 
     def inspect(self,path,demo=False):
         path = path.resolve()
-        if not path.is_dir() and (path.suffix.lower() not in (".md",".markdown",".tex") or not path.is_file()):
-            raise ValueError("Choose a Markdown or LaTeX file.")
+        if not path.is_dir() and (path.suffix.lower() not in (".md",".markdown",".tex",".pdf") or not path.is_file()):
+            raise ValueError("Choose a PDF, Markdown or LaTeX file.")
         def ready(text):
             audience = self.audience.text()
             self.reset()
@@ -752,7 +872,8 @@ class Studio(QMainWindow):
                 match = re.search(r"\\title\s*\{([^{}]+)\}",path.read_text(encoding="utf8")[:64000])
                 if match:
                     heading = match[1]
-            self.data.update(source=str(path),name=path.name if path.is_dir() else heading,
+            pdf = path.suffix.lower()==".pdf"
+            self.data.update(source=str(path),pdf=pdf,name=path.name if path.is_dir() or pdf else heading,
                              demo=demo,tex=tex,audience=audience)
             self.page(0)
         self.command(["inspect",path,"--json"],ready,"Reading chapter and checking figures…")
@@ -765,7 +886,11 @@ class Studio(QMainWindow):
         self.parent_dir.mkdir(parents=True,exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix="Course-",dir=self.parent_dir))
         self.data.update(audience=self.audience.text().strip(),section=self.scope)
-        if self.data["demo"] and self.data.get("tex"):
+        if self.data["demo"] and self.data.get("pdf"):
+            path = Path(self.data["source"])
+            shutil.copyfile(path,root/path.name)
+            self.data["source"] = str(root/path.name)
+        elif self.data["demo"] and self.data.get("tex"):
             for name in ("book.tex","window.png","chapters/samples.tex","chapters/energy.tex","chapters/rms.tex"):
                 (root/name).parent.mkdir(parents=True,exist_ok=True)
                 shutil.copyfile(textbook().parent/name,root/name)
@@ -782,6 +907,9 @@ class Studio(QMainWindow):
         if self.data["section"]:
             args += ["--section",self.data["section"]]
         def ready(text):
+            if self.data.get("pdf"):
+                from b2s_pdf import fingerprint
+                self.data["pdf_hash"] = fingerprint(Path(self.data["source"]))
             self.root = root
             self.course = None
             atomic(root/"blocks.json",encode(self.blocks))
@@ -843,7 +971,8 @@ class Studio(QMainWindow):
         self.goals.setPlainText("\n".join(item["objectives"]))
         self.prior.setText(", ".join(item["prerequisites"]))
         self.goals.blockSignals(False)
-        self.passages.setPlainText("\n\n".join(f"{b['file']}  ·  {b['start']}–{b['end']}\n{b['text']}" for b in self.outline["sources"]
+        self.passages.setPlainText("\n\n".join((f"{b['file']}  ·  page {b['start']}\n{b['text']}" if self.data.get("pdf") else
+            f"{b['file']}  ·  {b['start']}–{b['end']}\n{b['text']}") for b in self.outline["sources"]
                                                  if b["id"] in item["source_ids"]))
 
     def update_lesson(self):
@@ -934,7 +1063,7 @@ class Studio(QMainWindow):
         left = box(body,"card",pad=20,stretch=5)
         left.addWidget(label("GENERATION SETTINGS","eyebrow"))
         self.provider = QComboBox()
-        if self.data["demo"] and (self.data.get("tex") or not self.data["section"]) and not self.data.get("ai_outline"):
+        if self.data["demo"] and (self.data.get("tex") or self.data.get("pdf") or not self.data["section"]) and not self.data.get("ai_outline"):
             self.provider.addItem("Offline sample",False)
         self.provider.addItem("OpenAI API",True)
         if self.data.get("model"):
@@ -1017,6 +1146,8 @@ class Studio(QMainWindow):
         lectures = self.course["lectures"]
         total = sum(item["slides"] for item in lectures)
         bar = self.title("Review slides",f"{len(lectures)} lectures   ·   {total} slides")
+        if self.data.get("pdf"):
+            bar.addWidget(button("Compare PDF",self.compare_pdf,"main"))
         bar.addWidget(button("Slide design",self.choose_design))
         bar.addWidget(button("Course overview",lambda:reveal(self.root/"course/index.html")))
         body = box(self.center,horizontal=True,stretch=1,gap=15)
@@ -1129,7 +1260,7 @@ class Studio(QMainWindow):
         lines = list(row["review"])
         for key in row["source_ids"]:
             block = blocks[key]
-            lines.extend([f"{block['file']}   ·   lines {block['start']}–{block['end']}",block["text"],*block["warnings"]])
+            lines.extend([f"{block['file']}   ·   page {block['start']}" if self.data.get("pdf") else f"{block['file']}   ·   lines {block['start']}–{block['end']}",block["text"],*block["warnings"]])
         text.setPlainText("\n\n".join(lines))
         form.addWidget(text)
         form.addWidget(button("Close",dialog.accept))
@@ -1197,7 +1328,10 @@ class Studio(QMainWindow):
                     if "equation" in visual:
                         entry["equation"] = visual["equation"]
                     else:
-                        entry.update(figure_entry(edited,catalog(data[1])[edited["visual"]]))
+                        image = catalog(data[1])[edited["visual"]]
+                        entry.update(figure_entry(edited,image))
+                        if "pdf" in image:
+                            entry["_pdf_bytes"] = checked_path(Path(self.data["source"]).parent,image)[1]
                 deck = Presentation()
                 compose(deck.slides.add_slide(deck.slide_layouts[6]),entry,i+1,len(rows),
                         Path(self.data["source"]).resolve() if Path(self.data["source"]).is_dir() else Path(self.data["source"]).resolve().parent, self.design())

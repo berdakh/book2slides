@@ -36,10 +36,21 @@ def catalog(blocks):
                 caption=fig["caption"] or fig["alt"] or Path(path).name,
                 alt=fig["alt"], label=fig["label"],
                 reference=f"{block['file']} · L{block['start']}–{block['end']}")
+            if "pdf" in fig:
+                item = result[f"{key}-fig{i}"]
+                item["pdf"] = fig["pdf"]
+                item["reference"] = f"{block['file']} · p. {block['start']}"
     return result
 
 
 def checked_path(root, item):
+    if "pdf" in item:
+        from b2s_pdf import fingerprint, render_page
+        meta = item["pdf"]
+        source = (root / meta["file"]).resolve()
+        if not source.is_relative_to(root) or fingerprint(source)!=item["sha256"]:
+            raise ValueError("PDF changed. Review the textbook again.")
+        return Path(item["path"]),render_page(source,meta["page"],meta["box"],1800)
     path = (root / item["path"]).resolve()
     if not path.is_relative_to(root) or not path.is_file():
         raise ValueError("Missing or unsafe textbook figure")
@@ -60,8 +71,11 @@ def place(row, key, item, options):
 
 
 def figure_entry(row, item):
-    return dict(figure=item["path"], caption=item["caption"], reference=item["reference"],
-                figure_view=settings(row.get("figure_view", {})))
+    entry = dict(figure=item["path"], caption=item["caption"], reference=item["reference"],
+                 figure_view=settings(row.get("figure_view", {})))
+    if "pdf" in item:
+        entry["visual_kind"] = item["pdf"]["kind"]
+    return entry
 
 
 def words(text):

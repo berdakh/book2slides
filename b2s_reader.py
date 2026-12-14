@@ -75,6 +75,9 @@ def read(path: Path) -> list[Block]:
     path = path.resolve(strict=True)
     if path.is_dir():
         return collection(path)
+    if path.suffix.lower() == ".pdf":
+        from b2s_pdf import read_pdf
+        return read_pdf(path)
     if path.suffix.lower() == ".tex":
         from b2s_tex import read_tex
         return resolve_labels(read_tex(path))
@@ -200,15 +203,25 @@ def select(blocks, section):
                     for ref in sorted(set(b.refs) & (labels-kept))]) for b in result]
 
 
+def scoped(path, section):
+    if section and section.startswith("pages:"):
+        if path.suffix.lower() != ".pdf":
+            raise ValueError("Page ranges require a PDF")
+        from b2s_pdf import read_pdf
+        return read_pdf(path.resolve(),section[6:])
+    return select(read(path),section)
+
+
 def describe(blocks, wpm):
     for group in sections(blocks):
         b = group[0]
         words = sum(len(x.text.split()) for x in group)
-        print(f"{b.id}  {b.title or b.file}  {b.file} lines {b.start}–{group[-1].end}  "
+        unit = "pages" if b.file.lower().endswith(".pdf") else "lines"
+        print(f"{b.id}  {b.title or b.file}  {b.file} {unit} {b.start}–{group[-1].end}  "
               f"~{words/wpm:.2f} min")
         for item in group:
             for fig in item.figures:
-                print(f"  L{item.start} figure {fig['path']} {fig['alt']} {fig['caption']}")
+                print(f"  {unit} {item.start} figure {fig['path']} {fig['alt']} {fig['caption']}")
             for eq in item.math:
                 print(f"  L{item.start} {eq['kind']} {eq['source'].strip()}")
             for warning in item.warnings:

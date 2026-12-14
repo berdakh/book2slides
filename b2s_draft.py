@@ -13,7 +13,7 @@ import tempfile
 
 
 from b2s_plan import Cloud, digest, encode, save, strings
-from b2s_reader import read, select
+from b2s_reader import scoped
 from book2slides import export
 from b2s_theme import Design, options
 
@@ -48,7 +48,7 @@ def approved(chapter, path):
     revision = plan.pop("revision", None)
     if plan["status"] != "approved" or revision != digest(plan):
         raise ValueError("An unchanged approved outline is required")
-    blocks = select(read(chapter), plan["section"])
+    blocks = scoped(chapter, plan["section"])
     if [asdict(b) for b in blocks] != plan["sources"] or digest(plan["sources"]) != plan["source_hash"]:
         raise ValueError("Source or local figure changed. Review the outline again.")
     plan["revision"] = revision
@@ -214,7 +214,11 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
     else:
         if a.consent is not None:
             raise ValueError("Consent requires --model")
-        rows = fixture(blocks)
+        if any(b["kind"]=="PDFPage" for b in blocks.values()):
+            from b2s_pdf_sample import fixture_pdf
+            rows = fixture_pdf(blocks)
+        else:
+            rows = fixture(blocks)
         if target is not None:
             rows = [rows[target]]
     if not isinstance(rows, list) or any(not isinstance(r, dict) or set(r) != FIELDS for r in rows):
@@ -276,6 +280,9 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
             entry = {k: row[k] for k in ("title", "body", "notes")}
             if "layout" in row:
                 entry["layout"] = row["layout"]
+            pages = sorted({blocks[k]["start"] for k in row["source_ids"] if blocks[k]["file"].lower().endswith(".pdf")})
+            if pages:
+                entry["citation"] = chapter.name+" · p. "+", ".join(map(str,pages))
             simple.append(entry)
             visual, html = row["visual"], ""
             if visual:
@@ -301,7 +308,8 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
             if row["locked"]:
                 meta += " · locked"
             refs = [blocks[k] for k in row["source_ids"]]
-            sources = "\n\n".join(f"{b['file']}:{b['start']}-{b['end']}  {b['id']}\n{b['text']}" for b in refs)
+            sources = "\n\n".join((f"{b['file']} · p. {b['start']}" if pages else
+                f"{b['file']}:{b['start']}-{b['end']}") + f"  {b['id']}\n{b['text']}" for b in refs)
             flags = "\n".join(row["review"])
             qa.extend(["", meta, row["title"], *row["source_ids"], flags])
             page.append(f"""<article><section><strong>{escape(meta)}</strong>

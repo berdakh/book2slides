@@ -145,3 +145,17 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.w.items[1][2]["slides"][1]["figure_view"]["crop"],[10,0,0,0])
         self.w.slide_list.setCurrentItem(self.w.items[2][-1])
         self.assertFalse(self.w.figure_button.isEnabled())
+
+    @unittest.skipUnless(importlib.util.find_spec("pymupdf") and importlib.util.find_spec("reportlab"),"Install PDF dependencies")
+    def test_pdf_range(self):
+        self.w.pdf_sample()
+        self.wait(0)
+        self.w.first.setValue(2)
+        self.assertFalse(self.w.pdf_preview.image.isNull())
+        self.w.next.click()
+        self.wait(1)
+        self.assertEqual(self.w.lessons.count(),2)
+        self.assertEqual(self.w.outline["section"],"pages:2-3")
+        self.assertEqual({b["start"] for b in self.w.outline["sources"]},{2,3})
+        self.w.back.click()
+        self.assertEqual(self.w.first.value(),2)

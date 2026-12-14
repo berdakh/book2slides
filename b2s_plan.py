@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from b2s_reader import describe, read, sections, select
+from b2s_reader import describe, scoped, sections
 
 HOST = "api.openai.com"
 ROUTE = "/v1/chat/completions"
@@ -140,7 +140,7 @@ def validate(result, blocks, wpm):
         numbers = r"(?<![\w.])[-+]?\d+(?:\.\d+)?%?"
         if set(re.findall(numbers, claims)) - set(re.findall(numbers, text)):
             raise ValueError("Unsupported number in lesson")
-        lesson["ranges"] = [f"{b.file}:{b.start}-{b.end}" for b in cited]
+        lesson["ranges"] = [f"{b.file} · p. {b.start}" if b.file.lower().endswith(".pdf") else f"{b.file}:{b.start}-{b.end}" for b in cited]
         lesson["estimated_seconds"] = ceil(len(text.split()) * 60 / wpm)
         lesson["warnings"] = [f"{b.file}:{b.start} {msg}" for b in cited for msg in b.warnings]
     if seen != index.keys():
@@ -163,7 +163,9 @@ def run(args):
     if args[0] == "approve":
         parser.add_argument("draft", type=Path)
     else:
-        parser.add_argument("--section")
+        scope = parser.add_mutually_exclusive_group()
+        scope.add_argument("--section")
+        scope.add_argument("--pages",help="PDF pages, for example 2-6,9")
         parser.add_argument("--wpm", type=int, default=135)
     if args[0] == "inspect":
         parser.add_argument("--json", action="store_true")
@@ -181,10 +183,15 @@ def run(args):
             a.section, a.wpm = draft["section"], draft["wpm"]
         if type(a.wpm) is not int or a.wpm <= 0:
             raise ValueError("WPM must be positive")
-        blocks = select(read(a.chapter), a.section)
+        if not approving and a.pages is not None:
+            a.section = "pages:"+a.pages
+        blocks = scoped(a.chapter, a.section)
         source = [asdict(b) for b in blocks]
         if args[0] == "inspect":
             return print(encode(source)) if a.json else describe(blocks, a.wpm)
+        if any(b.kind=="PDFPage" for b in blocks) and all(
+                b.warnings and b.warnings[0].startswith("No text") for b in blocks if b.kind=="PDFPage"):
+            raise ValueError("No selectable text in this page range. Run OCR first.")
         if a.output.exists():
             raise ValueError("Choose a new output file to preserve prior work")
         if approving:
@@ -208,5 +215,5 @@ def run(args):
                          sources=source, source_hash=digest(source),
                          lessons=validate(result, blocks, a.wpm))
         save(a.output, draft)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired) as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))

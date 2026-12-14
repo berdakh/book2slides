@@ -193,12 +193,19 @@ def motif(c, theme, t, bg, accent, pop):
                     c.shape(x+10,y+10,53,53,bg,True)
 
 
-def draw_figure(c, row, root, ink, accent, full=False):
-    view = settings(row.get("figure_view", {}))
-    path = (root / row["figure"]).resolve()
+def local_picture(root,name):
+    path = (root / name).resolve()
     if not path.is_relative_to(root) or not path.is_file():
         raise ValueError("Missing or unsafe local figure")
-    data = path.read_bytes()
+    return path.read_bytes()
+
+
+def draw_figure(c, row, root, ink, accent, full=False):
+    view = settings(row.get("figure_view", {}))
+    if "_pdf_bytes" in row:
+        data = row["_pdf_bytes"]
+    else:
+        data = local_picture(root,row["figure"])
     with Image.open(BytesIO(data)) as img:
         dims = img.size
         if any(view["crop"]):
@@ -267,6 +274,11 @@ def compose(slide, row, i, count, root, design=Design()):
     bg, ink, accent = (t.night,WHITE,t.glow) if dark else (t.paper,t.ink,t.accent)
     pop = t.highlight if dark else t.ink
     c.shape(0,0,960,540,bg)
+    if "citation" in row and visual!="figure":
+        citation = row["citation"]
+        if len(citation)>94:
+            citation = "…"+citation[-93:]
+        c.text("PDF source",citation,(52,509,856,29),[12,11,10],ink)
     if visual == "figure" and settings(row.get("figure_view", {}))["placement"] == "full":
         draw_figure(c,row,root,ink,accent,full=True)
         if slide is None:
@@ -275,6 +287,8 @@ def compose(slide, row, i, count, root, design=Design()):
     c.shape(52,41,24,5,pop if dark else accent)
     label = {"title":"OPENING", "worked-example":"WORKED EXAMPLE",
              "figure":"FIGURE", "equation":"EQUATION", "concept":"CONCEPT", "recap":"RECAP"}[layout]
+    if layout=="figure":
+        label = row.get("visual_kind","Figure").upper()
     c.text("Section",label,(88,28,215,30),[14],accent,True)
     if design.logo:
         with Image.open(BytesIO(design.logo)) as logo:
