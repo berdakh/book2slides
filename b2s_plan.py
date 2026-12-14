@@ -1,5 +1,6 @@
 """Reviewable outline generation. Cloud requests require a matching digest."""
 import argparse
+import b2s_price
 from b2s_progress import emit
 import b2s_ollama as ollama
 import b2s_claude as claude
@@ -103,6 +104,7 @@ class Cloud:
         body, code = self.request(prompt, selection)
         if consent is None:
             print(f"{self.url}   {self.model}   {len(body)} bytes")
+            print("Estimated cost    "+b2s_price.estimate(self.model,body,selection).describe())
             print(encode(selection))
             print(f"To send this selection rerun with --consent {code}")
             return None
@@ -120,6 +122,13 @@ class Cloud:
                 if attempt == 2:
                     raise ValueError("Cloud request failed after three attempts") from None
                 time.sleep(2 ** attempt)
+        if os.getenv("B2S_PROGRESS")=="1":
+            try:
+                usage = json.loads(raw)["usage"]
+                emit("usage",usage["input_tokens" if self.claude else "prompt_tokens"],
+                     usage["output_tokens" if self.claude else "completion_tokens"])
+            except (ValueError,KeyError,TypeError):
+                pass
         if self.claude:
             return claude.parse(raw)
         try:

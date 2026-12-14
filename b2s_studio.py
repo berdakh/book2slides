@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QListWidget,QListWidgetItem,
     QCheckBox,QMessageBox,QPushButton,QSizePolicy)
 import b2s_edit
 import b2s_claude as claude
-from b2s_gui import claude_environment
+from b2s_gui import cloud_environment
+from b2s_connection import OPENAI
 from b2s_gui import box,button,label,FigureDialog
 from b2s_layout import compose
 from b2s_figures import catalog,checked_path,figure_entry,settings,PLACEMENTS
@@ -664,7 +665,8 @@ class Editor(QDialog):
         self.stop.show()
         self.status.setText("Preparing rewrite with "+self.job["model"]+"…")
         p = self.proc = QProcess(self)
-        claude_environment(p,self.parent(),claude.active(self.job["model"]) and bool(self.job.get("consent")))
+        provider = claude.KEY if claude.active(self.job["model"]) else OPENAI
+        cloud_environment(p,self.parent(),provider if self.job.get("consent") else None)
         def send():
             p.write(json.dumps(self.job).encode())
             p.closeWriteChannel()
@@ -707,6 +709,8 @@ class Editor(QDialog):
         layout = QVBoxLayout(dialog)
         layout.addWidget(label("Send to "+claude.provider(self.job["model"])+"?" if cloud else self.job["action"]+" selection","heading"))
         layout.addWidget(label(self.job["model"],"muted"))
+        if cloud:
+            layout.addWidget(label("Estimated cost    "+result["estimate"],"badge",True))
         if not cloud:
             before = QPlainTextEdit(self.job["selected"])
             before.setReadOnly(True)
@@ -721,7 +725,7 @@ class Editor(QDialog):
         buttons.addWidget(button("Send request" if cloud else "Apply rewrite",dialog.accept,"main"))
         if dialog.exec():
             if cloud:
-                if claude.active(self.job["model"]) and not self.parent().ensure_claude_key():
+                if not self.parent().ensure_key(claude.KEY if claude.active(self.job["model"]) else OPENAI):
                     self.status.setText("Cancelled before sending.")
                     return
                 self.job["consent"] = result["code"]

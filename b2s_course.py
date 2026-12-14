@@ -1,5 +1,6 @@
 """Resumable, ordered course drafting and local publication."""
 import argparse
+import b2s_price
 from b2s_progress import emit
 import b2s_quality as quality
 import b2s_ollama as ollama
@@ -160,6 +161,7 @@ def execute(a, plan):
         payload = selection(board, plan, *data)
         body, code = Cloud(a.model).request(slide_prompt(payload), payload) if cloud else (b"", None)
         jobs.append(dict(design=design,data=data, board=board, payload=payload, size=len(body), code=code,
+                         estimate=b2s_price.estimate(a.model,body,payload) if cloud else None,
                          file=root/"drafts"/f"lecture-{i:03}.json"))
     config = dict(**preferences,version=VERSION, plan=plan["revision"], model=a.model, minutes=a.minutes,
                   glossary=digest(glossary), requests=[j["code"] for j in jobs])
@@ -177,9 +179,12 @@ def execute(a, plan):
         if a.consent is not None:
             raise ValueError("Consent does not match the approved course requests")
         print(f"{Cloud(a.model).url} · {a.model} · one request per missing lesson")
+        print(f"Estimated cost    {b2s_price.total(j['estimate'] for j in missing)} USD   ·   {len(missing)} pending call" + ("" if len(missing)==1 else "s"))
         for j in jobs:
             print("Lesson", j["board"]["lesson"], j["size"], "bytes",
-                  "(cached)" if j not in missing else "(pending)")
+                  "(cached) · $0.00" if j not in missing else "(pending) · "+j["estimate"].describe())
+        for j in missing:
+            print("Lesson",j["board"]["lesson"],"request")
             print(encode(j["payload"]))
         print("To authorize this course request set, repeat with --consent", scope)
         return

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 import book2slides
 import b2s_claude as claude
+from b2s_connection import ConnectionDialog, OPENAI, PROVIDERS
 import b2s_progress as progress
 from PySide6.QtCore import QProcessEnvironment
 import b2s_quality as quality
@@ -418,11 +419,12 @@ def provider_flag(data):
     return "--claude" if data.get("claude") else "--model"
 
 
-def claude_environment(proc,studio,authorized):
+def cloud_environment(proc,studio,provider=None):
     env = QProcessEnvironment.systemEnvironment()
-    env.remove(claude.KEY)
-    if authorized and studio.claude_key:
-        env.insert(claude.KEY,studio.claude_key)
+    for variable in PROVIDERS:
+        env.remove(variable)
+    if provider and studio.keys.get(provider):
+        env.insert(provider,studio.keys[provider])
     proc.setProcessEnvironment(env)
 
 
@@ -461,8 +463,10 @@ class Studio(QMainWindow):
         self.new_btn = button("New project", self.reset, "dark")
         self.open_btn = button("Open project", self.open_project, "dark")
         self.models_btn = button("Local models",self.manage_models,"dark")
-        self.claude_key = os.environ.get(claude.KEY,"").strip()
-        self.claude_btn = button("Claude API",self.configure_claude,"dark")
+        self.keys = {variable:os.environ.get(variable,"").strip() for variable in PROVIDERS}
+        self.openai_btn = button("OpenAI API",lambda:self.configure_api(OPENAI),"dark")
+        head.addWidget(self.openai_btn)
+        self.claude_btn = button("Claude API",lambda:self.configure_api(claude.KEY),"dark")
         head.addWidget(self.claude_btn)
         head.addWidget(self.models_btn)
         head.addWidget(self.new_btn)
@@ -499,43 +503,22 @@ class Studio(QMainWindow):
         bottom.addWidget(self.next)
         self.reset()
 
-    def ensure_claude_key(self):
-        if not self.claude_key:
-            self.configure_claude()
-        return bool(self.claude_key)
+    def ensure_key(self,provider):
+        if not self.keys[provider]:
+            self.configure_api(provider)
+        return bool(self.keys[provider])
 
-    def configure_claude(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Claude API")
-        dialog.setMinimumWidth(490)
-        form = QVBoxLayout(dialog)
-        form.setContentsMargins(22,20,22,20)
-        form.setSpacing(14)
-        form.addWidget(label("Anthropic Claude","heading"))
-        form.addWidget(label("API key available for this session." if self.claude_key else
-                             "Enter an Anthropic API key or launch with ANTHROPIC_API_KEY.","muted",True))
-        key = QLineEdit()
-        key.setEchoMode(QLineEdit.Password)
-        key.setPlaceholderText("Replace session key" if self.claude_key else "Anthropic API key")
-        form.addWidget(key)
-        form.addWidget(label("The key stays in memory until you close the app. Book2Slides asks for approval before sending lecture text. Anthropic API charges may apply.","muted",True))
-        actions = box(form,horizontal=True)
-        clear = button("Clear key",lambda:dialog.done(2))
-        clear.setEnabled(bool(self.claude_key))
-        actions.addWidget(clear)
-        actions.addStretch()
-        actions.addWidget(button("Cancel",dialog.reject))
-        use = button("Use for session",dialog.accept,"main")
-        use.setEnabled(False)
-        key.textChanged.connect(lambda text:use.setEnabled(bool(text.strip())))
-        actions.addWidget(use)
+    def configure_api(self,provider):
+        dialog = ConnectionDialog(self,provider,self.keys[provider])
         result = dialog.exec()
         if result:
-            self.claude_key = key.text().strip() if result==1 else ""
-            self.status.setText("Claude API key set for this session." if self.claude_key else "Session key cleared.")
+            self.keys[provider] = dialog.key.text().strip() if result==1 else ""
+            name = PROVIDERS[provider][0]
+            self.status.setText(name+" API key set for this session." if result==1 else name+" key cleared.")
             if self.stage==2:
                 self.provider_hint()
-        key.clear()
+        dialog.current = ""
+        dialog.key.clear()
         dialog.deleteLater()
 
     def manage_models(self):
@@ -615,7 +598,7 @@ class Studio(QMainWindow):
         self.page(data["stage"])
 
     def working(self, yes):
-        for widget in [self.next,self.back,self.open_btn,self.new_btn,self.models_btn,self.claude_btn,self.center.parentWidget()]:
+        for widget in [self.next,self.back,self.open_btn,self.new_btn,self.models_btn,self.claude_btn,self.openai_btn,self.center.parentWidget()]:
             widget.setEnabled(not yes)
         for i,b in enumerate(self.tabs):
             b.setEnabled(not yes and i<=self.data["stage"])
@@ -665,7 +648,8 @@ class Studio(QMainWindow):
         if self.proc:
             return
         proc = self.proc = QProcess(self)
-        claude_environment(proc,self,"--claude" in args and "--consent" in args)
+        provider = claude.KEY if "--claude" in args else OPENAI if "--model" in args else None
+        cloud_environment(proc,self,provider if "--consent" in args else None)
         env = proc.processEnvironment()
         env.insert("B2S_PROGRESS","1")
         proc.setProcessEnvironment(env)
@@ -745,9 +729,12 @@ class Studio(QMainWindow):
         form = QVBoxLayout(dialog)
         form.addWidget(label("Review the selected text before sending","section"))
         provider = "Anthropic (Claude)" if "--claude" in args else "OpenAI"
-        form.addWidget(label(provider+" API charges may apply. Image files stay local.","muted"))
+        estimate = next((line for line in text.splitlines() if line.startswith("Estimated cost    ")),"")
+        if estimate:
+            form.addWidget(label(estimate,"badge",True))
+        form.addWidget(label(provider+" · Approximate standard rates. Output length and retries can change the bill. Image files stay local.","muted",True))
         content = QPlainTextEdit()
-        content.setPlainText(text.rstrip().rsplit("\n",1)[0])
+        content.setPlainText(text.rstrip().rsplit("\n",1)[0].replace(estimate+"\n","",1) if estimate else text.rstrip().rsplit("\n",1)[0])
         content.setReadOnly(True)
         form.addWidget(content)
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
@@ -755,7 +742,7 @@ class Studio(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addWidget(buttons)
-        if dialog.exec() and ("--claude" not in args or self.ensure_claude_key()):
+        if dialog.exec() and self.ensure_key(claude.KEY if "--claude" in args else OPENAI):
             self.command([*args,"--consent",code],success,message)
         else:
             self.status.setText("Cancelled before sending.")
@@ -1326,12 +1313,12 @@ class Studio(QMainWindow):
         self.manage.setVisible(local)
         self.model.setPlaceholderText("Local model tag" if local else "Claude model ID" if provider=="claude" else "OpenAI model name")
         if local:
-            self.hint.setText("Local inference on this computer. Slides and speaker notes use Ollama at 127.0.0.1:11434.")
+            self.hint.setText("Local inference on this computer. Ollama API cost $0.00.")
         elif provider=="claude":
-            state = "Session key available." if self.claude_key else "Use Claude API above to enter a key."
+            state = "Session key available." if self.keys[claude.KEY] else "Use Claude API above to enter a key."
             self.hint.setText(state+" Review the text before sending it to Anthropic.")
         elif provider:
-            state = "API key detected." if os.getenv("OPENAI_API_KEY") else "Set OPENAI_API_KEY before sending."
+            state = "Session key available." if self.keys[OPENAI] else "Use OpenAI API above to enter a key."
             self.hint.setText(state+" Review the exact request before any text leaves your computer.")
         else:
             self.hint.setText("Uses prepared scripts for the bundled example. No network or API key required.")

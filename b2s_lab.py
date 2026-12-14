@@ -11,7 +11,8 @@ from b2s_studio import Canvas
 from b2s_science import template,validate,TEMPLATES,DIAGRAMS
 import b2s_edit
 import b2s_claude as claude
-from b2s_gui import claude_environment
+from b2s_gui import cloud_environment
+from b2s_connection import OPENAI
 
 
 class Lab(QDialog):
@@ -202,7 +203,8 @@ class Lab(QDialog):
         self.stop.show()
         self.status.setText("Designing a diagram with "+self.job["model"]+"…")
         p = self.proc = QProcess(self)
-        claude_environment(p,self.editor.parent(),claude.active(self.job["model"]) and bool(self.job.get("consent")))
+        provider = claude.KEY if claude.active(self.job["model"]) else OPENAI
+        cloud_environment(p,self.editor.parent(),provider if self.job.get("consent") else None)
         def send():
             p.write(json.dumps(self.job).encode())
             p.closeWriteChannel()
@@ -246,11 +248,12 @@ class Lab(QDialog):
             prompt = QMessageBox(self)
             prompt.setWindowTitle("Confirm cloud request")
             prompt.setText("Send the slide title and cited passages to "+claude.provider(self.job["model"])+" using "+self.job["model"]+"? See details for the full selection.")
+            prompt.setInformativeText("Estimated cost    "+result["estimate"]+"\nActual cost varies with output and retries.")
             prompt.setDetailedText(json.dumps(result["preview"],indent=2,ensure_ascii=False))
             prompt.setStandardButtons(QMessageBox.Yes|QMessageBox.No)
             prompt.setDefaultButton(QMessageBox.No)
             if prompt.exec()==QMessageBox.Yes:
-                if claude.active(self.job["model"]) and not self.editor.parent().ensure_claude_key():
+                if not self.editor.parent().ensure_key(claude.KEY if claude.active(self.job["model"]) else OPENAI):
                     self.status.setText("Cancelled before sending.")
                     return
                 self.job["consent"] = result["code"]

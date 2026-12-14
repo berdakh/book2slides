@@ -1,4 +1,5 @@
 """Declarative scientific visuals. No expressions or model-supplied code are executed."""
+import b2s_price
 from io import BytesIO
 
 TEMPLATES = {
@@ -194,8 +195,8 @@ def suggest(job,consent=None):
     else:
         cloud = Cloud(model)
         if not consent:
-            _,code = cloud.request(prompt,data)
-            return dict(preview=data,code=code,model=model)
+            body,code = cloud.request(prompt,data)
+            return dict(preview=data,code=code,model=model,estimate=b2s_price.estimate(model,body,data).describe())
         result = cloud.generate(prompt,data,consent)
     if not isinstance(result,dict):
         raise ValueError("Expected a diagram proposal.")

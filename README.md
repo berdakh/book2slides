@@ -2,6 +2,14 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Test a key and estimate costs in 1.5.2
+
+Open **Claude API** or **OpenAI API** in the top bar. Paste a key or leave the field blank to test the current key. Click **Test connection** to request the provider’s model list. This sends no textbook text and generates no tokens ($0.00 estimated generation cost). Success confirms permission to list models. Billing, quota and access to a specific generation model can still affect a request. Click **Use for session** to keep a new key in memory.
+
+Before sending a cloud request, check the estimated USD cost and token counts. Course previews show each lecture and the sum for pending calls. Cached lectures cost $0.00 to reuse. After an outline or course request, **Run log** shows token counts and estimated charges when the provider reports usage.
+
+Estimates use prompt size, expected output length and standard uncached text rates from [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) and [OpenAI](https://developers.openai.com/api/docs/pricing/) checked December 14, 2026. The app shows “price unavailable” for unlisted models or over 100,000 estimated input tokens per request. Actual charges can vary with output length, reasoning, caching, retries, account terms and price changes. The estimate sets no spending limit.
+
 ## Progress and troubleshooting in 1.5.1
 
 While planning an outline or building a course, the bottom bar shows the current stage, estimated percentage, elapsed time and estimated time left. For local Ollama requests, the desktop app reads streamed output and estimates progress from the amount of text generated. Before enough output arrives, or when the estimate runs out, it shows “estimating…”. A long pause can mean the model is loading or processing the prompt. Course progress also uses the number of lectures drafted, rendered and exported. Only a completed worker reaches 100%.
@@ -253,7 +261,7 @@ Each new outline gets its own project folder. Reopen **project.b2s** with **Open
 
 ### Use your own material
 
-Drop a PDF, Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. Use Ollama locally, choose Claude, or select OpenAI with a compatible model and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
+Drop a PDF, Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. Use Ollama locally, choose Claude, or select OpenAI with a compatible model and a key from **OpenAI API** or the `OPENAI_API_KEY` environment variable. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
 
 ### Desktop verification
 

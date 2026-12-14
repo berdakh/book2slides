@@ -3,6 +3,8 @@ from datetime import datetime
 from importlib.metadata import version,PackageNotFoundError
 from pathlib import Path
 import json
+import b2s_price
+import b2s_claude as claude
 import os
 import platform
 import re
@@ -84,6 +86,9 @@ class Run:
         self.log(f"Book2Slides {release} | {platform.system()} {platform.machine()} | Python {platform.python_version()}")
         provider = next((p for p in ("--ollama","--claude","--model") if p in args),None)
         backend = {"--ollama":"Ollama","--claude":"Claude","--model":"OpenAI",None:"offline"}[provider]
+        self.model = ""
+        if provider in ("--model","--claude"):
+            self.model = (claude.PREFIX if provider=="--claude" else "")+str(args[args.index(provider)+1])
         self.log(f"Task={self.action} provider={backend}")
         if provider=="--ollama":
             tag = str(args[args.index(provider)+1])
@@ -105,7 +110,13 @@ class Run:
                 self.path = None
 
     def advance(self,phase,count=0,total=0):
-        if phase not in PHASES or any(type(v)!=int or v<0 for v in (count,total)):
+        if any(type(v)!=int or not 0<=v<=1_000_000_000 for v in (count,total)):
+            return
+        if phase=="usage":
+            price = b2s_price.dollars(b2s_price.cost(self.model,count,total))
+            self.log(f"Reported tokens: {count} input, {total} output | approximate list cost {price} USD")
+            return
+        if phase not in PHASES:
             return
         now = time.monotonic()
         self.last = now

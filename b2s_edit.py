@@ -1,4 +1,5 @@
 """Lecture editing transactions and isolated, selection-only AI requests."""
+import b2s_price
 from copy import deepcopy
 import json
 import sys
@@ -103,8 +104,8 @@ def rewrite(request,consent=None):
     else:
         provider = Cloud(model)
         if not consent:
-            _,code = provider.request(prompt,payload)
-            return dict(preview=payload,code=code,model=model)
+            body,code = provider.request(prompt,payload)
+            return dict(preview=payload,code=code,model=model,estimate=b2s_price.estimate(model,body,payload).describe())
         result = provider.generate(prompt,payload,consent)
     if not isinstance(result,dict) or not isinstance(result.get("replacement"),str):
         raise ValueError("The model did not return a replacement.")

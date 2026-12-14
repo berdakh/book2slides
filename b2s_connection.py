@@ -1,0 +1,163 @@
+"""Read-only, asynchronous checks for cloud API keys."""
+import json
+
+from PySide6.QtCore import QTimer,QUrl
+from PySide6.QtNetwork import QNetworkAccessManager,QNetworkRequest
+from PySide6.QtWidgets import QDialog,QLineEdit,QPushButton,QVBoxLayout,QHBoxLayout,QLabel
+from PySide6.QtCore import Qt
+
+import b2s_claude as claude
+from b2s_plan import HOST as OPENAI_HOST
+
+OPENAI = "OPENAI_API_KEY"
+PROVIDERS = {claude.KEY:("Claude",claude.HOST),OPENAI:("OpenAI",OPENAI_HOST)}
+
+
+def key_error(provider,key):
+    if not key or not key.isascii() or not key.isprintable() or any(c.isspace() for c in key):
+        return "Enter a single API key without spaces."
+    if (provider==OPENAI and key.startswith("sk-ant-")) or (
+            provider==claude.KEY and key.startswith("sk-") and not key.startswith("sk-ant-")):
+        return "This looks like a key for a different provider. Check the selected API."
+    return ""
+
+
+def model_request(provider,key):
+    error = key_error(provider,key)
+    if error:
+        raise ValueError(error)
+    host = PROVIDERS[provider][1]
+    request = QNetworkRequest(QUrl("https://"+host+"/v1/models"))
+    request.setAttribute(QNetworkRequest.RedirectPolicyAttribute,QNetworkRequest.ManualRedirectPolicy)
+    if provider==claude.KEY:
+        request.setRawHeader(b"x-api-key",key.encode())
+        request.setRawHeader(b"anthropic-version",claude.VERSION.encode())
+    else:
+        request.setRawHeader(b"Authorization",b"Bearer "+key.encode())
+    return request
+
+
+def report(status,raw):
+    if status!=200:
+        messages = {401:"Key rejected. Check the key and try again.",
+                    403:"Model listing is restricted. Check the key’s permissions.",
+                    429:"Rate limit or quota reached. Try again later.",
+                    0:"Could not connect. Check your network and TLS settings."}
+        return False,messages.get(status,"Connection test failed. Try again later.")+(
+            f" (HTTP {status})" if status else "")
+    try:
+        data = json.loads(raw)["data"]
+        if isinstance(data,list) and all(isinstance(item,dict) and isinstance(item.get("id"),str) for item in data):
+            if not data:
+                return False,"Key accepted, but no accessible models were listed."
+            return True,"Connected. The key can list models."
+    except (ValueError,KeyError,TypeError,RecursionError):
+        pass
+    return False,"Unexpected response. Could not verify model access."
+
+
+class ConnectionDialog(QDialog):
+    def __init__(self,parent,provider,current):
+        super().__init__(parent)
+        self.provider,self.current = provider,current
+        self.network = QNetworkAccessManager(self)
+        self.pending = None
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.timeout)
+        self.finished.connect(self.stop)
+        name,host = PROVIDERS[provider]
+        self.setWindowTitle(name+" API")
+        self.setMinimumWidth(540)
+        form = QVBoxLayout(self)
+        form.setContentsMargins(22,20,22,20)
+        form.setSpacing(14)
+        def line(text,style="muted"):
+            label = QLabel(text)
+            label.setTextFormat(Qt.PlainText)
+            label.setObjectName(style)
+            label.setWordWrap(True)
+            form.addWidget(label)
+            return label
+        line(name+" API","heading")
+        line("A session key is available. Leave the field blank to test it." if current else
+             "Enter a key for this session or launch with "+provider+".")
+        self.key = QLineEdit()
+        self.key.setEchoMode(QLineEdit.Password)
+        self.key.setPlaceholderText("Replace session key" if current else name+" API key")
+        form.addWidget(self.key)
+        line("Test connection requests the model list from "+host+". Estimated generation cost $0.00. No textbook text is sent. Billing and generation permissions are not checked.")
+        self.test = QPushButton("Test connection")
+        self.test.setObjectName("dark")
+        self.test.clicked.connect(self.start)
+        form.addWidget(self.test)
+        self.status = line("")
+        self.status.setMinimumHeight(36)
+        actions = QHBoxLayout()
+        form.addLayout(actions)
+        self.clear = QPushButton("Clear key")
+        self.clear.clicked.connect(lambda:self.done(2))
+        actions.addWidget(self.clear)
+        actions.addStretch()
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        actions.addWidget(cancel)
+        self.use = QPushButton("Use for session")
+        self.use.setObjectName("main")
+        self.use.clicked.connect(self.accept)
+        actions.addWidget(self.use)
+        for b in self.findChildren(QPushButton):
+            b.setAutoDefault(False)
+        self.key.textChanged.connect(self.changed)
+        self.changed()
+
+    def changed(self):
+        self.status.clear()
+        self.status.setStyleSheet("")
+        value = self.key.text().strip()
+        if value and key_error(self.provider,value):
+            self.status.setText(key_error(self.provider,value))
+        self.controls()
+
+    def controls(self):
+        idle = self.pending is None
+        value = self.key.text().strip()
+        self.key.setEnabled(idle)
+        self.test.setEnabled(idle and not key_error(self.provider,value or self.current))
+        self.use.setEnabled(idle and not key_error(self.provider,value))
+        self.clear.setEnabled(idle and bool(self.current))
+
+    def start(self):
+        if self.pending is not None:
+            return
+        request = model_request(self.provider,self.key.text().strip() or self.current)
+        self.status.setStyleSheet("")
+        self.status.setText("Checking model access…")
+        reply = self.pending = self.network.get(request)
+        self.controls()
+        reply.finished.connect(lambda:self.complete(reply))
+        self.timer.start(15000)
+
+    def complete(self,reply):
+        if self.pending is not reply:
+            return
+        self.timer.stop()
+        self.pending = None
+        status = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) or 0
+        ok,message = report(status,bytes(reply.read(2_000_000)) if status==200 else b"")
+        reply.deleteLater()
+        self.status.setStyleSheet("color:#00776a" if ok else "color:#a43626")
+        self.status.setText(message)
+        self.controls()
+
+    def stop(self):
+        self.timer.stop()
+        if self.pending is not None:
+            reply,self.pending = self.pending,None
+            reply.abort()
+            reply.deleteLater()
+
+    def timeout(self):
+        self.stop()
+        self.status.setText("Connection timed out after 15 seconds. Try again.")
+        self.controls()

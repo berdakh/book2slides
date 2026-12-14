@@ -74,7 +74,7 @@ class CourseTests(unittest.TestCase):
             rows = draft.fixture(ids)
             return json.dumps({"choices": [{"message": {"content": json.dumps({"slides": rows})}}]})
         post.side_effect = respond
-        args = ["--model", "test"]
+        args = ["--model", "gpt-4o-mini"]
         consent = self.cli(*args)
         with self.assertRaises(SystemExit):
             self.cli(*args, "--minutes", "8", "--consent", consent)
@@ -84,6 +84,11 @@ class CourseTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 130)
         path = self.out/"drafts/lecture-001.json"
         before = path.read_bytes()
+        with redirect_stdout(StringIO()) as preview:
+            course.run([str(self.chapter), str(self.path), str(self.out), *args])
+        self.assertIn("1 pending call", preview.getvalue())
+        self.assertIn("(cached) · $0.00", preview.getvalue())
+        self.assertIn("(pending) · $", preview.getvalue())
         token = self.cli(*args, "--consent", consent)
         self.cli(*args, "--approve", token)
         self.assertEqual(path.read_bytes(), before)

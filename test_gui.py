@@ -304,8 +304,8 @@ class DesktopTests(unittest.TestCase):
             dialog.findChild(QLineEdit).setText("fake-session-key")
             dialog.accept()
         QTimer.singleShot(30,enter_key)
-        self.w.configure_claude()
-        self.assertEqual(self.w.claude_key,"fake-session-key")
+        self.w.configure_api(KEY)
+        self.assertEqual(self.w.keys[KEY],"fake-session-key")
         self.w.planner.setCurrentIndex(3)
         self.assertEqual(self.w.outline_model.text(),DEFAULT)
         with patch.object(self.w,"confirm_cloud") as preview:
@@ -332,9 +332,9 @@ class DesktopTests(unittest.TestCase):
         self.w.provider.setCurrentIndex(1)
         self.assertNotEqual(self.w.model.text(),DEFAULT)
         process = gui.QProcess()
-        gui.claude_environment(process,self.w,False)
+        gui.cloud_environment(process,self.w)
         self.assertFalse(process.processEnvironment().contains(KEY))
-        gui.claude_environment(process,self.w,True)
+        gui.cloud_environment(process,self.w,KEY)
         self.assertEqual(process.processEnvironment().value(KEY),"fake-session-key")
 
     def test_local_provider_isolation(self):
