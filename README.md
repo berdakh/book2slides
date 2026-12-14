@@ -1,6 +1,6 @@
 # Book2Slides
 
-Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
+Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
 ## Lecture visual coverage in 1.5
 
@@ -183,7 +183,29 @@ Version 0.7 passed 41 tests, including GUI chapter selection, source changes, fi
 
 Book2Slides 1.5 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
-### Install and start on Linux
+### Quick install on Pop!_OS or Ubuntu 22.04
+
+With Git installed, run these commands as your regular user.
+
+```bash
+git clone https://github.com/berdakh/book2slides.git ~/book2slides
+cd ~/book2slides
+./install.sh
+```
+
+The script asks for sudo only for missing Linux packages. It creates or reuses the repository's Python environment, installs the desktop app, tests the sample reader and opens the app in a graphical session. If the system Pandoc cannot parse the bundled sample, the installer adds a private Pandoc inside the environment. The offline sample works without Ollama or an API key.
+
+To reopen the installed app, run `~/book2slides/.venv/bin/book2slides-desktop`. For updates, close the app first and run the following.
+
+```bash
+cd ~/book2slides
+git pull --ff-only
+./install.sh
+```
+
+Use `./install.sh --no-launch` to install and check without opening the app. Use `--skip-apt` if you already have the Linux packages. For a new virtual environment the default interpreter is `/usr/bin/python3`. Set `BOOK2SLIDES_PYTHON` to select another Python 3.10+ executable.
+
+### Manual installation on Linux
 
 From the repository root, use a Python 3.10+ virtual environment. The GUI was tested with Python 3.12.16 and PySide6 6.12.1. Install Pandoc with CommonMark source positions and sandbox support (tested with 3.1.11.1), DejaVu Sans, LibreOffice Impress and Poppler utilities. On Pop!_OS 22.04, check the Pandoc version since older repository builds may lack the required reader extensions. The desktop app requires a graphical session.
 

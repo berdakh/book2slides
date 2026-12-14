@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 from urllib.parse import unquote, urlsplit
 
 
@@ -83,8 +84,11 @@ def read(path: Path) -> list[Block]:
         return resolve_labels(read_tex(path))
     text = path.read_text(encoding="utf-8")
     lines = text.split("\n")
+    # A direct .venv/bin/book2slides-desktop launch need not activate the venv.
+    private = Path(sys.prefix)/"bin/pandoc"
+    pandoc = str(private) if sys.prefix != sys.base_prefix and private.is_file() else "pandoc"
     result = subprocess.run(
-        ["pandoc", "--sandbox", "-f", "commonmark_x+sourcepos+tex_math_dollars",
+        [pandoc, "--sandbox", "-f", "commonmark_x+sourcepos+tex_math_dollars",
          "-t", "json"], input=text.encode(), capture_output=True, timeout=60)
     if result.returncode:
         raise ValueError("Markdown parsing failed. Check Pandoc and sourcepos support.")
