@@ -2,6 +2,20 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Lecture visual coverage in 1.5
+
+Open **Review → Open visual studio → Visual coverage**. This checks every slide in the current lecture. Opening the panel uses local rules only. Locked slides, existing figures, equations and scientific visuals are preserved.
+
+1. Select a slide to compare the proposed visual with its cited passages and inputs. The coverage bar counts slides with existing or selected visuals. It measures coverage, not factual accuracy. Check the warning for repeated suggestions.
+2. Optionally choose **Generate diagrams with Ollama**. The app runs one request at a time for unselected diagram candidates on local-model slides. Each request includes the slide title and cited passages. Plots keep their extracted data. Stop preserves completed proposals for review. If a local rule already proposed a diagram, switch between the original and AI versions before selecting one. Switching clears that slide's selection.
+3. Choose **Include this visual** for each proposal you want. **Apply selected** updates the studio in one undoable step. Click any new visual for detailed editing. **Save and review** rebuilds the previews before publication. Canceling the coverage panel discards its proposals.
+
+### What can be extracted
+
+The planner uses English patterns in the slide's own citations. It recognizes labeled sample lists with an explicit moving-average window size, full quadratic expressions such as `f(x) = 2x^2 - 3x + 1`, and unit sine waves with explicit frequencies in Hz sampled at 256 Hz for one second. The slide title and body guide the choice between time and frequency views. It also recognizes arrow sequences, short component lists and equal-weight moving-average processes.
+
+These rules cover a limited set of textbook formats. Check assumptions and units, especially when a passage contains multiple examples. Use **Visual → Scientific visuals** for manual corrections or other data. Batch generation is local to Ollama. The single-slide tool still supports individually confirmed OpenAI requests.
+
 ## Scientific visuals in 1.4
 
 In **Review → Open visual studio → Visual**, choose **Scientific visuals**. Select a template and compare the live slide with its cited passages. **Apply to slide** replaces the current visual. Click that diagram or plot on the canvas to edit it again. Undo works within the studio session. **Save and review** rebuilds the previews and adds a reminder to verify scientific content.
@@ -167,7 +181,7 @@ Version 0.7 passed 41 tests, including GUI chapter selection, source changes, fi
 
 ## Desktop app
 
-Book2Slides 1.4 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+Book2Slides 1.5 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
 ### Install and start on Linux
 

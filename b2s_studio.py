@@ -198,6 +198,7 @@ class Editor(QDialog):
         self.original = board["slides"]
         self.session = b2s_edit.Session(self.original,index)
         lesson,self.blocks,self.visuals = lesson_data(load(parent.root/"approved.json"),board["lesson"])
+        self.lesson_title = lesson["title"]
         self.images = catalog(self.blocks)
         self.wpm = load(parent.root/"approved.json")["wpm"]
         self.source = Path(parent.data["source"]).resolve()
@@ -221,6 +222,7 @@ class Editor(QDialog):
         top.addWidget(label(lesson["title"][:51],"muted"),1)
         self.undo_btn = button("↶  Undo",lambda:self.undo(False))
         self.redo_btn = button("↷  Redo",lambda:self.undo(True))
+        top.addWidget(button("Visual coverage",self.coverage,"main"))
         top.addWidget(self.undo_btn)
         top.addWidget(self.redo_btn)
         top.addWidget(button("▶  Present",self.present,"dark"))
@@ -532,6 +534,15 @@ class Editor(QDialog):
             if source not in row["source_ids"]:
                 row["source_ids"].append(source)
         self.select(self.session.index)
+
+    def coverage(self):
+        from b2s_coverage import Coverage
+        self.end_group()
+        dialog = Coverage(self)
+        if dialog.exec():
+            self.populate()
+            self.tabs.setCurrentIndex(1)
+        dialog.deleteLater()
 
     def lab(self):
         from b2s_lab import Lab

@@ -61,6 +61,36 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("test-model",preview.call_args.args[0])
             self.assertFalse((self.w.root/"course/settings.json").exists())
 
+    def test_coverage(self):
+        from b2s_studio import Editor
+        from b2s_coverage import Coverage
+        for stage in (1,2,3):
+            self.w.next.click()
+            self.wait(stage)
+        board = self.w.items[0][2]
+        e = Editor(self.w,board,0)
+        e.show()
+        self.app.processEvents()
+        m = Coverage(e)
+        self.assertFalse(m.ai.isEnabled())
+        self.assertEqual(m.existing,2)
+        self.assertEqual(m.plans[0]["science"]["kind"],"average")
+        m.include.click()
+        self.assertEqual(m.progress.value(),3)
+        m.reject()
+        self.assertEqual(e.session.rows,board["slides"])
+        def approve():
+            dialog = self.app.activeModalWidget()
+            dialog.include.click()
+            dialog.apply.click()
+        QTimer.singleShot(50,approve)
+        e.coverage()
+        self.assertTrue(e.validate(),e.status.text())
+        self.assertEqual(e.session.current["science"]["values"],[2,8,5])
+        e.undo(False)
+        self.assertEqual(e.session.rows,board["slides"])
+        e.save()
+
     def test_scientific_editor(self):
         from b2s_studio import Editor
         from b2s_lab import Lab
