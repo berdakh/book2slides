@@ -1,5 +1,6 @@
 """Draft, review and publish one approved lesson at a time."""
 import argparse
+import b2s_quality as quality
 import b2s_ollama as ollama
 import base64
 from dataclasses import asdict
@@ -186,7 +187,8 @@ def check(rows, blocks, visuals):
 
 
 def selection(board, plan, lesson, blocks, visuals):
-    return dict(audience=plan["audience"], title=lesson["title"],
+    teaching = quality.instructions(board.get("teaching"))
+    return dict(**({"teaching":teaching} if teaching else {}),audience=plan["audience"], title=lesson["title"],
                        objectives=lesson["objectives"], prerequisites=lesson["prerequisites"],
                        glossary=board["glossary"], target_words=board["target_words"],
                        passages=[dict(id=k, text=b["text"]) for k, b in blocks.items()],
@@ -199,8 +201,19 @@ def generate(a, board, plan, lesson, blocks, visuals, target=None):
             raise ValueError("Model name is required")
         payload = selection(board, plan, lesson, blocks, visuals)
         prompt = PROMPT
+        if payload.get("teaching"):
+            prompt += "\n"+payload["teaching"]
         if target is not None:
             payload["replace"] = {k: board["slides"][target][k] for k in FIELDS}
+            if getattr(a,"improve",False):
+                payload["revision_goals"] = quality.guidance(board,blocks,plan["wpm"],target)
+                current = board["slides"][target]
+                flags = quality.audit(board,blocks,plan["wpm"])["slides"][target]["flags"]
+                payload["grounded_revision"] = any(f["kind"] in ("Source check","Arithmetic","Numbers") for f in flags)
+                payload["notes_only"] = bool(flags) and all(f["excerpt"] not in (current["title"],current["body"]) for f in flags)
+                if payload["notes_only"]:
+                    prompt += " Only revise speaker notes. Reuse the exact title and body."
+                prompt += " Address the revision_goals. Preserve the visual. Remove unsupported claims."
             payload["position"] = [target+1, len(board["slides"])]
             payload["target_words"] = len(payload["replace"]["notes"].split())
             prompt += """ For this revision return exactly one slide in slides.
@@ -230,6 +243,9 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
     if target is not None and len(rows) != 1:
         raise ValueError("Expected one replacement")
     for i, row in enumerate(rows):
+        if board.get("teaching") and a.model:
+            quality.prepare(row,board["teaching"],i if target is None else target,
+                            len(rows) if target is None else len(board["slides"]))
         row.update(id=f"s{(i if target is None else target)+1}", locked=False,
                    model=a.model or "offline-fixture", prompt_version=VERSION)
     if target is None:
@@ -241,6 +257,10 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
         if "layout" in board["slides"][target]:
             rows[0]["layout"] = board["slides"][target]["layout"]
         original = board["slides"][target]
+        if getattr(a,"improve",False):
+            rows[0]["visual"] = original["visual"]
+            if payload["notes_only"]:
+                rows[0].update(title=original["title"],body=original["body"])
         if "figure_view" in original and original["visual"] == rows[0]["visual"]:
             rows[0]["figure_view"] = original["figure_view"]
         board["slides"][target] = rows[0]
@@ -259,7 +279,8 @@ def render(chapter, board, plan, lesson, blocks, visuals, dest, publish, *, quie
     summary = f"{total} words · {ceil(60*total/wpm)} seconds at {wpm} wpm"
     if abs(total-board["target_words"]) > board["target_words"] * .2:
         summary += f" · Check length against {board['target_words']} word target"
-    qa = [lesson["title"], summary, *lesson["warnings"], *lesson["review"]]
+    report = quality.audit(board,blocks,wpm)
+    qa = [lesson["title"], summary,quality.text_report(report), *lesson["warnings"], *lesson["review"]]
     page = ['''<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lecture review</title><style>
@@ -271,6 +292,8 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
 @media(max-width:850px){article{display:block}}</style>''',
             f"<h1>{escape(lesson['title'])}</h1><p>{escape(summary)}</p>",
             "<p>" + escape("\n".join(lesson["objectives"] + lesson["warnings"] + lesson["review"])) + "</p>",
+            "<details><summary>Lecture quality · "+str(report["findings"])+" checks to review</summary>"+
+            escape(quality.text_report(report))+"</details>",
             "<p>Check terminology and pronunciation in Kokoro before changing any spelling.</p>",
             "<p>" + escape(encode(board["glossary"])) + "</p>" if board["glossary"] else ""]
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -324,6 +347,7 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
         source = stage / "input.json"
         source.write_text(encode(simple), encoding="utf8")
         export(source, ready, design)
+        (ready/"quality.json").write_text(encode(report),encoding="utf8")
         qa.append((ready / "qa.md").read_text(encoding="utf8"))
         for i in range(1, len(rows)+1):
             image = ready / "preview" / f"{i:03}.png"
@@ -362,6 +386,7 @@ def run(args):
     p.add_argument("chapter", type=Path)
     p.add_argument("plan", type=Path)
     if action == "draft":
+        quality.options(p)
         p.add_argument("--lesson", type=int, default=1)
         p.add_argument("--minutes", type=float)
         p.add_argument("--glossary", type=Path)
@@ -375,6 +400,7 @@ def run(args):
         p.add_argument("--consent")
     if action == "regenerate":
         p.add_argument("--slide", required=True)
+        p.add_argument("--improve",action="store_true",help="Revise using quality findings")
     if action == "publish":
         p.add_argument("--approve", required=True)
     if action in ("review","publish"):
@@ -398,7 +424,7 @@ def run(args):
             glossary = load(a.glossary) if a.glossary else {}
             if not isinstance(glossary, dict) or not strings(list(glossary) + list(glossary.values())):
                 raise ValueError("Glossary must map terms to text")
-            board = dict(status="draft", lesson=number, plan_revision=plan["revision"],
+            board = dict(**quality.preferences(a),status="draft", lesson=number, plan_revision=plan["revision"],
                          glossary=glossary, target_words=ceil(minutes*plan["wpm"]))
         else:
             if (type(board["target_words"]) is not int or board["target_words"] < 1
@@ -409,6 +435,8 @@ def run(args):
                 raise ValueError("Expected a draft for this approved outline")
             check(board["slides"], blocks, visuals)
             if action == "regenerate":
+                if a.improve and not a.model:
+                    raise ValueError("Guided revision requires an AI provider")
                 target = next((i for i, r in enumerate(board["slides"]) if r["id"] == a.slide), None)
                 if target is None or board["slides"][target]["locked"]:
                     raise ValueError("Unknown or locked slide")

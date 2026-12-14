@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 import book2slides
+import b2s_quality as quality
 from b2s_models import Models, preference
 from b2s_course import atomic
 from b2s_figures import catalog, checked_path, figure_entry, place, settings, PLACEMENTS, AUTO_FLAG
@@ -1117,6 +1118,24 @@ class Studio(QMainWindow):
         self.minutes.setSpecialValueText("Estimate from source")
         self.minutes.setValue(self.data.get("minutes",0.65 if self.data["demo"] else 0))
         left.addWidget(self.minutes)
+        settings = box(left,horizontal=True,gap=10)
+        self.level,self.style_choice = QComboBox(),QComboBox()
+        for title,control,choices,field in [("Academic level",self.level,quality.LEVELS,"level"),
+                                            ("Teaching style",self.style_choice,quality.STYLES,"style")]:
+            column = box(settings,stretch=1,gap=5)
+            column.addWidget(label(title))
+            for key,description in choices.items():
+                control.addItem("Use audience" if key=="audience" else key.title(),key)
+                control.setItemData(control.count()-1,description,Qt.ToolTipRole)
+            control.setCurrentIndex(max(0,control.findData(self.data.get(field))))
+            column.addWidget(control)
+        self.example = QCheckBox("Explain a worked example when supported")
+        self.questions = QCheckBox("Ask opening and comprehension questions")
+        self.example.setChecked(self.data.get("worked_example",False))
+        self.questions.setChecked(self.data.get("questions",False))
+        left.addWidget(self.example)
+        left.addWidget(self.questions)
+        self.teaching_frozen = frozen
         self.design_button = button(self.design_text(),self.choose_design)
         left.addWidget(self.design_button)
         left.addStretch()
@@ -1138,6 +1157,8 @@ class Studio(QMainWindow):
     def provider_hint(self,changed=False):
         provider = self.provider.currentData()
         local = provider=="ollama"
+        for control in (self.level,self.style_choice,self.example,self.questions):
+            control.setEnabled(bool(provider) and not self.teaching_frozen)
         if changed:
             same = bool(self.data.get("local"))==local
             self.model.setText((self.data.get("model") if same else "") or (preference() if local else ""))
@@ -1156,6 +1177,10 @@ class Studio(QMainWindow):
         model = self.model.text().strip() if self.provider.currentData() else None
         if model == "":
             raise ValueError("Enter a model name.")
+        self.data.update(level=self.level.currentData() if model else "audience",
+                         style=self.style_choice.currentData() if model else "standard",
+                         worked_example=bool(model) and self.example.isChecked(),
+                         questions=bool(model) and self.questions.isChecked())
         self.data.update(model=model,local=self.provider.currentData()=="ollama",minutes=self.minutes.value())
         self.save(2)
         self.start_course()
@@ -1163,6 +1188,12 @@ class Studio(QMainWindow):
     def start_course(self, publish=False):
         args = ["course",self.data["source"],self.root/"approved.json",self.root/"course"]
         args += ["--ollama" if self.data.get("local") else "--model",self.data["model"]] if self.data["model"] else ["--fixture"]
+        if self.data["model"]:
+            args += ["--level",self.data.get("level","audience"),"--style",self.data.get("style","standard")]
+            if self.data.get("worked_example"):
+                args.append("--worked-example")
+            if self.data.get("questions"):
+                args.append("--questions")
         if self.data["minutes"]:
             args += ["--minutes",str(self.data["minutes"])]
         design = self.design()
@@ -1190,9 +1221,10 @@ class Studio(QMainWindow):
     def review_page(self):
         lectures = self.course["lectures"]
         total = sum(item["slides"] for item in lectures)
-        bar = self.title("Review slides",f"{len(lectures)} lectures   ·   {total} slides")
+        bar = self.title("Review slides",f"{len(lectures)} lecture{'s' if len(lectures)!=1 else ''}   ·   {total} slides")
         if self.data.get("pdf"):
             bar.addWidget(button("Compare PDF",self.compare_pdf,"main"))
+        bar.addWidget(button("Lecture quality",self.quality_review,"main"))
         bar.addWidget(button("Slide design",self.choose_design))
         bar.addWidget(button("Course overview",lambda:reveal(self.root/"course/index.html")))
         body = box(self.center,horizontal=True,stretch=1,gap=15)
@@ -1266,7 +1298,7 @@ class Studio(QMainWindow):
         self.duration.setText(f"{count} words  ·  ~{ceil(count*60/self.course['wpm'])} sec")
         self.status.setText(f"Lecture {item['number']}    /    Slide {i+1} of {item['slides']}    ·    "
                             + ("Locked" if row["locked"] else "Editable")
-                            + (f"    ·    {len(row['review'])} review flags" if row["review"] else ""))
+                            + (f"    ·    {len(row['review'])} review flag{'s' if len(row['review'])!=1 else ''}" if row["review"] else ""))
 
     def figures(self):
         item,path,board,i,_,_ = self.items[self.selected]
@@ -1311,7 +1343,118 @@ class Studio(QMainWindow):
         form.addWidget(button("Close",dialog.accept))
         dialog.exec()
 
-    def regenerate(self):
+    def quality_review(self):
+        item,_,board,slide,_,_ = self.items[self.selected]
+        blocks = load(self.root/"course"/item["folder"]/"sources.json")
+        report = quality.audit(board,blocks,self.course["wpm"])
+        dialog = QDialog(self)
+        dialog.setObjectName("base")
+        dialog.setWindowTitle("Lecture quality")
+        dialog.resize(1080,700)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22,18,22,18)
+        layout.setSpacing(12)
+        top = box(layout,horizontal=True)
+        top.addWidget(label("Lecture quality","heading"),1)
+        top.addWidget(label(item["title"],"muted"))
+        stats = box(layout,horizontal=True)
+        for title,value in [("CHECKS TO REVIEW",str(report["findings"])),
+                            ("SPEAKING TIME",f'{report["seconds"]} s   /   {report["target_seconds"]} s target'),
+                            ("NARRATION",f'{report["words"]} words   ·   {report["wpm"]} wpm')]:
+            card = box(stats,"card",pad=14,gap=5,stretch=1)
+            card.addWidget(label(title,"eyebrow"))
+            card.addWidget(label(value,"section"))
+        if report["alerts"]:
+            layout.addWidget(label("  ".join(report["alerts"]),"muted",True))
+        main = box(layout,horizontal=True,stretch=1)
+        left = box(main,"card",pad=14,stretch=4)
+        left.addWidget(label("SLIDES","eyebrow"))
+        slides = QListWidget()
+        slides.setWordWrap(True)
+        slides.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left.addWidget(slides,1)
+        for i,(row,check) in enumerate(zip(board["slides"],report["slides"])):
+            n = len(check["flags"])
+            status = f"{n} to review" if n else "No automatic flags"
+            slides.addItem(f'{i+1:02}    {row["title"]}\n        {check["seconds"]} sec    ·    {status}')
+        right = box(main,"card",pad=16,stretch=7,gap=8)
+        right.addWidget(label("REVIEW FINDINGS","eyebrow"))
+        flags = QPlainTextEdit()
+        notes = QPlainTextEdit()
+        passages = QPlainTextEdit()
+        for title,widget in [("",flags),("Speaker notes",notes),("Cited passages",passages)]:
+            if title:
+                right.addWidget(label(title,"section"))
+            widget.setReadOnly(True)
+            widget.setMinimumHeight(55)
+            right.addWidget(widget,1)
+        layout.addWidget(label(quality.NOTICE,"muted",True))
+        bar = box(layout,horizontal=True)
+        bar.addWidget(button("Close",dialog.reject))
+        bar.addStretch()
+        def choose(action):
+            offset = self.selected-slide
+            self.slide_list.setCurrentItem(self.items[offset+slides.currentRow()][-1])
+            dialog.done(action)
+        bar.addWidget(button("Go to slide",lambda:choose(1)))
+        bar.addWidget(button("Edit slide",lambda:choose(2)))
+        revise = button("Improve with AI",lambda:choose(3),"main")
+        bar.addWidget(revise)
+        def display(i):
+            row = board["slides"][i]
+            findings = report["slides"][i]["flags"]
+            messages = [f["kind"]+"  ·  "+f["message"]+("\n“"+f["excerpt"]+"”" if f["excerpt"] else "") for f in findings]
+            flags.setPlainText("\n\n".join(messages) or "No automatic flags. Check accuracy and teaching flow.")
+            notes.setPlainText(row["notes"])
+            sources = []
+            for key in row["source_ids"]:
+                block = blocks[key]
+                loc = f'page {block["start"]}' if self.data.get("pdf") else f'lines {block["start"]}–{block["end"]}'
+                sources.append(f'{block["file"]}   ·   {loc}\n{block["text"]}')
+            passages.setPlainText("\n\n".join(sources))
+            revise.setEnabled(bool(self.data.get("model")) and not row["locked"])
+            revise.setToolTip("Propose a revision for this slide" if revise.isEnabled() else
+                "Unlock this slide first" if row["locked"] else "Choose AI generation for guided revision")
+        slides.currentRowChanged.connect(display)
+        slides.setCurrentRow(slide)
+        action = dialog.exec()
+        if action==2:
+            self.edit()
+        elif action==3:
+            self.regenerate(True)
+
+    def compare_revision(self,board,revised,i,item):
+        dialog = QDialog(self)
+        dialog.setObjectName("base")
+        dialog.setWindowTitle("Review AI revision")
+        dialog.resize(1020,580)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22,18,22,18)
+        layout.addWidget(label(f"Review AI revision   ·   Slide {i+1}","heading"))
+        layout.addWidget(label("Check the proposed wording and narration before replacing the current slide.","muted",True))
+        blocks = load(self.root/"course"/item["folder"]/"sources.json")
+        main = box(layout,horizontal=True,stretch=1)
+        for title,version in [("CURRENT SLIDE",board),("PROPOSED REVISION",revised)]:
+            side = box(main,"card",pad=16,stretch=1)
+            row = version["slides"][i]
+            flags = quality.audit(version,blocks,self.course["wpm"])["slides"][i]["flags"]
+            side.addWidget(label(title,"eyebrow"))
+            side.addWidget(label(row["title"],"section",True))
+            side.addWidget(label(row["body"],"",True))
+            side.addWidget(label("Speaker notes","section"))
+            text = QPlainTextEdit(row["notes"])
+            text.setReadOnly(True)
+            side.addWidget(text,2)
+            checks = QPlainTextEdit("\n".join(f["message"] for f in flags) or "No automatic flags. Check accuracy.")
+            checks.setReadOnly(True)
+            side.addWidget(checks,1)
+        actions = box(layout,horizontal=True)
+        actions.addWidget(label("Only this slide will change. A new review is required.","muted"),1)
+        actions.addWidget(button("Keep original",dialog.reject))
+        actions.addWidget(button("Apply revision",dialog.accept,"main"))
+        return dialog.exec()
+
+    def regenerate(self,improve=False):
         item,path,board,i,_,_ = self.items[self.selected]
         row = board["slides"][i]
         if row["locked"] or load(path) != board:
@@ -1319,6 +1462,8 @@ class Studio(QMainWindow):
         output = self.root/("replacement-"+uuid.uuid4().hex+".json")
         args = ["regenerate",self.data["source"],self.root/"approved.json",
                 path,output,"--slide",row["id"]]
+        if improve:
+            args.append("--improve")
         if self.data.get("model"):
             args += ["--ollama" if self.data.get("local") else "--model",self.data["model"]]
         else:
@@ -1330,6 +1475,11 @@ class Studio(QMainWindow):
             if load(path) != board:
                 raise ValueError("Draft changed on disk. The replacement was saved separately.")
             revised = load(output)
+            if improve and not self.compare_revision(board,revised,i,item):
+                output.unlink()
+                return
+            if load(path) != board:
+                raise ValueError("Draft changed during review. The proposed revision was saved separately.")
             atomic(path,encode(revised))
             output.unlink()
             self.save(2)
@@ -1394,7 +1544,7 @@ class Studio(QMainWindow):
     def export_page(self):
         root = self.root/"course"
         entries = self.course["lectures"]
-        self.title("PowerPoint exports",f"{len(entries)} decks ready")
+        self.title("PowerPoint exports",f"{len(entries)} deck{'s' if len(entries)!=1 else ''} ready")
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         card = box(body,"card",pad=18,stretch=5)
         detail = box(body,"card",pad=18,stretch=6)

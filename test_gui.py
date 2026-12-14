@@ -182,3 +182,25 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("--model",args)
         self.w.provider.setCurrentIndex(1)
         self.assertNotEqual(self.w.model.text(),"example:1b")
+
+    def test_authoring_and_quality(self):
+        for stage in (1,2):
+            self.w.next.click()
+            self.wait(stage)
+        self.assertFalse(self.w.example.isEnabled())
+        self.w.provider.setCurrentIndex(1)
+        self.assertTrue(self.w.example.isEnabled())
+        self.w.provider.setCurrentIndex(0)
+        self.w.next.click()
+        self.wait(3)
+        seen = []
+        def read_report():
+            dialog = self.app.activeModalWidget()
+            seen.append(dialog.windowTitle())
+            dialog.reject()
+        QTimer.singleShot(60,read_report)
+        self.w.quality_review()
+        self.assertEqual(seen,["Lecture quality"])
+        for entry in self.w.course["lectures"]:
+            report = gui.load(self.w.root/"course"/entry["folder"]/"quality.json")
+            self.assertEqual(report["findings"],entry["findings"])

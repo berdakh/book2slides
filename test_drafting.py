@@ -166,3 +166,22 @@ class Drafting(unittest.TestCase):
         deck(work, self.deck / "lecture.pptx", editable=True)
         imported = draft.load(work / "manifest.json")["slides"]
         self.assertEqual([s["notes"] for s in imported], [r["notes"] for r in self.rows])
+
+    @patch("b2s_plan.post",side_effect=AssertionError)
+    def test_guided_revision_consent(self,post):
+        self.rows[0]["model"]="demo"
+        self.rows[0]["notes"]="Short explanation."
+        write(self.board,self.data)
+        args=["regenerate",self.board,self.deck,"--slide","s1","--model","demo"]
+        plain = self.call(*args).split()[-1]
+        guided = self.call(*args,"--improve")
+        self.assertIn("revision_goals",guided)
+        self.assertNotEqual(plain,guided.split()[-1])
+        with self.assertRaises(SystemExit):
+            self.call(*args,"--improve","--consent",plain)
+        self.rows[0]["locked"]=True
+        write(self.board,self.data)
+        with self.assertRaises(SystemExit):
+            self.call(*args,"--improve")
+        post.assert_not_called()
+        self.assertFalse(self.deck.exists())

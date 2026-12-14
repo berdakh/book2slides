@@ -166,3 +166,15 @@ class CourseTests(unittest.TestCase):
         self.assertEqual(current["design"]["theme"],"signal")
         self.assertNotEqual(current["lectures"][0]["deck"],prior["lectures"][0]["deck"])
         self.assertTrue((self.out/prior["lectures"][0]["deck"]).exists())
+
+    @patch("b2s_plan.post",side_effect=AssertionError)
+    def test_teaching_consent(self,post):
+        args = ["--model","demo","--level","graduate","--style","professor"]
+        code = self.cli(*args)
+        self.assertNotEqual(code,self.cli(*args,"--questions"))
+        with self.assertRaises(SystemExit):
+            self.cli(*args,"--worked-example","--consent",code)
+        with self.assertRaises(SystemExit):
+            self.cli("--fixture","--style","professor")
+        post.assert_not_called()
+        self.assertFalse((self.out/"settings.json").exists())

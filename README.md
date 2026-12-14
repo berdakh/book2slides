@@ -2,6 +2,32 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Lecture authoring and quality review in 1.2
+
+In **Generate**, choose Ollama or OpenAI to enable academic level, teaching style, worked examples and questions. Levels include introductory, undergraduate and graduate, or keep the audience from the approved outline. Styles include professor, tutor, seminar and standard narration. Duration is a target based on words per minute. Offline sample scripts stay fixed. Settings persist with the course and are frozen once drafting starts.
+
+Open **Review → Lecture quality** to inspect the current lecture. Choose a slide to see its narration, cited passages and suggested checks. Use **Go to slide** to inspect the rendered result or **Edit slide** to make a correction. For an unlocked AI slide, **Improve with AI** proposes a revision with the original provider. Compare the wording and findings, then keep the original or apply the revision. The application preserves the cited source set and visual. Findings limited to narration leave the heading and slide text intact. Applying changes triggers a new review. Earlier exports remain available.
+
+The local quality report compares planned and estimated speaking time. It checks for short or repeated narration, reading the slide verbatim, lengthy sentences, unusual vocabulary, uncited numbers, simple arithmetic errors and requested teaching elements. Some checks are English-specific. Similarity and vocabulary checks can flag correct paraphrases and miss incorrect statements that reuse the same words. Questions and examples are requested from the model and checked heuristically. The tool does not verify general mathematical derivations or guarantee factual accuracy. Inspect flagged passages and calculations before publishing.
+
+Each new lecture review and export includes a machine-readable `quality.json`, a summary in `qa.md` and an expandable section in `review.html`. The course overview lists finding counts. Quality suggestions are advisory. Existing mandatory checks for invalid citations, numeric literals, notes and layouts remain active.
+
+### Command line
+
+```bash
+book2slides course examples/chapter.md local-approved.json teaching-course \
+  --ollama qwen2.5:3b --level undergraduate --style professor \
+  --worked-example --questions --minutes 0.75
+```
+
+Use the same options for approval or resuming a course. Single-lesson `draft` also accepts these options. For a guided revision, supply the original AI provider and use a separate output file.
+
+```bash
+book2slides regenerate examples/chapter.md local-approved.json \
+  teaching-course/drafts/lecture-001.json proposed.json \
+  --slide s1 --ollama qwen2.5:3b --improve
+```
+
 ## Local generation with Ollama in 1.1
 
 Install Ollama separately and start its local service. If it is already running, open **Local models** in Book2Slides. Otherwise run `ollama serve` in another terminal. Book2Slides uses the fixed loopback address `127.0.0.1:11434`. The built-in Ollama client uses the Python standard library.
@@ -111,7 +137,7 @@ Version 0.7 passed 41 tests, including GUI chapter selection, source changes, fi
 
 ## Desktop app
 
-Book2Slides 1.1 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+Book2Slides 1.2 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
 ### Install and start on Linux
 

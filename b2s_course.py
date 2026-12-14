@@ -1,5 +1,6 @@
 """Resumable, ordered course drafting and local publication."""
 import argparse
+import b2s_quality as quality
 import b2s_ollama as ollama
 import fcntl
 from hashlib import sha256
@@ -90,7 +91,8 @@ def index(root, plan, jobs, token, paths=None):
         rows = job["board"]["slides"]
         words = sum(len(s["notes"].split()) for s in rows)
         folder = job["export"] if paths else job["review"]
-        items.append(dict(number=i, title=lesson["title"], slides=len(rows),
+        findings = load(folder/"quality.json")["findings"]
+        items.append(dict(findings=findings,number=i, title=lesson["title"], slides=len(rows),
                           objectives=lesson["objectives"], prerequisites=lesson["prerequisites"],
                           words=words, seconds=ceil(words*60/plan["wpm"]),
                           folder=str(folder.relative_to(root)),
@@ -114,7 +116,7 @@ h2{margin:0}a{color:#00645f;font-weight:600;margin-right:1em}small{color:#356173
 {item['words']} words · {item['seconds']} sec</small><h2>{escape(item['title'])}</h2>
 <p>{escape(' '.join(item['objectives']))}</p>
 <a href="{folder}/review.html">Review slides and scripts</a>
-<a href="{folder}/qa.md">Quality checks</a>""")
+<a href="{folder}/qa.md">Quality checks ({item["findings"]})</a>""")
         if paths:
             page.append(f"""<a href="{item['deck']}">PowerPoint</a>
 <a href="{folder}/speaker-notes.md">Script</a>""")
@@ -145,17 +147,18 @@ def execute(a, plan):
     if not a.model and a.consent:
         raise ValueError("Offline mode does not accept cloud consent")
     cloud = a.model and not ollama.local(a.model)
+    preferences = quality.preferences(a)
     jobs = []
     for i in range(1, len(plan["lessons"])+1):
         data = lesson_data(plan, i)
         minutes = a.minutes or data[0]["estimated_seconds"]/60
-        board = dict(status="draft", lesson=i, plan_revision=plan["revision"],
+        board = dict(**preferences,status="draft", lesson=i, plan_revision=plan["revision"],
                      glossary=glossary, target_words=ceil(minutes*plan["wpm"]))
         payload = selection(board, plan, *data)
         body, code = Cloud(a.model).request(PROMPT, payload) if cloud else (b"", None)
         jobs.append(dict(design=design,data=data, board=board, payload=payload, size=len(body), code=code,
                          file=root/"drafts"/f"lecture-{i:03}.json"))
-    config = dict(version=VERSION, plan=plan["revision"], model=a.model, minutes=a.minutes,
+    config = dict(**preferences,version=VERSION, plan=plan["revision"], model=a.model, minutes=a.minutes,
                   glossary=digest(glossary), requests=[j["code"] for j in jobs])
     scope = digest(config)
     marker = root/"settings.json"
@@ -233,6 +236,7 @@ def run(args):
     group.add_argument("--fixture", action="store_true")
     group.add_argument("--model")
     group.add_argument("--ollama",metavar="TAG")
+    quality.options(p)
     p.add_argument("--glossary", type=Path)
     p.add_argument("--minutes", type=float, help="Target minutes per lecture")
     p.add_argument("--consent")
