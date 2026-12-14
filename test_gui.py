@@ -179,6 +179,24 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(editor.result())
         self.assertNotIn("equation_edit",board["slides"][0])
 
+    def test_copy_diagnostics(self):
+        self.w.planner.setCurrentIndex(2)
+        self.w.outline_model.setText("invalid model")
+        self.w.next.click()
+        while self.w.proc:
+            self.app.processEvents()
+            time.sleep(.01)
+        self.assertTrue(self.errors)
+        run = self.w.run_info
+        self.assertIn("Choose a local Ollama model tag",run.lines[-1])
+        self.assertLess(run.percent,100)
+        self.w.show_log()
+        dialog = next(d for d in self.w.findChildren(gui.QDialog) if d.windowTitle()=="Book2Slides run log")
+        next(b for b in dialog.findChildren(gui.QPushButton) if b.text()=="Copy log").click()
+        self.assertEqual(self.app.clipboard().text(),"\n".join(run.lines))
+        self.assertNotIn(str(self.w.parent_dir),self.app.clipboard().text())
+        dialog.close()
+
     def test_stop(self):
         self.w.next.click()
         self.assertFalse(self.w.next.isEnabled())
@@ -277,6 +295,47 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual({b["start"] for b in self.w.outline["sources"]},{2,3})
         self.w.back.click()
         self.assertEqual(self.w.first.value(),2)
+
+    def test_claude_preview_and_restore(self):
+        from b2s_claude import DEFAULT,KEY
+        from PySide6.QtWidgets import QLineEdit
+        def enter_key():
+            dialog = self.app.activeModalWidget()
+            dialog.findChild(QLineEdit).setText("fake-session-key")
+            dialog.accept()
+        QTimer.singleShot(30,enter_key)
+        self.w.configure_claude()
+        self.assertEqual(self.w.claude_key,"fake-session-key")
+        self.w.planner.setCurrentIndex(3)
+        self.assertEqual(self.w.outline_model.text(),DEFAULT)
+        with patch.object(self.w,"confirm_cloud") as preview:
+            self.w.next.click()
+            self.wait(0)
+            self.assertIn("--claude",preview.call_args.args[1])
+            self.assertIn("api.anthropic.com",preview.call_args.args[0])
+        self.w.planner.setCurrentIndex(0)
+        for stage in (1,2):
+            self.w.next.click()
+            self.wait(stage)
+        self.w.provider.setCurrentIndex(self.w.provider.findData("claude"))
+        self.assertEqual(self.w.model.text(),DEFAULT)
+        with patch.object(self.w,"confirm_cloud") as preview:
+            self.w.next.click()
+            self.wait(2)
+            self.assertIn("--claude",preview.call_args.args[1])
+            self.assertNotIn("fake-session-key",str(preview.call_args))
+        project = self.w.root/"project.b2s"
+        self.assertNotIn("fake-session-key",project.read_text())
+        self.w.restore(project)
+        self.assertEqual(self.w.provider.currentData(),"claude")
+        self.assertEqual(self.w.model.text(),DEFAULT)
+        self.w.provider.setCurrentIndex(1)
+        self.assertNotEqual(self.w.model.text(),DEFAULT)
+        process = gui.QProcess()
+        gui.claude_environment(process,self.w,False)
+        self.assertFalse(process.processEnvironment().contains(KEY))
+        gui.claude_environment(process,self.w,True)
+        self.assertEqual(process.processEnvironment().value(KEY),"fake-session-key")
 
     def test_local_provider_isolation(self):
         self.w.planner.setCurrentIndex(2)

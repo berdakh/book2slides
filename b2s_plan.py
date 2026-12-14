@@ -1,6 +1,8 @@
 """Reviewable outline generation. Cloud requests require a matching digest."""
 import argparse
+from b2s_progress import emit
 import b2s_ollama as ollama
+import b2s_claude as claude
 from dataclasses import asdict
 from hashlib import sha256
 import http.client
@@ -75,6 +77,8 @@ def post(body, token):
 class Cloud:
     def __init__(self, model):
         self.model = model
+        self.claude = claude.active(model)
+        self.url = "https://"+(claude.HOST+claude.ROUTE if self.claude else HOST+ROUTE)
 
     def outline(self, blocks, audience, consent):
         selection = dict(audience=audience, passages=[
@@ -85,6 +89,9 @@ class Cloud:
         return self.generate(PROMPT, selection, consent)
 
     def request(self, prompt, selection):
+        if self.claude:
+            request = claude.request(self.model,prompt,encode(selection))
+            return encode(request).encode(),digest([claude.HOST,claude.ROUTE,claude.VERSION,request])
         request = dict(model=self.model, response_format={"type": "json_object"},
                        messages=[dict(role="system", content=prompt),
                                  dict(role="user", content=encode(selection))])
@@ -95,23 +102,26 @@ class Cloud:
     def generate(self, prompt, selection, consent):
         body, code = self.request(prompt, selection)
         if consent is None:
-            print(f"https://{HOST}{ROUTE}   {self.model}   {len(body)} bytes")
+            print(f"{self.url}   {self.model}   {len(body)} bytes")
             print(encode(selection))
             print(f"To send this selection rerun with --consent {code}")
             return None
         if consent != code:
             raise ValueError("Request changed. Preview again without --consent.")
-        token = os.environ.get("OPENAI_API_KEY")
+        variable = claude.KEY if self.claude else "OPENAI_API_KEY"
+        token = os.environ.get(variable,"").strip()
         if not token:
-            raise ValueError("Set OPENAI_API_KEY before sending")
+            raise ValueError(f"Set {variable} before sending")
         for attempt in range(3):
             try:
-                raw = post(body, token)
+                raw = (claude.post if self.claude else post)(body, token)
                 break
             except (OSError, http.client.HTTPException):
                 if attempt == 2:
                     raise ValueError("Cloud request failed after three attempts") from None
                 time.sleep(2 ** attempt)
+        if self.claude:
+            return claude.parse(raw)
         try:
             return json.loads(json.loads(raw)["choices"][0]["message"]["content"])
         except (ValueError, KeyError, IndexError, TypeError):
@@ -178,11 +188,13 @@ def run(args):
         parser.add_argument("--audience", required=True)
         providers = parser.add_mutually_exclusive_group()
         providers.add_argument("--model", help="Preview a cloud outline request")
+        providers.add_argument("--claude",metavar="MODEL",help="Use the Anthropic Claude API")
         providers.add_argument("--ollama", metavar="TAG",help="Use a locally installed Ollama model")
         parser.add_argument("--consent")
     a = parser.parse_args(args[1:])
     try:
         ollama.normalize(a)
+        claude.normalize(a)
         approving = args[0] == "approve"
         if approving:
             draft = json.loads(a.draft.read_text(encoding="utf-8"))
@@ -191,7 +203,9 @@ def run(args):
             raise ValueError("WPM must be positive")
         if not approving and a.pages is not None:
             a.section = "pages:"+a.pages
+        emit("read")
         blocks = scoped(a.chapter, a.section)
+        emit("prepare",len(blocks))
         source = [asdict(b) for b in blocks]
         if args[0] == "inspect":
             return print(encode(source)) if a.json else describe(blocks, a.wpm)
@@ -211,7 +225,7 @@ def run(args):
             draft["revision"] = digest(draft)
         else:
             if not a.audience.strip() or (a.consent and not a.model):
-                raise ValueError("Supply an audience and use --model for cloud consent")
+                raise ValueError("Supply an audience and use --model or --claude for cloud consent")
             provider = Cloud(a.model) if a.model else Offline()
             result = provider.outline(blocks, a.audience, a.consent)
             if result is None:
@@ -220,6 +234,7 @@ def run(args):
                          audience=a.audience, section=a.section, wpm=a.wpm,
                          sources=source, source_hash=digest(source),
                          lessons=validate(result, blocks, a.wpm))
+        emit("check")
         save(a.output, draft)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired) as exc:
         parser.error(str(exc))

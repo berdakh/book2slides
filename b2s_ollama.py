@@ -1,5 +1,8 @@
 """Loopback-only Ollama client and local model administration."""
 import argparse
+import os
+import time
+from b2s_progress import emit
 import http.client
 import json
 from pathlib import Path
@@ -53,13 +56,21 @@ def request(route, payload=None, *, method=None, timeout=8, progress=None):
                 error = "Request failed"
             raise ValueError(f"Ollama HTTP {response.status} · {str(error)[:250]}")
         if progress:
+            size = 0
             while line := response.readline(65536):
+                size += len(line)
+                if route=="chat" and size>4000000:
+                    raise ValueError("Ollama response too large. Select fewer pages.")
                 event = json.loads(line)
                 if event.get("error"):
                     raise ValueError(str(event["error"])[:250])
                 progress(event)
+                if route=="chat" and event.get("done") is True:
+                    return event
                 if event.get("status")=="success":
                     return event
+            if route=="chat":
+                raise ValueError("Incomplete Ollama output. The stream ended early.")
             raise ValueError("Download interrupted. Run pull again to resume.")
         data = response.read(4000001)
         if len(data)>4000000:
@@ -128,11 +139,37 @@ def schema(selection):
 
 
 def chat(tag, prompt, content, format_spec):
+    emit("model")
     verify(tag)
-    payload = dict(model=tag,stream=False,format=format_spec,
+    stream = os.getenv("B2S_PROGRESS")=="1"
+    payload = dict(model=tag,stream=stream,format=format_spec,
                    messages=[dict(role="system",content=prompt),dict(role="user",content=content)],
                    options=dict(temperature=0,num_ctx=8192,num_predict=3200))
-    result = request("chat",payload,timeout=600)
+    if stream:
+        props = format_spec.get("properties",{})
+        if "lessons" in props:
+            ids = props["lessons"]["items"]["properties"]["source_ids"]["items"]["enum"]
+            target = 350+len(ids)*65+max(0,(len(ids)-1)//6)*180
+        else:
+            target = max(1,len(props))*340
+        parts = []
+        count,last = 0,0
+        def receive(event):
+            nonlocal count,last
+            chunk = event.get("message",{}).get("content","")
+            if not isinstance(chunk,str):
+                raise ValueError("Invalid response from the local Ollama service.")
+            parts.append(chunk)
+            count += len(chunk)
+            now = time.monotonic()
+            if count and (now-last>=.25 or event.get("done")):
+                emit("write",count,target)
+                last = now
+        emit("wait")
+        result = request("chat",payload,timeout=600,progress=receive)
+        result["message"] = {"content":"".join(parts)}
+    else:
+        result = request("chat",payload,timeout=600)
     if result.get("done") is not True or result.get("done_reason")=="length":
         raise ValueError("Incomplete Ollama output. Use a shorter section or lecture.")
     try:

@@ -1,7 +1,9 @@
 """Resumable, ordered course drafting and local publication."""
 import argparse
+from b2s_progress import emit
 import b2s_quality as quality
 import b2s_ollama as ollama
+import b2s_claude as claude
 import fcntl
 from hashlib import sha256
 from html import escape
@@ -13,10 +15,10 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 
-from b2s_draft import (PROMPT, VERSION, approved, check, generate, lesson_data,
+from b2s_draft import (slide_prompt, VERSION, approved, check, generate, lesson_data,
                        load, render, selection)
 from b2s_theme import Design, options
-from b2s_plan import Cloud, HOST, ROUTE, digest, encode, save, strings
+from b2s_plan import Cloud, digest, encode, save, strings
 from book2slides import verify
 
 
@@ -81,6 +83,7 @@ def queue(root, token, folders):
 
 
 def progress(root, phase, finished, total):
+    emit(phase,finished,total)
     atomic(root/"progress.json", encode(dict(phase=phase, completed=finished, total=total)))
 
 
@@ -155,7 +158,7 @@ def execute(a, plan):
         board = dict(**preferences,status="draft", lesson=i, plan_revision=plan["revision"],
                      glossary=glossary, target_words=ceil(minutes*plan["wpm"]))
         payload = selection(board, plan, *data)
-        body, code = Cloud(a.model).request(PROMPT, payload) if cloud else (b"", None)
+        body, code = Cloud(a.model).request(slide_prompt(payload), payload) if cloud else (b"", None)
         jobs.append(dict(design=design,data=data, board=board, payload=payload, size=len(body), code=code,
                          file=root/"drafts"/f"lecture-{i:03}.json"))
     config = dict(**preferences,version=VERSION, plan=plan["revision"], model=a.model, minutes=a.minutes,
@@ -173,13 +176,15 @@ def execute(a, plan):
     if cloud and missing and a.consent != scope:
         if a.consent is not None:
             raise ValueError("Consent does not match the approved course requests")
-        print(f"https://{HOST}{ROUTE} · {a.model} · one request per missing lesson")
+        print(f"{Cloud(a.model).url} · {a.model} · one request per missing lesson")
         for j in jobs:
             print("Lesson", j["board"]["lesson"], j["size"], "bytes",
                   "(cached)" if j not in missing else "(pending)")
             print(encode(j["payload"]))
         print("To authorize this course request set, repeat with --consent", scope)
         return
+    if missing and claude.active(a.model) and not os.environ.get(claude.KEY,"").strip():
+        raise ValueError("Set ANTHROPIC_API_KEY before sending")
     if missing and ollama.local(a.model):
         ollama.verify(a.model[len(ollama.PREFIX):])
     if not marker.exists():
@@ -235,6 +240,7 @@ def run(args):
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument("--fixture", action="store_true")
     group.add_argument("--model")
+    group.add_argument("--claude",metavar="MODEL",help="Use the Anthropic Claude API")
     group.add_argument("--ollama",metavar="TAG")
     quality.options(p)
     p.add_argument("--glossary", type=Path)
@@ -245,6 +251,7 @@ def run(args):
     a = p.parse_args(args)
     try:
         ollama.normalize(a)
+        claude.normalize(a)
         plan = approved(a.chapter, a.plan)
         a.output.mkdir(parents=True, exist_ok=True)
         fd = os.open(a.output, os.O_RDONLY | os.O_DIRECTORY)

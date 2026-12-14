@@ -90,6 +90,33 @@ class CourseTests(unittest.TestCase):
         a, b = [l["title"] for l in self.plan["lessons"]]
         self.assertEqual(calls, [a,b,b])
 
+    @patch.dict("os.environ",{"ANTHROPIC_API_KEY":"test-only"})
+    @patch("b2s_claude.post")
+    def test_claude_course(self,post):
+        from b2s_claude import DEFAULT
+        def respond(body,token):
+            request = json.loads(body)
+            data = json.loads(request["messages"][0]["content"])
+            self.assertIn(data["teaching"],request["system"])
+            rows = draft.fixture([b["id"] for b in data["passages"]])
+            return json.dumps(dict(stop_reason="end_turn",content=[
+                dict(type="text",text=json.dumps({"slides":rows}))]))
+        post.side_effect = respond
+        args = ["--claude",DEFAULT,"--level","graduate","--style","professor"]
+        consent = self.cli(*args)
+        post.assert_not_called()
+        with patch.dict("os.environ",{"ANTHROPIC_API_KEY":""}):
+            with self.assertRaises(SystemExit):
+                self.cli(*args,"--consent",consent)
+        self.assertFalse((self.out/"settings.json").exists())
+        post.assert_not_called()
+        token = self.cli(*args,"--consent",consent)
+        self.cli(*args,"--approve",token)
+        self.assertEqual(post.call_count,2)
+        self.assertEqual(self.manifest()["status"],"Published")
+        self.assertEqual(draft.load(self.out/"settings.json")["model"],"anthropic/"+DEFAULT)
+        self.assertNotIn("test-only",(self.out/"settings.json").read_text())
+
     def test_resume_export(self):
         token = self.cli("--fixture")
         real = course.render

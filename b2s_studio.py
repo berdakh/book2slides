@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QListWidget,QListWidgetItem,
     QPlainTextEdit,QAbstractItemView,QTabWidget,QWidget,QComboBox,QSpinBox,
     QCheckBox,QMessageBox,QPushButton,QSizePolicy)
 import b2s_edit
+import b2s_claude as claude
+from b2s_gui import claude_environment
 from b2s_gui import box,button,label,FigureDialog
 from b2s_layout import compose
 from b2s_figures import catalog,checked_path,figure_entry,settings,PLACEMENTS
@@ -662,6 +664,7 @@ class Editor(QDialog):
         self.stop.show()
         self.status.setText("Preparing rewrite with "+self.job["model"]+"…")
         p = self.proc = QProcess(self)
+        claude_environment(p,self.parent(),claude.active(self.job["model"]) and bool(self.job.get("consent")))
         def send():
             p.write(json.dumps(self.job).encode())
             p.closeWriteChannel()
@@ -702,7 +705,7 @@ class Editor(QDialog):
         dialog.setWindowTitle("Confirm cloud request" if cloud else "Review rewrite")
         dialog.resize(640,440)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(label("Send to OpenAI?" if cloud else self.job["action"]+" selection","heading"))
+        layout.addWidget(label("Send to "+claude.provider(self.job["model"])+"?" if cloud else self.job["action"]+" selection","heading"))
         layout.addWidget(label(self.job["model"],"muted"))
         if not cloud:
             before = QPlainTextEdit(self.job["selected"])
@@ -718,6 +721,9 @@ class Editor(QDialog):
         buttons.addWidget(button("Send request" if cloud else "Apply rewrite",dialog.accept,"main"))
         if dialog.exec():
             if cloud:
+                if claude.active(self.job["model"]) and not self.parent().ensure_claude_key():
+                    self.status.setText("Cancelled before sending.")
+                    return
                 self.job["consent"] = result["code"]
                 self.run_job()
             elif value.toPlainText().strip():

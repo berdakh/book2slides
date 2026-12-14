@@ -2,6 +2,28 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Progress and troubleshooting in 1.5.1
+
+While planning an outline or building a course, the bottom bar shows the current stage, estimated percentage, elapsed time and estimated time left. For local Ollama requests, the desktop app reads streamed output and estimates progress from the amount of text generated. Before enough output arrives, or when the estimate runs out, it shows “estimating…”. A long pause can mean the model is loading or processing the prompt. Course progress also uses the number of lectures drafted, rendered and exported. Only a completed worker reaches 100%.
+
+Click **Run log** during or after a task. Click **Copy log** in that window or directly in a worker error dialog. Review the text before sharing. Logs include timestamps, the operation, software versions, provider, local model tag, selected PDF range when available, stages, exit status and recognized error categories. They omit the manuscript, generated text, raw server errors, document paths and API keys. Nothing is uploaded automatically. **Open folder** shows the last 30 main workflow logs under `~/.local/state/book2slides/logs/` or the equivalent XDG state directory. If the directory is unavailable, copy the in-memory report before starting another task.
+
+## Anthropic Claude API
+
+Use **Claude API** in the top bar to enter an Anthropic Developer API key for this app session. The field masks the key. **Clear key** removes the session value. Alternatively set `ANTHROPIC_API_KEY` in the launching environment. An environment variable set outside the app will be available again on the next launch. Keep keys out of model fields and projects.
+
+Choose **Claude · Anthropic API** in Import for outlines or Generate for approved lectures and speaker notes. The default model ID is `claude-sonnet-5-5`. You can enter another supported Claude model ID. Claude slides also support regeneration, guided improvements, selection rewrites and single-slide diagram suggestions. Batch diagram generation remains local to Ollama.
+
+The preview shows the target service and selected text before transmission. Review the selection carefully, especially for confidential sources. Course confirmation covers the missing lectures in that run. Requests go to the [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages/create) and may incur charges. A ChatGPT subscription does not provide Anthropic API credit.
+
+For the CLI, set the key in the environment and use `--claude MODEL` on plan, draft, course or regenerate. For example, preview an outline from the repository root with the following command.
+
+```bash
+.venv/bin/book2slides plan examples/course.md claude-outline.json --audience "Engineering students" --claude claude-sonnet-5-5
+```
+
+After checking the text, repeat the command with the printed `--consent` value. The approval is specific to the provider, model, prompt and selection. The model identifier in saved boards starts with `anthropic/`. No key is saved in the board.
+
 ## Lecture visual coverage in 1.5
 
 Open **Review → Open visual studio → Visual coverage**. This checks every slide in the current lecture. Opening the panel uses local rules only. Locked slides, existing figures, equations and scientific visuals are preserved.
@@ -14,13 +36,13 @@ Open **Review → Open visual studio → Visual coverage**. This checks every sl
 
 The planner uses English patterns in the slide's own citations. It recognizes labeled sample lists with an explicit moving-average window size, full quadratic expressions such as `f(x) = 2x^2 - 3x + 1`, and unit sine waves with explicit frequencies in Hz sampled at 256 Hz for one second. The slide title and body guide the choice between time and frequency views. It also recognizes arrow sequences, short component lists and equal-weight moving-average processes.
 
-These rules cover a limited set of textbook formats. Check assumptions and units, especially when a passage contains multiple examples. Use **Visual → Scientific visuals** for manual corrections or other data. Batch generation is local to Ollama. The single-slide tool still supports individually confirmed OpenAI requests.
+These rules cover a limited set of textbook formats. Check assumptions and units, especially when a passage contains multiple examples. Use **Visual → Scientific visuals** for manual corrections or other data. Batch generation is local to Ollama. The single-slide tool still supports individually confirmed Claude and OpenAI requests.
 
 ## Scientific visuals in 1.4
 
 In **Review → Open visual studio → Visual**, choose **Scientific visuals**. Select a template and compare the live slide with its cited passages. **Apply to slide** replaces the current visual. Click that diagram or plot on the canvas to edit it again. Undo works within the studio session. **Save and review** rebuilds the previews and adds a reminder to verify scientific content.
 
-- **Process flow, concept map and block diagram** use native PowerPoint shapes, arrows and text. Write up to four labels, one per line. A map uses the first label as the root. On an unlocked AI slide, **Suggest from sources** asks the original model for three labels and an annotation. The request includes the slide title and cited passages. OpenAI requires confirmation. Inspect the proposed diagram and adjust its labels before applying.
+- **Process flow, concept map and block diagram** use native PowerPoint shapes, arrows and text. Write up to four labels, one per line. A map uses the first label as the root. On an unlocked AI slide, **Suggest from sources** asks the original model for three labels and an annotation. The request includes the slide title and cited passages. Both cloud providers require confirmation. Inspect the proposed diagram and adjust its labels before applying.
 - **Moving average** accepts 2–128 comma-separated samples and a window size. A mean is plotted at the final sample of each full window. No padding is added.
 - **Signal in time and frequency spectrum** simulate one second at 256 Hz. Enter up to four distinct whole frequencies from 1 to 60 Hz. Each sine has unit amplitude and zero phase. The spectrum shows the one-sided FFT magnitude scaled by 2/N over 0–64 Hz.
 - **Quadratic function** plots ax² + bx + c on [−4, 4] from three coefficients.
@@ -41,14 +63,14 @@ In **Review**, select a slide and choose **Open visual studio**. Changes stay in
 - Click a title or text block to edit it in the inspector. Use up to 38 characters for the title and two lines of 52 characters each for slide text. Edit speaker notes under the canvas. Timing uses the approved words per minute.
 - In **Visual**, choose a textbook figure, crop it and drag it inside its layout frame. Resize with the lower right handle. Position percentages refer to the free space, so reduce Size first if the figure fills its frame.
 - Select a source equation or write one MathText expression without dollar signs. **Restore source** resets a sourced equation. Check instructor edits manually in Lecture quality. Complex equations are exported as images with expressions retained in the storyboard.
-- For unlocked AI slides, select text in an editor, choose a rewrite action and inspect or edit the proposal before applying. The original model receives the selection and cited passages. OpenAI requires a separate preview and confirmation for each request. Offline sample slides support manual editing.
+- For unlocked AI slides, select text in an editor, choose a rewrite action and inspect or edit the proposal before applying. The original model receives the selection and cited passages. Each cloud provider requires a separate preview and confirmation for each request. Offline sample slides support manual editing.
 - Press F5 to rehearse from the selected slide. Use arrows to navigate, N to hide or show notes and the next slide, F to toggle full screen and Esc to exit. Presenter view uses one window. Hide the notes panel before sharing your screen.
 
 Saving checks citations, narration and layout, then rebuilds the lecture previews. Review the result and publish again to get the updated PowerPoint.
 
 ## Lecture authoring and quality review in 1.2
 
-In **Generate**, choose Ollama or OpenAI to enable academic level, teaching style, worked examples and questions. Levels include introductory, undergraduate and graduate, or keep the audience from the approved outline. Styles include professor, tutor, seminar and standard narration. Duration is a target based on words per minute. Offline sample scripts stay fixed. Settings persist with the course and are frozen once drafting starts.
+In **Generate**, choose Ollama, Claude or OpenAI to enable academic level, teaching style, worked examples and questions. Levels include introductory, undergraduate and graduate, or keep the audience from the approved outline. Styles include professor, tutor, seminar and standard narration. Duration is a target based on words per minute. Offline sample scripts stay fixed. Settings persist with the course and are frozen once drafting starts.
 
 Open **Review → Lecture quality** to inspect the current lecture. Choose a slide to see its narration, cited passages and suggested checks. Use **Go to slide** to inspect the rendered result or **Edit slide** to make a correction. For an unlocked AI slide, **Improve with AI** proposes a revision with the original provider. Compare the wording and findings, then keep the original or apply the revision. The application preserves the cited source set and visual. Findings limited to narration leave the heading and slide text intact. Applying changes triggers a new review. Earlier exports remain available.
 
@@ -231,7 +253,7 @@ Each new outline gets its own project folder. Reopen **project.b2s** with **Open
 
 ### Use your own material
 
-Drop a PDF, Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. Use Ollama locally or select OpenAI with a compatible model and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
+Drop a PDF, Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. Use Ollama locally, choose Claude, or select OpenAI with a compatible model and OPENAI_API_KEY in the launching environment. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
 
 ### Desktop verification
 

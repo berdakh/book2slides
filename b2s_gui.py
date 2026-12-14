@@ -22,6 +22,9 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 import book2slides
+import b2s_claude as claude
+import b2s_progress as progress
+from PySide6.QtCore import QProcessEnvironment
 import b2s_quality as quality
 from b2s_models import Models, preference
 from b2s_course import atomic
@@ -409,6 +412,20 @@ class FigureDialog(QDialog):
             self.apply.setEnabled(False)
 
 
+def provider_flag(data):
+    if data.get("local"):
+        return "--ollama"
+    return "--claude" if data.get("claude") else "--model"
+
+
+def claude_environment(proc,studio,authorized):
+    env = QProcessEnvironment.systemEnvironment()
+    env.remove(claude.KEY)
+    if authorized and studio.claude_key:
+        env.insert(claude.KEY,studio.claude_key)
+    proc.setProcessEnvironment(env)
+
+
 class Studio(QMainWindow):
     steps = ["Import", "Plan", "Generate", "Review", "Export"]
 
@@ -444,6 +461,9 @@ class Studio(QMainWindow):
         self.new_btn = button("New project", self.reset, "dark")
         self.open_btn = button("Open project", self.open_project, "dark")
         self.models_btn = button("Local models",self.manage_models,"dark")
+        self.claude_key = os.environ.get(claude.KEY,"").strip()
+        self.claude_btn = button("Claude API",self.configure_claude,"dark")
+        head.addWidget(self.claude_btn)
         head.addWidget(self.models_btn)
         head.addWidget(self.new_btn)
         head.addWidget(self.open_btn)
@@ -458,7 +478,7 @@ class Studio(QMainWindow):
             nav.addWidget(b)
         nav.addStretch()
         self.busy = QProgressBar()
-        self.busy.setRange(0,0)
+        self.busy.setRange(0,100)
         self.busy.setTextVisible(False)
         self.busy.hide()
         self.stack.addWidget(self.busy)
@@ -468,12 +488,55 @@ class Studio(QMainWindow):
         bottom.addWidget(self.back)
         self.status = label("","muted",True)
         bottom.addWidget(self.status,1)
+        self.run_info = None
+        self.log_button = button("Run log",self.show_log)
+        self.log_button.setEnabled(False)
+        bottom.addWidget(self.log_button)
         self.cancel = button("Stop",self.stop)
         self.cancel.hide()
         bottom.addWidget(self.cancel)
         self.next = button("",lambda: self.action(),"main")
         bottom.addWidget(self.next)
         self.reset()
+
+    def ensure_claude_key(self):
+        if not self.claude_key:
+            self.configure_claude()
+        return bool(self.claude_key)
+
+    def configure_claude(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Claude API")
+        dialog.setMinimumWidth(490)
+        form = QVBoxLayout(dialog)
+        form.setContentsMargins(22,20,22,20)
+        form.setSpacing(14)
+        form.addWidget(label("Anthropic Claude","heading"))
+        form.addWidget(label("API key available for this session." if self.claude_key else
+                             "Enter an Anthropic API key or launch with ANTHROPIC_API_KEY.","muted",True))
+        key = QLineEdit()
+        key.setEchoMode(QLineEdit.Password)
+        key.setPlaceholderText("Replace session key" if self.claude_key else "Anthropic API key")
+        form.addWidget(key)
+        form.addWidget(label("The key stays in memory until you close the app. Book2Slides asks for approval before sending lecture text. Anthropic API charges may apply.","muted",True))
+        actions = box(form,horizontal=True)
+        clear = button("Clear key",lambda:dialog.done(2))
+        clear.setEnabled(bool(self.claude_key))
+        actions.addWidget(clear)
+        actions.addStretch()
+        actions.addWidget(button("Cancel",dialog.reject))
+        use = button("Use for session",dialog.accept,"main")
+        use.setEnabled(False)
+        key.textChanged.connect(lambda text:use.setEnabled(bool(text.strip())))
+        actions.addWidget(use)
+        result = dialog.exec()
+        if result:
+            self.claude_key = key.text().strip() if result==1 else ""
+            self.status.setText("Claude API key set for this session." if self.claude_key else "Session key cleared.")
+            if self.stage==2:
+                self.provider_hint()
+        key.clear()
+        dialog.deleteLater()
 
     def manage_models(self):
         current = ""
@@ -552,19 +615,72 @@ class Studio(QMainWindow):
         self.page(data["stage"])
 
     def working(self, yes):
-        for widget in [self.next,self.back,self.open_btn,self.new_btn,self.models_btn,self.center.parentWidget()]:
+        for widget in [self.next,self.back,self.open_btn,self.new_btn,self.models_btn,self.claude_btn,self.center.parentWidget()]:
             widget.setEnabled(not yes)
         for i,b in enumerate(self.tabs):
             b.setEnabled(not yes and i<=self.data["stage"])
         self.cancel.setVisible(yes)
         self.busy.setVisible(yes)
 
+    def show_log(self):
+        if not self.run_info:
+            return
+        run = self.run_info
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Book2Slides run log")
+        dialog.resize(760,490)
+        form = QVBoxLayout(dialog)
+        form.addWidget(label("Run diagnostics","heading"))
+        form.addWidget(label("Review before sharing. The report omits document contents, file paths and API keys.","muted",True))
+        content = QPlainTextEdit()
+        content.setReadOnly(True)
+        form.addWidget(content,1)
+        form.addWidget(label(str(run.path) if run.path else "In memory only. Log folder unavailable.","muted",True))
+        actions = box(form,horizontal=True)
+        if run.path:
+            actions.addWidget(button("Open folder",lambda:reveal(run.path.parent)))
+        actions.addStretch()
+        actions.addWidget(button("Close",dialog.close))
+        copy = button("Copy log",lambda:self.copy_log(run),"main")
+        actions.addWidget(copy)
+        last = -1
+        def refresh():
+            nonlocal last
+            if len(run.lines)!=last:
+                last = len(run.lines)
+                content.setPlainText("\n".join(run.lines))
+                content.verticalScrollBar().setValue(content.verticalScrollBar().maximum())
+        refresh()
+        timer = QTimer(dialog)
+        timer.timeout.connect(refresh)
+        timer.start(500)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.show()
+
+    def copy_log(self,run):
+        QApplication.clipboard().setText("\n".join(run.lines))
+        self.status.setText("Run log copied. Review it before sharing.")
+
     def command(self, args, success, message):
         if self.proc:
             return
         proc = self.proc = QProcess(self)
+        claude_environment(proc,self,"--claude" in args and "--consent" in args)
+        env = proc.processEnvironment()
+        env.insert("B2S_PROGRESS","1")
+        proc.setProcessEnvironment(env)
+        run = self.run_info = progress.Run(args)
+        self.log_button.setEnabled(True)
+        self.busy.setValue(0)
         self.working(True)
         self.status.setText(message)
+        def tick():
+            if self.proc is proc and not self.stopping:
+                self.busy.setValue(run.percent)
+                self.status.setText(run.display())
+        timer = QTimer(proc)
+        timer.timeout.connect(tick)
+        timer.start(400)
         self.stopping = False
         proc.setProgram(sys.executable)
         proc.setArguments(["-u", str(Path(book2slides.__file__).resolve()), *map(str,args)])
@@ -573,25 +689,50 @@ class Studio(QMainWindow):
         def drain():
             output.extend(bytes(proc.readAllStandardOutput()))
         proc.readyReadStandardOutput.connect(drain)
+        errors = []
+        pending = bytearray()
+        def stderr(final=False):
+            pending.extend(bytes(proc.readAllStandardError()))
+            while b"\n" in pending or (final and pending):
+                line,_,tail = pending.partition(b"\n")
+                pending[:] = tail
+                text = line.decode(errors="replace")
+                if text.startswith(progress.PREFIX):
+                    try:
+                        phase,count,total = json.loads(text[len(progress.PREFIX):])
+                        run.advance(phase,count,total)
+                        tick()
+                    except (ValueError,TypeError):
+                        pass
+                else:
+                    errors.append(text)
+        proc.readyReadStandardError.connect(stderr)
         def finish(code):
             if self.proc is not proc:
                 return
             drain()
-            error = bytes(proc.readAllStandardError()).decode(errors="replace")
+            timer.stop()
+            stderr(True)
+            error = "\n".join(errors) or ("Worker could not start" if proc.error()==QProcess.FailedToStart else "Worker terminated")
             self.proc = None
             self.working(False)
             proc.deleteLater()
             if self.stopping:
+                run.finish("Stopped by user")
                 self.status.setText("Stopped. Saved drafts are available for the next run.")
             elif code:
-                self.status.setText("Check the message and try again.")
+                run.finish(f"Failed (exit {code}) · "+progress.safe_error(error))
+                self.status.setText("Failed. Open Run log to copy diagnostics.")
                 self.problem(error.strip().split("error: ")[-1][-1000:] or "Could not run Book2Slides.")
             else:
                 text = output.decode(errors="replace")
                 consent = re.search(r"--consent ([0-9a-f]{64})\s*$", text)
                 if consent:
+                    run.finish("Preview ready · awaiting approval")
                     self.confirm_cloud(text, args, success, message, consent[1])
                 else:
+                    run.finish("Completed")
+                    self.busy.setValue(100)
                     success(text)
         proc.finished.connect(lambda code,status: finish(code))
         proc.errorOccurred.connect(lambda err: finish(1) if err==QProcess.FailedToStart else None)
@@ -603,17 +744,18 @@ class Studio(QMainWindow):
         dialog.resize(760,590)
         form = QVBoxLayout(dialog)
         form.addWidget(label("Review the selected text before sending","section"))
-        form.addWidget(label("OpenAI API charges may apply. Image files stay local.","muted"))
+        provider = "Anthropic (Claude)" if "--claude" in args else "OpenAI"
+        form.addWidget(label(provider+" API charges may apply. Image files stay local.","muted"))
         content = QPlainTextEdit()
-        content.setPlainText(text.split("To authorize this course")[0])
+        content.setPlainText(text.rstrip().rsplit("\n",1)[0])
         content.setReadOnly(True)
         form.addWidget(content)
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
-        buttons.addButton("Send to OpenAI",QDialogButtonBox.AcceptRole)
+        buttons.addButton("Send to "+provider,QDialogButtonBox.AcceptRole)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addWidget(buttons)
-        if dialog.exec():
+        if dialog.exec() and ("--claude" not in args or self.ensure_claude_key()):
             self.command([*args,"--consent",code],success,message)
         else:
             self.status.setText("Cancelled before sending.")
@@ -621,6 +763,7 @@ class Studio(QMainWindow):
     def stop(self):
         if self.proc and self.proc.processId():
             self.stopping = True
+            self.status.setText("Stopping…")
             try:
                 os.kill(self.proc.processId(),signal.SIGINT)
             except ProcessLookupError:
@@ -637,7 +780,15 @@ class Studio(QMainWindow):
         dialog = QMessageBox(QMessageBox.Warning,"Book2Slides","",parent=self)
         dialog.setTextFormat(Qt.PlainText)
         dialog.setText(str(text))
-        dialog.exec()
+        run = self.run_info
+        if run and "Failed (exit" in run.lines[-1]:
+            copy = dialog.addButton("Copy log",QMessageBox.ActionRole)
+            dialog.addButton(QMessageBox.Close)
+            dialog.exec()
+            if dialog.clickedButton()==copy:
+                self.copy_log(run)
+        else:
+            dialog.exec()
 
     def dragEnterEvent(self,event):
         if not self.proc and self.stage==0 and event.mimeData().hasUrls():
@@ -775,15 +926,15 @@ class Studio(QMainWindow):
         left.addWidget(self.audience)
         left.addWidget(label("Outline method"))
         self.planner = QComboBox()
-        self.planner.addItems(["Local   ·   Use chapter headings","OpenAI   ·   Suggest a lecture plan","Ollama   ·   Local AI outline"])
+        self.planner.addItems(["Local   ·   Use chapter headings","OpenAI   ·   Suggest a lecture plan","Ollama   ·   Local AI outline","Claude   ·   Anthropic API"])
         left.addWidget(self.planner)
         self.outline_model = QLineEdit()
         self.outline_model.setPlaceholderText("Model name for outline generation")
         self.outline_model.hide()
         def outline_provider(index):
             self.outline_model.setVisible(bool(index))
-            self.outline_model.setText(preference() if index==2 else "")
-            self.outline_model.setPlaceholderText("Choose a tag in Local models" if index==2 else "OpenAI model name")
+            self.outline_model.setText(preference() if index==2 else claude.DEFAULT if index==3 else "")
+            self.outline_model.setPlaceholderText("Choose a tag in Local models" if index==2 else "Claude model ID" if index==3 else "OpenAI model name")
         self.planner.currentIndexChanged.connect(outline_provider)
         self.planner.setCurrentIndex(self.data.get("outline_index",0))
         self.outline_model.setText(self.data.get("outline_tag",""))
@@ -916,6 +1067,8 @@ class Studio(QMainWindow):
             raise ValueError("Enter the intended audience.")
         if self.planner.currentIndex() and not self.outline_model.text().strip():
             raise ValueError("Enter a model name for the outline.")
+        if self.planner.currentIndex()==3:
+            claude.model_id(self.outline_model.text().strip())
         self.parent_dir.mkdir(parents=True,exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix="Course-",dir=self.parent_dir))
         self.data.update(audience=self.audience.text().strip(),section=self.scope)
@@ -935,9 +1088,9 @@ class Studio(QMainWindow):
         args = ["plan",self.data["source"],root/"outline.json","--audience",self.data["audience"]]
         self.data["ai_outline"] = bool(self.planner.currentIndex())
         self.data.update(outline_index=self.planner.currentIndex(),outline_tag=self.outline_model.text().strip(),
-                         local=self.planner.currentIndex()==2,model=None)
+                         local=self.planner.currentIndex()==2,claude=self.planner.currentIndex()==3,model=None)
         if self.data["ai_outline"]:
-            args += ["--ollama" if self.data["local"] else "--model",self.outline_model.text().strip()]
+            args += [provider_flag(self.data),self.outline_model.text().strip()]
             self.data["model"] = self.outline_model.text().strip()
         if self.data["section"]:
             args += ["--section",self.data["section"]]
@@ -1102,10 +1255,14 @@ class Studio(QMainWindow):
             self.provider.addItem("Offline sample",False)
         self.provider.addItem("OpenAI API",True)
         self.provider.addItem("Ollama   ·   Local AI","ollama")
+        self.provider.addItem("Claude   ·   Anthropic API","claude")
         if self.data.get("model"):
-            self.provider.setCurrentIndex(self.provider.count()-1 if self.data.get("local") else self.provider.count()-2)
+            if self.data.get("local") or self.data.get("claude"):
+                self.provider.setCurrentIndex(self.provider.findData("ollama" if self.data.get("local") else "claude"))
+            else:
+                self.provider.setCurrentIndex(self.provider.findText("OpenAI API"))
         elif preference() and not self.data["demo"]:
-            self.provider.setCurrentIndex(self.provider.count()-1)
+            self.provider.setCurrentIndex(self.provider.findData("ollama"))
         left.addWidget(self.provider)
         self.model = QLineEdit(self.data.get("model") or (preference() if self.provider.currentData()=="ollama" else ""))
         self.model.setPlaceholderText("Model name")
@@ -1163,13 +1320,16 @@ class Studio(QMainWindow):
         for control in (self.level,self.style_choice,self.example,self.questions):
             control.setEnabled(bool(provider) and not self.teaching_frozen)
         if changed:
-            same = bool(self.data.get("local"))==local
-            self.model.setText((self.data.get("model") if same else "") or (preference() if local else ""))
+            same = bool(self.data.get("local"))==local and bool(self.data.get("claude"))==(provider=="claude")
+            self.model.setText((self.data.get("model") if same else "") or (preference() if local else claude.DEFAULT if provider=="claude" else ""))
         self.model.setVisible(bool(provider))
         self.manage.setVisible(local)
-        self.model.setPlaceholderText("Local model tag" if local else "OpenAI model name")
+        self.model.setPlaceholderText("Local model tag" if local else "Claude model ID" if provider=="claude" else "OpenAI model name")
         if local:
             self.hint.setText("Local inference on this computer. Slides and speaker notes use Ollama at 127.0.0.1:11434.")
+        elif provider=="claude":
+            state = "Session key available." if self.claude_key else "Use Claude API above to enter a key."
+            self.hint.setText(state+" Review the text before sending it to Anthropic.")
         elif provider:
             state = "API key detected." if os.getenv("OPENAI_API_KEY") else "Set OPENAI_API_KEY before sending."
             self.hint.setText(state+" Review the exact request before any text leaves your computer.")
@@ -1180,17 +1340,19 @@ class Studio(QMainWindow):
         model = self.model.text().strip() if self.provider.currentData() else None
         if model == "":
             raise ValueError("Enter a model name.")
+        if self.provider.currentData()=="claude":
+            claude.model_id(model)
         self.data.update(level=self.level.currentData() if model else "audience",
                          style=self.style_choice.currentData() if model else "standard",
                          worked_example=bool(model) and self.example.isChecked(),
                          questions=bool(model) and self.questions.isChecked())
-        self.data.update(model=model,local=self.provider.currentData()=="ollama",minutes=self.minutes.value())
+        self.data.update(model=model,local=self.provider.currentData()=="ollama",claude=self.provider.currentData()=="claude",minutes=self.minutes.value())
         self.save(2)
         self.start_course()
 
     def start_course(self, publish=False):
         args = ["course",self.data["source"],self.root/"approved.json",self.root/"course"]
-        args += ["--ollama" if self.data.get("local") else "--model",self.data["model"]] if self.data["model"] else ["--fixture"]
+        args += [provider_flag(self.data),self.data["model"]] if self.data["model"] else ["--fixture"]
         if self.data["model"]:
             args += ["--level",self.data.get("level","audience"),"--style",self.data.get("style","standard")]
             if self.data.get("worked_example"):
@@ -1210,16 +1372,6 @@ class Studio(QMainWindow):
             self.save(4 if self.course["status"]=="Published" else 3)
             self.page(4 if publish else 3)
         self.command(args,ready,"Exporting PowerPoint decks…" if publish else "Preparing lecture previews…")
-        if self.proc:
-            timer = QTimer(self.proc)
-            timer.timeout.connect(self.progress)
-            timer.start(450)
-
-    def progress(self):
-        path = self.root/"course/progress.json"
-        if self.proc and path.exists() and not self.stopping:
-            p = load(path)
-            self.status.setText(f"{p['phase']}    ·    {p['completed']} of {p['total']} lectures complete")
 
     def review_page(self):
         lectures = self.course["lectures"]
@@ -1485,7 +1637,7 @@ class Studio(QMainWindow):
         if improve:
             args.append("--improve")
         if self.data.get("model"):
-            args += ["--ollama" if self.data.get("local") else "--model",self.data["model"]]
+            args += [provider_flag(self.data),self.data["model"]]
         else:
             if QMessageBox.question(self,"Restore sample","Replace this slide with the original example?",
                                     QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:

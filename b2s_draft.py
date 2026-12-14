@@ -2,6 +2,7 @@
 import argparse
 import b2s_quality as quality
 import b2s_ollama as ollama
+import b2s_claude as claude
 import base64
 from dataclasses import asdict
 from b2s_figures import catalog, checked_path, figure_entry, match, settings
@@ -205,14 +206,16 @@ def selection(board, plan, lesson, blocks, visuals):
                        visuals=visuals)
 
 
+def slide_prompt(payload):
+    return PROMPT+("\n"+payload["teaching"] if payload.get("teaching") else "")
+
+
 def generate(a, board, plan, lesson, blocks, visuals, target=None):
     if a.model is not None:
         if not a.model.strip():
             raise ValueError("Model name is required")
         payload = selection(board, plan, lesson, blocks, visuals)
-        prompt = PROMPT
-        if payload.get("teaching"):
-            prompt += "\n"+payload["teaching"]
+        prompt = slide_prompt(payload)
         if target is not None:
             payload["replace"] = {k: board["slides"][target][k] for k in FIELDS}
             if getattr(a,"improve",False):
@@ -425,6 +428,7 @@ def run(args):
     if action in ("draft", "regenerate"):
         provider = p.add_mutually_exclusive_group(required=True)
         provider.add_argument("--model")
+        provider.add_argument("--claude",metavar="MODEL",help="Use the Anthropic Claude API")
         provider.add_argument("--ollama",metavar="TAG")
         provider.add_argument("--fixture", action="store_true")
         p.add_argument("--consent")
@@ -439,6 +443,7 @@ def run(args):
     a = p.parse_args(args[1:])
     try:
         ollama.normalize(a)
+        claude.normalize(a)
         if a.output.exists():
             raise ValueError("Choose a new output path to preserve earlier work")
         design = Design.from_args(a) if action in ("review","publish") else Design()
