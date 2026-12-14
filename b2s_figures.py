@@ -6,13 +6,15 @@ from urllib.parse import unquote, urlsplit
 
 AUTO_FLAG = "Check automatically matched figure and caption."
 PLACEMENTS = ("auto", "side", "wide", "full")
-DEFAULT = dict(placement="auto", crop=[0, 0, 0, 0], scale=100)
+DEFAULT = dict(placement="auto", crop=[0, 0, 0, 0], scale=100, x=50, y=50)
 
 
 def settings(value):
     if not isinstance(value, dict) or set(value) - DEFAULT.keys():
         raise ValueError("Invalid figure settings")
     result = {**DEFAULT, **value}
+    if any(type(result[k]) is not int or not 0<=result[k]<=100 for k in ("x","y")):
+        raise ValueError("Use horizontal and vertical positions from 0 to 100%.")
     crop = result["crop"]
     if (result["placement"] not in PLACEMENTS or type(result["scale"]) is not int
             or not 25 <= result["scale"] <= 100 or not isinstance(crop, list)

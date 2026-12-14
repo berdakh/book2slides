@@ -128,6 +128,8 @@ def audit(board, blocks, wpm):
         flags = []
         def flag(kind,message,excerpt=""):
             flags.append(dict(kind=kind,message=message,excerpt=excerpt))
+        if "equation_edit" in row:
+            flag("Equation","Verify this instructor equation against the cited source.",row["equation_edit"])
         lines = re.split(r"(?<=[.!?])\s+",notes)
         spoken = re.findall(r"\w+",notes.casefold())
         if len(spoken)<12:

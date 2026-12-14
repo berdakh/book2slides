@@ -149,7 +149,7 @@ def check(rows, blocks, visuals):
         raise ValueError("Expected an opening and a closing slide")
     seen, scripts = set(), set()
     for i, row in enumerate(rows, 1):
-        if not isinstance(row, dict) or set(row) - {"layout", "figure_view"} != (FIELDS | META):
+        if not isinstance(row, dict) or set(row) - {"layout", "figure_view","equation_edit"} != (FIELDS | META):
             raise ValueError(f"Unexpected or missing fields on slide {i}")
         if (row["id"] != f"s{i}" or type(row["locked"]) is not bool
                        or not strings([row["model"], row["prompt_version"]])):
@@ -162,6 +162,11 @@ def check(rows, blocks, visuals):
         if visual is not None and (not isinstance(visual, str) or visual not in visuals
                                    or visuals[visual]["source"] not in ids):
             raise ValueError(f"Unknown or uncited visual on slide {i}")
+        if "equation_edit" in row:
+            expr = row["equation_edit"]
+            if (not strings([expr]) or len(expr)>512 or "figure_view" in row
+                    or (visual and "equation" not in visuals[visual])):
+                raise ValueError(f"Invalid equation override on slide {i}")
         if "figure_view" in row:
             if not visual or "equation" in visuals[visual]:
                 raise ValueError("Figure settings require a cited figure")
@@ -237,7 +242,13 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
         else:
             rows = fixture(blocks)
         if target is not None:
-            rows = [rows[target]]
+            original = board["slides"][target]
+            candidates = [r for r in rows if set(r["source_ids"])==set(original["source_ids"])]
+            if len(candidates)>1:
+                candidates = [r for r in candidates if r["visual"]==original["visual"]]
+            if len(candidates)!=1:
+                raise ValueError("No unique sample slide matches these citations. Edit the slide manually.")
+            rows = candidates
     if not isinstance(rows, list) or any(not isinstance(r, dict) or set(r) != FIELDS for r in rows):
         raise ValueError("Invalid slide schema")
     if target is not None and len(rows) != 1:
@@ -261,6 +272,9 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
             rows[0]["visual"] = original["visual"]
             if payload["notes_only"]:
                 rows[0].update(title=original["title"],body=original["body"])
+        if "equation_edit" in original:
+            rows[0]["visual"] = original["visual"]
+            rows[0]["equation_edit"] = original["equation_edit"]
         if "figure_view" in original and original["visual"] == rows[0]["visual"]:
             rows[0]["figure_view"] = original["figure_view"]
         board["slides"][target] = rows[0]
@@ -312,7 +326,11 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
                 entry["citation"] = chapter.name+" · p. "+", ".join(map(str,pages))
             simple.append(entry)
             visual, html = row["visual"], ""
-            if visual:
+            if "equation_edit" in row:
+                entry["equation"] = row["equation_edit"]
+                html = "<h2>"+escape(entry["equation"])+"</h2><p>Instructor-edited equation</p>"
+                qa.append(row["id"]+" · Check instructor-edited equation against the source.")
+            elif visual:
                 info = visuals[visual]
                 if "equation" in info:
                     entry["equation"] = info["equation"]

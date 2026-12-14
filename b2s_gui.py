@@ -392,6 +392,9 @@ class FigureDialog(QDialog):
             view = dict(placement=PLACEMENTS[self.mode.currentIndex()],
                         crop=[edge.value() for edge in self.edges],scale=self.scale.value())
             self.hint.setText("Check that the crop still matches the caption." if any(view["crop"]) else "")
+            if key==self.row["visual"]:
+                old = settings(self.row.get("figure_view",{}))
+                view.update(x=old["x"],y=old["y"])
             self.edited = place(self.row,key,item,view)
             entry = {k:self.edited[k] for k in ("title","body","layout") if k in self.edited}
             entry.update(figure_entry(self.edited,item))
@@ -1230,6 +1233,7 @@ class Studio(QMainWindow):
         body = box(self.center,horizontal=True,stretch=1,gap=15)
         side = box(body,"card",pad=12,stretch=3)
         side.addWidget(label("LECTURES","eyebrow"))
+        side.addWidget(button("Open visual studio",self.studio,"main"))
         self.slide_list = QListWidget()
         self.slide_list.setIconSize(QSize(80,45))
         side.addWidget(self.slide_list)
@@ -1288,7 +1292,7 @@ class Studio(QMainWindow):
         self.preview.display(path,row["title"]+"\n\n"+row["body"]+"\n\nInstall LibreOffice and Poppler for rendered previews.")
         self.notes.setPlainText(row["notes"])
         keys = self.figure_keys[item["number"]]
-        self.figure_button.setEnabled(bool(keys) and (not row["visual"] or row["visual"] in keys))
+        self.figure_button.setEnabled(bool(keys) and "equation_edit" not in row and (not row["visual"] or row["visual"] in keys))
         self.figure_button.setToolTip("Choose, crop and resize a textbook figure" if keys and
             self.figure_button.isEnabled() else "Equation slide" if row["visual"] else "No figures in this lecture")
         self.regen.setDisabled(row["locked"])
@@ -1299,6 +1303,22 @@ class Studio(QMainWindow):
         self.status.setText(f"Lecture {item['number']}    /    Slide {i+1} of {item['slides']}    ·    "
                             + ("Locked" if row["locked"] else "Editable")
                             + (f"    ·    {len(row['review'])} review flag{'s' if len(row['review'])!=1 else ''}" if row["review"] else ""))
+
+    def studio(self):
+        from b2s_studio import Editor
+        _,path,board,i,_,_ = self.items[self.selected]
+        dialog = Editor(self,board,i)
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if not accepted or board["slides"]==dialog.session.rows:
+            return
+        if load(path)!=board:
+            raise ValueError("Draft changed on disk. Reopen the project.")
+        atomic(path,encode(dict(board,slides=dialog.session.rows)))
+        self.selected += dialog.session.index-i
+        self.save(2)
+        self.page(2)
+        self.start_course()
 
     def figures(self):
         item,path,board,i,_,_ = self.items[self.selected]
@@ -1518,7 +1538,9 @@ class Studio(QMainWindow):
                 check(rows,*data[1:])
                 # Test fit before replacing the last good draft.
                 entry = {k: edited[k] for k in ("title","body","layout") if k in edited}
-                if edited["visual"]:
+                if "equation_edit" in edited:
+                    entry["equation"] = edited["equation_edit"]
+                elif edited["visual"]:
                     visual = data[2][edited["visual"]]
                     if "equation" in visual:
                         entry["equation"] = visual["equation"]

@@ -54,7 +54,7 @@ class Design:
     def metadata(self):
         return dict(theme=self.theme, mode=self.mode, brand=self.brand,
                     logo_sha256=sha256(self.logo).hexdigest() if self.logo else None,
-                    renderer="1.2")
+                    renderer="1.3")
 
     @classmethod
     def from_args(cls, args):

@@ -61,6 +61,57 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("test-model",preview.call_args.args[0])
             self.assertFalse((self.w.root/"course/settings.json").exists())
 
+    def test_studio(self):
+        from b2s_studio import Editor,Presenter
+        for stage in (1,2,3):
+            self.w.next.click()
+            self.wait(stage)
+        board = self.w.items[0][2]
+        editor = Editor(self.w,board,0)
+        editor.show()
+        self.app.processEvents()
+        self.assertTrue(editor.validate(),editor.status.text())
+        editor.insert(True)
+        self.assertFalse(editor.validate())
+        editor.fields["notes"].setPlainText("Which samples stay in the window?")
+        self.assertTrue(editor.validate(),editor.status.text())
+        editor.delete()
+        self.assertEqual(editor.session.rows,board["slides"])
+        editor.list.model().moveRow(editor.list.rootIndex(),0,editor.list.rootIndex(),3)
+        self.app.processEvents()
+        self.assertEqual(editor.session.rows[-1]["title"],board["slides"][0]["title"])
+        editor.undo(False)
+        editor.list.setCurrentRow(0)
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QPoint,Qt
+        editor.list.setCurrentRow(1)
+        editor.tabs.setCurrentIndex(1)
+        self.app.processEvents()
+        canvas = editor.canvas
+        x,y,scale = canvas.frame()
+        l,t,w,h = canvas.regions["Figure"]
+        corner = QPoint(round(x+scale*(l+w-3)),round(y+scale*(t+h-3)))
+        QTest.mousePress(canvas,Qt.LeftButton,pos=corner)
+        QTest.mouseMove(canvas,corner-QPoint(40,0))
+        QTest.mouseRelease(canvas,Qt.LeftButton,pos=corner-QPoint(40,0))
+        self.assertLess(editor.scale.value(),100)
+        self.assertLess(canvas.regions["Figure"][2],w)
+        editor.undo(False)
+        editor.list.setCurrentRow(0)
+        editor.kind.setCurrentIndex(1)
+        self.assertFalse(editor.validate())
+        editor.expr.setPlainText(r"m=\frac{2+8+5}{3}")
+        editor.refresh()
+        self.assertIn("Equation",editor.canvas.regions)
+        self.assertTrue(editor.validate(),editor.status.text())
+        p = Presenter(editor,editor.session.rows,0,editor.render)
+        p.step(1)
+        self.assertEqual(p.notes.toPlainText(),board["slides"][1]["notes"])
+        p.close()
+        editor.save()
+        self.assertTrue(editor.result())
+        self.assertNotIn("equation_edit",board["slides"][0])
+
     def test_stop(self):
         self.w.next.click()
         self.assertFalse(self.w.next.isEnabled())

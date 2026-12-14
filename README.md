@@ -2,6 +2,19 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Visual studio in 1.3
+
+In **Review**, select a slide and choose **Open visual studio**. Changes stay in a private working copy of that lecture until **Save and review** (Ctrl+S). Cancel discards the session after confirmation. Use Ctrl+Z and Ctrl+Shift+Z for undo and redo within the session.
+
+- Drag thumbnails to reorder. Add starts with the current citations. Copy retains the slide contents, so give the copy distinct narration. Unlock a slide before deleting it. Keep at least two slides and use **Sources** to reassign any lost coverage.
+- Click a title or text block to edit it in the inspector. Use up to 38 characters for the title and two lines of 52 characters each for slide text. Edit speaker notes under the canvas. Timing uses the approved words per minute.
+- In **Visual**, choose a textbook figure, crop it and drag it inside its layout frame. Resize with the lower right handle. Position percentages refer to the free space, so reduce Size first if the figure fills its frame.
+- Select a source equation or write one MathText expression without dollar signs. **Restore source** resets a sourced equation. Check instructor edits manually in Lecture quality. Complex equations are exported as images with expressions retained in the storyboard.
+- For unlocked AI slides, select text in an editor, choose a rewrite action and inspect or edit the proposal before applying. The original model receives the selection and cited passages. OpenAI requires a separate preview and confirmation for each request. Offline sample slides support manual editing.
+- Press F5 to rehearse from the selected slide. Use arrows to navigate, N to hide or show notes and the next slide, F to toggle full screen and Esc to exit. Presenter view uses one window. Hide the notes panel before sharing your screen.
+
+Saving checks citations, narration and layout, then rebuilds the lecture previews. Review the result and publish again to get the updated PowerPoint.
+
 ## Lecture authoring and quality review in 1.2
 
 In **Generate**, choose Ollama or OpenAI to enable academic level, teaching style, worked examples and questions. Levels include introductory, undergraduate and graduate, or keep the audience from the approved outline. Styles include professor, tutor, seminar and standard narration. Duration is a target based on words per minute. Offline sample scripts stay fixed. Settings persist with the course and are frozen once drafting starts.
@@ -137,7 +150,7 @@ Version 0.7 passed 41 tests, including GUI chapter selection, source changes, fi
 
 ## Desktop app
 
-Book2Slides 1.2 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
+Book2Slides 1.3 includes a native PySide6 window for **Import → Plan → Generate → Review → Export**. The CLI remains available without Qt.
 
 ### Install and start on Linux
 

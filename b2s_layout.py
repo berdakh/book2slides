@@ -146,7 +146,7 @@ class Canvas:
         if name in ("Title", "Body"):
             self.report.append(f"{name} {size} pt")
 
-    def picture(self, data, dims, rect, equation=False, logo=False):
+    def picture(self, data, dims, rect, equation=False, logo=False, view=None):
         x,y,w,h = rect
         aw,ah = dims
         scale = min(w/aw, h/ah)
@@ -156,8 +156,13 @@ class Canvas:
                 raise ValueError("Equation too wide. Split it before export.")
         elif scale > .75 and not logo:
             self.report.append("Check low-resolution figure labels")
+        if view:
+            scale *= view["scale"]/100
         pw,ph = aw*scale, ah*scale
         left,top = x+(w-pw)/2,y+(h-ph)/2
+        if view:
+            left,top = x+(w-pw)*view["x"]/100,y+(h-ph)*view["y"]/100
+            self.frame = (x,y,w,h)
         name = "Logo" if logo else "Equation" if equation else "Figure"
         self.region(name, left,top,pw,ph)
         if self.preview is not None:
@@ -252,14 +257,21 @@ def draw_figure(c, row, root, ink, accent, full=False):
         frame = (52,263,856,end-263)
     x,y,w,h = frame
     c.shape(*frame,WHITE)
-    scale = view["scale"]/100
-    c.picture(data,dims,(x+w*(1-scale)/2,y+h*(1-scale)/2,w*scale,h*scale))
+    c.picture(data,dims,frame,view=view)
     if c.slide is not None and description:
         c.slide.shapes[-1]._element.nvPicPr.cNvPr.set("descr",description)
     c.report.append("Inspect figure labels at presentation size")
 
 
-def compose(slide, row, i, count, root, design=Design()):
+def preview_result(c,geometry):
+    if geometry is not None:
+        geometry.update({key:(x,y,r-x,b-y) for key,x,y,r,b in c.regions})
+        if hasattr(c,"frame"):
+            geometry["frame"] = c.frame
+    return c.preview
+
+
+def compose(slide, row, i, count, root, design=Design(),geometry=None):
     visual = next((k for k in ("figure","equation") if k in row), None)
     layout = row.get("layout", visual or ("title" if i == 1 else "recap" if i == count else "concept"))
     if layout not in LAYOUTS or (layout in ("equation","figure") and layout != visual):
@@ -282,7 +294,7 @@ def compose(slide, row, i, count, root, design=Design()):
     if visual == "figure" and settings(row.get("figure_view", {}))["placement"] == "full":
         draw_figure(c,row,root,ink,accent,full=True)
         if slide is None:
-            return c.preview
+            return preview_result(c,geometry)
         return f"Slide {i} · {layout} · " + " · ".join(c.report)
     c.shape(52,41,24,5,pop if dark else accent)
     label = {"title":"OPENING", "worked-example":"WORKED EXAMPLE",
@@ -336,7 +348,7 @@ def compose(slide, row, i, count, root, design=Design()):
         c.shape(52,270,6,197,t.accent if layout == "concept" else t.highlight)
         c.text("Body",body,(82,285,795,168),[32,30,28,26,24],t.ink)
     if slide is None:
-        return c.preview
+        return preview_result(c,geometry)
     return f"Slide {i} · {layout} · " + " · ".join(c.report)
 
 
