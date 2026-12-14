@@ -81,12 +81,16 @@ class Cloud:
             for b in blocks])
         return self.generate(PROMPT, selection, consent)
 
-    def generate(self, prompt, selection, consent):
+    def request(self, prompt, selection):
         request = dict(model=self.model, response_format={"type": "json_object"},
                        messages=[dict(role="system", content=prompt),
                                  dict(role="user", content=encode(selection))])
         body = encode(request).encode()
         code = digest([HOST, ROUTE, request])
+        return body, code
+
+    def generate(self, prompt, selection, consent):
+        body, code = self.request(prompt, selection)
         if consent is None:
             print(f"https://{HOST}{ROUTE}   {self.model}   {len(body)} bytes")
             print(encode(selection))

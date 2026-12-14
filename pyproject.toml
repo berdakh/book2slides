@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "book2slides"
-version = "0.4.0"
+version = "0.5.0"
 requires-python = ">=3.10"
 dependencies = ["python-pptx==1.0.2", "Pillow>=10", "matplotlib>=3.8,<4"]
 
@@ -12,4 +12,4 @@ dependencies = ["python-pptx==1.0.2", "Pillow>=10", "matplotlib>=3.8,<4"]
 book2slides = "book2slides:main"
 
 [tool.setuptools]
-py-modules = ["book2slides", "b2s_reader", "b2s_plan", "b2s_draft", "b2s_layout"]
+py-modules = ["book2slides", "b2s_reader", "b2s_plan", "b2s_draft", "b2s_layout", "b2s_course"]

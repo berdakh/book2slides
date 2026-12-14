@@ -71,12 +71,39 @@ def lesson_data(plan, number):
     return lesson, blocks, visuals
 
 
+def course_fixture(ids):
+    if ids == ["b-6ad12d382810-1", "b-98d75b7369fb-1", "b-62af7c24926d-1",
+               "b-c8ec5a16f0c9-1", "b-652e71e46ed8-1"]:
+        return [
+            dict(title="Which samples count?", body="Give each of the three values equal weight.",
+                 notes="How do we turn a group of samples into a single number? Start with the first three values. Each contributes equally to the average.",
+                 source_ids=ids[:3], visual=None, review=[]),
+            dict(title="Find the first window", body="The green points mark 2, 8 and 5.",
+                 notes="Look at the green points inside the window. Read their values from left to right. We have two, eight and five. Leave the last point out for now.",
+                 source_ids=ids[2:4], visual=ids[3]+"-fig0", review=[]),
+            dict(title="Calculate the mean", body="Add the three values and divide by 3.",
+                 notes="Add two, eight and five, then divide by three. The mean is five. Which sample did we leave out, and why?",
+                 source_ids=[ids[2],ids[4]], visual=ids[4]+"-eq0", review=[])]
+    if ids == ["b-fd4d3a5525a0-1", "b-2083dda093b7-1", "b-b6a87ff3720d-1"]:
+        return [
+            dict(title="What changes after one step?", body="Replace the oldest sample with the next one.",
+                 notes="Imagine moving the window one place to the right. We drop the first two and bring in the final two. Before calculating, predict what will happen to the mean.",
+                 source_ids=ids[:2], visual=None, review=[]),
+            dict(title="Average the new window", body="The new samples are 8, 5 and 2.",
+                 notes="The window now holds eight, five and two. Add those values and divide by three. We get five again.",
+                 source_ids=ids[1:], visual=ids[2]+"-eq0", review=[]),
+            dict(title="Why did the mean stay the same?", body="The incoming and outgoing values were equal.",
+                 notes="Can you explain the result without doing the calculation again? Replacing a two with a two leaves the sum unchanged. The number of samples also stays the same, so the mean cannot change.",
+                 source_ids=[ids[1]], visual=None, review=[])]
+    raise ValueError("Use examples/course.md or examples/chapter.md for offline fixtures.")
+
+
 def fixture(blocks):
     """Original, hand-authored sample. Never use it for an unrelated lesson."""
     ids = list(blocks)
     if ids != ["b-fc38be87ef79-1", "b-dcfd4dd1729e-1", "b-9b22212f3f7c-1",
                "b-eed37dabc18d-1", "b-3a7b2e0b7069-1"]:
-        raise ValueError("Offline fixture requires examples/chapter.md. Use --model for other material.")
+        return course_fixture(ids)
     return [
         dict(title="What does the window keep?", body="Give each sample equal weight.",
              notes="How can we summarize a signal as it changes? Take three consecutive samples and give each the same weight. As each new sample arrives, move the window forward by one place.",
@@ -127,15 +154,19 @@ def check(rows, blocks, visuals):
         raise ValueError("Slides must cover all lesson source IDs")
 
 
-def generate(a, board, plan, lesson, blocks, visuals, target=None):
-    if a.model is not None:
-        if not a.model.strip():
-            raise ValueError("Model name is required")
-        payload = dict(audience=plan["audience"], title=lesson["title"],
+def selection(board, plan, lesson, blocks, visuals):
+    return dict(audience=plan["audience"], title=lesson["title"],
                        objectives=lesson["objectives"], prerequisites=lesson["prerequisites"],
                        glossary=board["glossary"], target_words=board["target_words"],
                        passages=[dict(id=k, text=b["text"]) for k, b in blocks.items()],
                        visuals=visuals)
+
+
+def generate(a, board, plan, lesson, blocks, visuals, target=None):
+    if a.model is not None:
+        if not a.model.strip():
+            raise ValueError("Model name is required")
+        payload = selection(board, plan, lesson, blocks, visuals)
         prompt = PROMPT
         if target is not None:
             payload["replace"] = {k: board["slides"][target][k] for k in FIELDS}
@@ -176,7 +207,7 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
     return board
 
 
-def render(chapter, board, plan, lesson, blocks, visuals, dest, publish):
+def render(chapter, board, plan, lesson, blocks, visuals, dest, publish, *, quiet=False):
     """Stage review and PowerPoint from the same checked rows and assets."""
     rows = board["slides"]
     total = sum(len(r["notes"].split()) for r in rows)
@@ -269,6 +300,8 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
         (ready / "review.html").write_text("\n".join(page), encoding="utf8")
         (ready / "qa.md").write_text("\n".join(qa), encoding="utf8")
         ready.rename(dest)
+    if quiet:
+        return
     print(summary)
     print(dest / "review.html")
     if not publish:

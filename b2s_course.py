@@ -1,0 +1,246 @@
+"""Resumable, ordered course drafting and local publication."""
+import argparse
+import fcntl
+from hashlib import sha256
+from html import escape
+from math import ceil
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import tempfile
+from types import SimpleNamespace
+
+from b2s_draft import (PROMPT, VERSION, approved, check, generate, lesson_data,
+                       load, render, selection)
+from b2s_plan import Cloud, HOST, ROUTE, digest, encode, save, strings
+from book2slides import verify
+
+
+def checksum(path):
+    h = sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def atomic(path, text):
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / "new"
+        staged.write_text(text, encoding="utf8")
+        os.replace(staged, path)
+
+
+def inventory(folder):
+    return {str(p.relative_to(folder)): checksum(p) for p in sorted(folder.rglob("*"))
+            if p.is_file() and p != folder / "receipt.json"}
+
+
+def stage(chapter, plan, entry, root, publish):
+    board = entry["board"]
+    key = digest(board)
+    number = board["lesson"]
+    name = f"lecture-{number:03}"
+    parent = root / name
+    parent.mkdir(exist_ok=True)
+    folder = parent / (("export-" if publish else "review-") + key)
+    if folder.exists():
+        if not (folder/"receipt.json").is_file() or load(folder/"receipt.json") != inventory(folder):
+            raise ValueError(f"Changed or incomplete files in {folder}. Preserved. Use a new output directory.")
+    else:
+        with tempfile.TemporaryDirectory(dir=parent) as tmp:
+            ready = Path(tmp) / "ready"
+            render(chapter, board, plan, *entry["data"], ready, publish, quiet=True)
+            if publish:
+                verify(ready/"lecture.pptx", [r["notes"] for r in board["slides"]])
+            (ready/"receipt.json").write_text(encode(inventory(ready)), encoding="utf8")
+            ready.rename(folder)
+    return folder
+
+
+def queue(root, token, folders):
+    target = root / ("slidestudio-" + token)
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            ready = Path(tmp) / "queue"
+            ready.mkdir()
+            for i, folder in enumerate(folders, 1):
+                shutil.copyfile(folder/"lecture.pptx", ready/f"lecture-{i:03}.pptx")
+            ready.rename(target)
+    paths = []
+    for i, folder in enumerate(folders, 1):
+        path = target / f"lecture-{i:03}.pptx"
+        if not path.is_file() or checksum(path) != checksum(folder/"lecture.pptx"):
+            raise ValueError(f"Missing or edited queue file {path}. No files replaced.")
+        paths.append(str(path.relative_to(root)))
+    return paths
+
+
+def progress(root, phase, finished, total):
+    atomic(root/"progress.json", encode(dict(phase=phase, completed=finished, total=total)))
+
+
+def index(root, plan, jobs, token, paths=None):
+    items = []
+    for i, job in enumerate(jobs, 1):
+        lesson = job["data"][0]
+        rows = job["board"]["slides"]
+        words = sum(len(s["notes"].split()) for s in rows)
+        folder = job["export"] if paths else job["review"]
+        items.append(dict(number=i, title=lesson["title"], slides=len(rows),
+                          objectives=lesson["objectives"], prerequisites=lesson["prerequisites"],
+                          words=words, seconds=ceil(words*60/plan["wpm"]),
+                          folder=str(folder.relative_to(root)),
+                          draft=str(job["file"].relative_to(root)),
+                          deck=paths[i-1] if paths else None))
+    status = "Published" if paths else "Review"
+    seconds = sum(r["seconds"] for r in items)
+    manifest = dict(status=status, revision=token, plan_revision=plan["revision"],
+                    estimated_seconds=seconds, wpm=plan["wpm"], lectures=items)
+    page = ['''<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Course overview</title><style>
+body{margin:6% auto;padding:0 5%;max-width:900px;background:#f3f7f7;color:#102d42;font:17px/1.5 system-ui}
+article{border-left:5px solid #006d69;background:white;padding:1rem 2rem;margin:1em 0}
+h2{margin:0}a{color:#00645f;font-weight:600;margin-right:1em}small{color:#356173}</style>''',
+            f"<h1>Course overview</h1><p>{status} · {len(items)} lectures · "
+            f"{seconds//60} min {seconds%60} sec estimated at {plan['wpm']} wpm</p>"]
+    for item in items:
+        folder = item["folder"]
+        page.append(f"""<article><small>LECTURE {item['number']:03} · {item['slides']} slides ·
+{item['words']} words · {item['seconds']} sec</small><h2>{escape(item['title'])}</h2>
+<p>{escape(' '.join(item['objectives']))}</p>
+<a href="{folder}/review.html">Review slides and scripts</a>
+<a href="{folder}/qa.md">Quality checks</a>""")
+        if paths:
+            page.append(f"""<a href="{item['deck']}">PowerPoint</a>
+<a href="{folder}/speaker-notes.md">Script</a>""")
+        page.append("</article>")
+    if paths:
+        # Retain each published order even after a different revision is active.
+        atomic(root/f"course-{token}.json", encode(manifest))
+    atomic(root/"course.json", encode(manifest))
+    atomic(root/"index.html", "\n".join(page))
+    progress(root, status, len(jobs), len(jobs))
+    print(root/"index.html")
+    if paths:
+        print("SlideStudio import folder", (root/paths[0]).parent)
+    else:
+        print("After reviewing all lectures, repeat with --approve", token)
+
+
+def execute(a, plan):
+    root = a.output
+    glossary = load(a.glossary) if a.glossary else {}
+    if not isinstance(glossary, dict) or not strings(list(glossary)+list(glossary.values())):
+        raise ValueError("Expected a glossary mapping terms to text")
+    if a.minutes is not None and not 0 < a.minutes <= 180:
+        raise ValueError("Choose a duration between zero and 180 minutes")
+    if a.model is not None and not a.model.strip():
+        raise ValueError("Provide a model name")
+    if not a.model and a.consent:
+        raise ValueError("Offline mode does not accept cloud consent")
+    jobs = []
+    for i in range(1, len(plan["lessons"])+1):
+        data = lesson_data(plan, i)
+        minutes = a.minutes or data[0]["estimated_seconds"]/60
+        board = dict(status="draft", lesson=i, plan_revision=plan["revision"],
+                     glossary=glossary, target_words=ceil(minutes*plan["wpm"]))
+        payload = selection(board, plan, *data)
+        body, code = Cloud(a.model).request(PROMPT, payload) if a.model else (b"", None)
+        jobs.append(dict(data=data, board=board, payload=payload, size=len(body), code=code,
+                         file=root/"drafts"/f"lecture-{i:03}.json"))
+    config = dict(version=VERSION, plan=plan["revision"], model=a.model, minutes=a.minutes,
+                  glossary=digest(glossary), requests=[j["code"] for j in jobs])
+    scope = digest(config)
+    marker = root/"settings.json"
+    if marker.exists():
+        if load(marker) != config:
+            raise ValueError("Course settings changed. Use a fresh folder to preserve this course.")
+    elif any(root.iterdir()):
+        raise ValueError("Choose an empty folder or a previous course directory")
+    missing = [j for j in jobs if not j["file"].exists()]
+    if a.approve and missing:
+        raise ValueError("Prepare and review all drafts before approving")
+    if a.model and missing and a.consent != scope:
+        if a.consent is not None:
+            raise ValueError("Consent does not match the approved course requests")
+        print(f"https://{HOST}{ROUTE} · {a.model} · one request per missing lesson")
+        for j in jobs:
+            print("Lesson", j["board"]["lesson"], j["size"], "bytes",
+                  "(cached)" if j not in missing else "(pending)")
+            print(encode(j["payload"]))
+        print("To authorize this course request set, repeat with --consent", scope)
+        return
+    if not marker.exists():
+        save(marker, config)
+    progress(root, "Drafting", 0, len(jobs))
+    for i, job in enumerate(jobs, 1):
+        path = job["file"]
+        if path.exists():
+            board = load(path)
+            if any(board[k] != v for k,v in job["board"].items()):
+                raise ValueError(f"Draft {i} does not match this course")
+            check(board["slides"], *job["data"][1:])
+            job["board"] = board
+        else:
+            print(f"Drafting lecture {i}/{len(jobs)}", flush=True)
+            args = SimpleNamespace(model=a.model, consent=job["code"])
+            generate(args, job["board"], plan, *job["data"])
+            save(path, job["board"])
+        progress(root, "Drafting", i, len(jobs))
+    token = digest([scope, [digest(j["board"]) for j in jobs]])
+    if a.approve and a.approve != token:
+        raise ValueError("Drafts changed. Run without --approve and review the new course.")
+    published = root/f"course-{token}.json"
+    publishing = bool(a.approve) or (published.is_file() and load(published)["revision"] == token)
+    progress(root, "Rendering reviews", 0, len(jobs))
+    for job in jobs:
+        if a.approve and not (root / f"lecture-{job['board']['lesson']:03}" /
+                               ("review-" + digest(job["board"]))).exists():
+            raise ValueError("Missing review. Run without --approve first.")
+        job["review"] = stage(a.chapter, plan, job, root, False)
+        progress(root, "Rendering reviews", job["board"]["lesson"], len(jobs))
+    if not publishing:
+        index(root, plan, jobs, token)
+        return
+    progress(root, "Exporting", 0, len(jobs))
+    folders = []
+    for i, job in enumerate(jobs, 1):
+        print(f"Verifying lecture {i}/{len(jobs)}", flush=True)
+        folder = stage(a.chapter, plan, job, root, True)
+        job["export"] = folder
+        folders.append(folder)
+        progress(root, "Exporting", i, len(jobs))
+    paths = queue(root, token, folders)
+    index(root, plan, jobs, token, paths)
+
+
+def run(args):
+    p = argparse.ArgumentParser(prog="book2slides course",
+        description="Prepare or resume an ordered course. Review before local publication.")
+    p.add_argument("chapter", type=Path)
+    p.add_argument("plan", type=Path)
+    p.add_argument("output", type=Path)
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--fixture", action="store_true")
+    group.add_argument("--model")
+    p.add_argument("--glossary", type=Path)
+    p.add_argument("--minutes", type=float, help="Target minutes per lecture")
+    p.add_argument("--consent")
+    p.add_argument("--approve")
+    a = p.parse_args(args)
+    try:
+        plan = approved(a.chapter, a.plan)
+        a.output.mkdir(parents=True, exist_ok=True)
+        fd = os.open(a.output, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            execute(a, plan)
+        finally:
+            os.close(fd)
+    except KeyboardInterrupt:
+        p.exit(130, "Stopped. Repeat the command to reuse completed lectures.\n")
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.TimeoutExpired) as exc:
+        p.error(str(exc))

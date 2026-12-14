@@ -1,6 +1,56 @@
 # Book2Slides
 
-Version 0.4 turns one approved lesson into an editable PowerPoint with full speaker notes. Start with [installation](#run-locally), then try the [offline walkthrough](#offline-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
+Version 0.5 turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#run-locally), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
+
+## Build a course from a chapter
+
+The course command takes one approved Markdown chapter outline and processes every lesson in the approved order. It creates an offline review page, then writes a separate editable PowerPoint with native speaker notes for each lecture after your approval. Try this two-lecture example after [installation](#run-locally).
+
+| Lesson | SlideStudio deck | Spoken script | Estimate at 135 wpm |
+|---|---|---|---|
+| Calculate the first average | [Lecture 001](examples/course-demo/lecture-001.pptx) | [Notes](examples/course-demo/lecture-001.md) | 33 s |
+| Slide the window forward | [Lecture 002](examples/course-demo/lecture-002.pptx) | [Notes](examples/course-demo/lecture-002.md) | 36 s |
+
+### Offline course walkthrough
+
+The [chapter](examples/course.md) and its two lessons are hand-authored fixtures. The fixture matches the supplied block groups. You can reorder the two lessons before approving the outline. Use a model for other chapters or custom groupings.
+
+```bash
+book2slides plan examples/course.md out/course-plan.json --audience "Engineering students"
+# Check lesson boundaries, titles and objectives in out/course-plan.json.
+book2slides approve examples/course.md out/course-plan.json out/course-approved.json
+book2slides course examples/course.md out/course-approved.json out/course --fixture --minutes 0.65
+```
+
+Open out/course/index.html locally. Read the scripts, inspect the slide previews and check the cited source passages. To edit, change the slide text or notes in drafts/lecture-001.json or drafts/lecture-002.json and repeat the course command. A changed lecture gets a new review folder. Leave the settings and generated review files intact.
+
+When satisfied, substitute the approval digest printed after the latest review.
+
+```bash
+book2slides course examples/course.md out/course-approved.json out/course --fixture --minutes 0.65 --approve DIGEST
+```
+
+The command verifies the first deck's slide-to-notes relationships before exporting the next lecture. The final index links to each deck and script. Import the numbered PPTX files from the printed slidestudio folder in ascending order. First check one lecture in Lecture Director with rewriting disabled. Confirm timing and pronunciation in a pilot video before starting a narration batch. No videos are created or published by Book2Slides.
+
+### Use your own chapter
+
+Follow [Plan a chapter](#plan-a-chapter) and approve the outline. Use the same chapter and approved file in this command. Replace MODEL_NAME with your chosen model.
+
+```bash
+book2slides course chapter.md out/approved.json out/my-course --model MODEL_NAME --minutes 10
+```
+
+This first run shows each lesson's selected Markdown, caption metadata, objectives, glossary, model and request size. The preview can contain sensitive text. Review it privately. Set OPENAI_API_KEY in the environment and repeat with `--consent DIGEST` to authorize the listed set. Each pending lesson uses a separate request. Retries can incur additional charges. The model receives no figure files. The glossary is optional via `--glossary terms.json`. Omit `--minutes` to use the individual source estimates.
+
+After reviewing index.html, run the same command with `--approve DIGEST` using the new course approval digest. Completed drafts need no cloud credentials or consent for local review and export. Cloud consent and local approval serve different purposes.
+
+### Resume and revisions
+
+- Resume after Ctrl+C, a timeout or an interrupted export by repeating the same command with the same settings and destination. Keep the original consent digest for any pending model requests. A request interrupted before its draft was saved may need to run again.
+- progress.json records the phase and completed count. course.json lists lecture order, objectives, paths and duration estimates. The index and manifest reflect the most recent completed review or publication. An interrupted job can leave the previous index visible.
+- A saved draft is reused. Review and export folders have revision IDs. Edits change the approval digest. Previous published manifests and SlideStudio folders remain available. A new chapter, outline revision, provider or target duration needs a fresh course folder.
+- Completed lecture files have checksums. A changed deck stops the run and remains untouched. Keep manual PowerPoint edits in a separate copy. Use a new output directory if you need to rebuild around a modified export.
+- Keep the entire output private. It includes selected manuscript excerpts, local figures and scripts. Use a local Linux filesystem with directory locks and atomic renames.
 
 ## Slide design and equations
 
@@ -137,7 +187,7 @@ Each slide needs a title, body and spoken notes. Optionally supply a local figur
 
 ## Verification
 
-Passed 23 tests (five layout, seven drafting, six planning and five handoff tests) with Python 3.12.16 and SlideStudio 1.7.0 at 8723b4f. Ran the installed CLI in a virtual environment using preinstalled packages. The original three scripts matched the editable importer manifest exactly. The writer normalizes line endings to LF and strips outer whitespace. The independent XML check follows presentation order, forward and reverse notes relationships and only the body placeholder. SlideStudio tools.deck also strips outer whitespace.
+Version 0.5 passed 29 tests (six course, five layout, seven drafting, six planning and five handoff tests) with Python 3.12.16 and SlideStudio 1.7.0 at 8723b4f. Ran the installed CLI in a virtual environment using preinstalled packages. The original three scripts matched the editable importer manifest exactly. The writer normalizes line endings to LF and strips outer whitespace. The independent XML check follows presentation order, forward and reverse notes relationships and only the body placeholder. SlideStudio tools.deck also strips outer whitespace.
 
 To include the optional SlideStudio tests, make SlideStudio's dependencies available and run from this checkout with the appropriate source path.
 
@@ -147,6 +197,11 @@ TEST_SLIDESTUDIO=1 PYTHONPATH=../slidestudio/src python -m unittest -v
 
 The six-slide showcase passed both editable and rendered imports using the SlideStudio tools.deck worker with pypdfium2 5.13.0. Every script matched in order. All six rendered pages retained their heading and body text. Reviewed all six LibreOfficeDev 26.8 preview images. Full Lecture Director GUI testing requires PySide6 and remains pending.
 
-Untested • clean Ubuntu and Pop!_OS 22.04 installation, real textbook pilot, Kokoro, video and caption export, Microsoft PowerPoint rendering, network isolation and batch recovery.
+Untested • clean Ubuntu and Pop!_OS 22.04 installation, real textbook pilot, Kokoro, video and caption export, Microsoft PowerPoint rendering, and OS-level network isolation.
 
 The 0.4 CLI smoke test used Python 3.12.16 with preinstalled dependencies on Debian 13 and Pandoc 3.1.11.1. Verified chapter and section planning, approval, offline drafting, review, publication and legacy PPTX export. SlideStudio imported all three new scripts in order. The selected-lesson test verified that lesson two excluded lesson one from the request preview. Cloud tests used a mock transport for consent scope, failure handling and retries. Live model output and billing were not tested.
+
+
+### Course verification
+
+The two-lecture offline walkthrough produced six slides. The SlideStudio 1.7.0 import worker preserved the six approved scripts in order in both editable and rendered modes. The automated course tests cover simulated cloud interruption, interrupted export, order and asset isolation, changed drafts, manual edits and source changes. Cloud responses are simulated. Real model quality, the Lecture Director GUI and a complete narrated course still need a real chapter pilot.
