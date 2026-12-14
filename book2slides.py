@@ -1,5 +1,6 @@
 """Small offline PowerPoint handoff for reviewed storyboards."""
 import argparse
+import sys
 import json
 import tempfile
 from pathlib import Path
@@ -102,7 +103,10 @@ def export(source, dest):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] and sys.argv[1] in ("inspect", "plan", "approve"):
+        from b2s_plan import run
+        return run(sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Also available: inspect, plan, approve. Use COMMAND --help.")
     parser.add_argument("storyboard", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
