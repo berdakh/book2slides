@@ -66,9 +66,8 @@ def lesson_data(plan, number):
             if "sha256" in fig:
                 visuals[f"{key}-fig{i}"] = dict(source=key, alt=fig["alt"], caption=fig["caption"])
         for i, eq in enumerate(block["math"]):
-            text = re.sub(r"\\(?:tag|label)\{[^}]*\}", "", eq["source"]).strip()
-            if re.fullmatch(r"[^\\{}_^\n]{1,32}", text):
-                visuals[f"{key}-eq{i}"] = dict(source=key, equation=text)
+            text = eq["source"].strip()
+            visuals[f"{key}-eq{i}"] = dict(source=key, equation=text)
     return lesson, blocks, visuals
 
 
@@ -95,7 +94,7 @@ def check(rows, blocks, visuals):
         raise ValueError("Expected an opening and a closing slide")
     seen, scripts = set(), set()
     for i, row in enumerate(rows, 1):
-        if not isinstance(row, dict) or set(row) != (FIELDS | META):
+        if not isinstance(row, dict) or set(row) - {"layout"} != (FIELDS | META):
             raise ValueError(f"Unexpected or missing fields on slide {i}")
         if (row["id"] != f"s{i}" or type(row["locked"]) is not bool
                        or not strings([row["model"], row["prompt_version"]])):
@@ -170,6 +169,8 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
         if (not strings(rows[0]["source_ids"]) or
                 set(rows[0]["source_ids"]) != set(board["slides"][target]["source_ids"])):
             raise ValueError("Replacement changed the cited passages")
+        if "layout" in board["slides"][target]:
+            rows[0]["layout"] = board["slides"][target]["layout"]
         board["slides"][target] = rows[0]
     check(board["slides"], blocks, visuals)
     return board
@@ -204,6 +205,8 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
         simple = []
         for row in rows:
             entry = {k: row[k] for k in ("title", "body", "notes")}
+            if "layout" in row:
+                entry["layout"] = row["layout"]
             simple.append(entry)
             visual, html = row["visual"], ""
             if visual:
@@ -241,17 +244,26 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
 <aside><strong>Speaker notes</strong><p>{escape(row['notes'])}</p>
 <p>{escape(flags)}</p><details><summary>Source passages</summary>{escape(sources)}</details>
 </aside></article>""")
+        source = stage / "input.json"
+        source.write_text(encode(simple), encoding="utf8")
+        export(source, ready)
+        qa.append((ready / "qa.md").read_text(encoding="utf8"))
+        for i in range(1, len(rows)+1):
+            image = ready / "preview" / f"{i:03}.png"
+            if image.exists():
+                uri = "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode()
+                page[i-len(rows)-1] = page[i-len(rows)-1].replace(
+                    "<article><section>", f'<article><div><img style="max-height:none;width:100%" alt="Slide {i}" src="{uri}"><details><summary>Slide text</summary><section>').replace(
+                    "</section>", "</section></details></div>")
         if publish:
-            source = stage / "input.json"
-            source.write_text(encode(simple), encoding="utf8")
-            export(source, ready)
             for entry in simple:
                 if "figure" in entry:
                     name = entry["figure"]
                     (ready / name).write_bytes((stage / name).read_bytes())
             board = dict(board, status="approved", revision=digest(board))
         else:
-            ready.mkdir()
+            (ready / "lecture.pptx").unlink()
+            (ready / "speaker-notes.md").unlink()
         for filename, value in [("sources.json", blocks), ("storyboard.json", board)]:
             (ready / filename).write_text(encode(value), encoding="utf8")
         (ready / "review.html").write_text("\n".join(page), encoding="utf8")

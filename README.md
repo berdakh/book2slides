@@ -1,6 +1,37 @@
 # Book2Slides
 
-Version 0.3 turns one approved lesson into an editable PowerPoint with full speaker notes. Start with [installation](#run-locally), then try the [offline walkthrough](#offline-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
+Version 0.4 turns one approved lesson into an editable PowerPoint with full speaker notes. Start with [installation](#run-locally), then try the [offline walkthrough](#offline-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
+
+## Slide design and equations
+
+[Download the six-slide PowerPoint](examples/showcase/lecture.pptx) · [Inspect the source](examples/design.json) · [Read the speaker notes](examples/showcase/speaker-notes.md)
+
+![Six slides about moving averages rendered by LibreOffice](examples/showcase/overview.jpg)
+
+After installing the project, run this offline example.
+
+```bash
+book2slides examples/design.json out/showcase
+```
+
+The 16:9 theme uses editable headings, body text, geometric shapes and progress bars. The exporter chooses title, concept and recap by position. An original figure or equation takes precedence. Set the optional `layout` in a draft slide or legacy row to select a compatible layout. Use `worked-example` for a calculation or walkthrough. Set it before review and keep slide IDs and citations intact.
+
+| Layout | Intended use |
+|---|---|
+| title | Opening question and brief context |
+| concept | A principle and its explanation |
+| figure | Local image at its original aspect ratio |
+| equation | Centered expression with a short explanation |
+| worked-example | Calculation, diagram or text walkthrough |
+| recap | Closing question or takeaway |
+
+For a legacy JSON row, put the math expression in `equation` without dollar delimiters. Escape each backslash for JSON. For example, `"equation": "\\frac{1}{N} \\sum_{k=0}^{N-1} x_{t-k}"`. In the approved workflow, visuals reference original source blocks. The reader retains the math source in sources.json. To change a source equation, edit the chapter and reapprove the changed plan.
+
+Short basic arithmetic remains editable text. Other single expressions use Matplotlib MathText and are embedded as transparent PNGs. No external TeX shell is invoked. Supported examples include fractions, sums, Greek symbols, roots, superscripts and subscripts. Custom macros, full LaTeX documents, multiline environments and oversized expressions require revision. Check notation against the original after rendering.
+
+Install LibreOffice Impress and Poppler utilities for slide images. On Ubuntu the packages are `libreoffice-impress`, `poppler-utils` and `fonts-dejavu-core`. The exporter uses a temporary LibreOffice profile, writes preview/001.png and subsequent pages, and records preview status in qa.md. The review page includes rendered images when available and falls back to HTML if conversion is unavailable. Review keeps the temporary PowerPoint private to the staging directory. Publish writes the final deck.
+
+The fitter measures DejaVu Sans, wraps text and checks content boxes for overlap and off-slide placement. Body text stays at 24 points or larger. If a slide cannot fit, split the content and narration manually to preserve their alignment. Inspect diagram labels and mathematical details visually. Text inside supplied images is not measured.
 
 ## Plan a chapter
 
@@ -55,7 +86,7 @@ book2slides publish examples/sections.md out/approved.json out/slides.json out/l
 
 Replace DIGEST with the exact value printed by review after checking that version. Publication here writes local files only. The output folder contains lecture.pptx, speaker-notes.md, storyboard.json, sources.json, review.html, qa.md and referenced images. Each script is written into the slide's native notes and checked independently against the original text. Reuse the approved deck without another model request.
 
-The HTML page is an approximate preview, not a PowerPoint rendering. Review flags, source links, duration estimates and glossary text stay outside the spoken script. A deviation above 20 percent triggers a length warning. Simple short equations remain editable text. Complex LaTeX stays in the source passages for review. Figures must be local PNG or JPEG files. Inspect long lines and formulas in your presentation application.
+Review flags, source links, duration estimates and glossary text stay outside the spoken script. A deviation above 20 percent triggers a length warning. Simple short equations remain editable text. MathText equations are rasterized with source retained. Figures must be local PNG or JPEG files. Inspect long lines and formulas in your presentation application.
 
 ### Edit, lock or regenerate
 
@@ -96,7 +127,7 @@ python -m unittest -v
 
 Edit one notes field in examples/storyboard.json, leaving the other entries intact. Keep the figure next to the input. Run the same command with out/v2 and compare speaker-notes.md against v1. Existing folders are protected. This rebuilds the whole deck from JSON. Manual PowerPoint edits do not round-trip. For AI regeneration and slide locks use the approved lesson workflow above.
 
-Each slide needs a title, body and spoken notes. Optionally supply a local figure or a short plain-text equation. The sample equation is editable text. Keep copy short and inspect the layout manually. Automatic overflow checks are pending.
+Each slide needs a title, body and spoken notes. Optionally supply a local figure or a short plain-text equation. The sample equation is editable text. Keep copy short and inspect the layout manually. Read qa.md for layout details.
 
 ## SlideStudio handoff
 
@@ -106,7 +137,7 @@ Each slide needs a title, body and spoken notes. Optionally supply a local figur
 
 ## Verification
 
-Passed eighteen tests (seven drafting tests, six planning tests and five handoff tests) with Python 3.12.16 and SlideStudio 1.7.0 at 8723b4f. Ran the installed CLI in a virtual environment using preinstalled packages. The original three scripts matched the editable importer manifest exactly. The writer normalizes line endings to LF and strips outer whitespace. The independent XML check follows presentation order, forward and reverse notes relationships and only the body placeholder. SlideStudio tools.deck also strips outer whitespace.
+Passed 23 tests (five layout, seven drafting, six planning and five handoff tests) with Python 3.12.16 and SlideStudio 1.7.0 at 8723b4f. Ran the installed CLI in a virtual environment using preinstalled packages. The original three scripts matched the editable importer manifest exactly. The writer normalizes line endings to LF and strips outer whitespace. The independent XML check follows presentation order, forward and reverse notes relationships and only the body placeholder. SlideStudio tools.deck also strips outer whitespace.
 
 To include the optional SlideStudio tests, make SlideStudio's dependencies available and run from this checkout with the appropriate source path.
 
@@ -114,8 +145,8 @@ To include the optional SlideStudio tests, make SlideStudio's dependencies avail
 TEST_SLIDESTUDIO=1 PYTHONPATH=../slidestudio/src python -m unittest -v
 ```
 
-Blocked here by missing PySide6 and LibreOffice • full Lecture Director UI and rendered import. Only the editable tools.deck worker ran, using pypdfium2 5.13.0. No automated test failed.
+The six-slide showcase passed both editable and rendered imports using the SlideStudio tools.deck worker with pypdfium2 5.13.0. Every script matched in order. All six rendered pages retained their heading and body text. Reviewed all six LibreOfficeDev 26.8 preview images. Full Lecture Director GUI testing requires PySide6 and remains pending.
 
-Untested • clean Ubuntu and Pop!_OS 22.04 installation, real textbook pilot, Kokoro, video and caption export, visual review, network isolation and batch recovery.
+Untested • clean Ubuntu and Pop!_OS 22.04 installation, real textbook pilot, Kokoro, video and caption export, Microsoft PowerPoint rendering, network isolation and batch recovery.
 
-The 0.3 CLI smoke test used Python 3.12.16 with preinstalled dependencies on Debian 13 and Pandoc 3.1.11.1. Verified chapter and section planning, approval, offline drafting, review, publication and legacy PPTX export. SlideStudio imported all three new scripts in order. The selected-lesson test verified that lesson two excluded lesson one from the request preview. Cloud tests used a mock transport for consent scope, failure handling and retries. Live model output and billing were not tested.
+The 0.4 CLI smoke test used Python 3.12.16 with preinstalled dependencies on Debian 13 and Pandoc 3.1.11.1. Verified chapter and section planning, approval, offline drafting, review, publication and legacy PPTX export. SlideStudio imported all three new scripts in order. The selected-lesson test verified that lesson two excluded lesson one from the request preview. Cloud tests used a mock transport for consent scope, failure handling and retries. Live model output and billing were not tested.

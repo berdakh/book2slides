@@ -9,8 +9,8 @@ from zipfile import ZipFile
 from posixpath import normpath, dirname, basename, join
 
 from pptx import Presentation
-from pptx.dml.color import RGBColor
-from pptx.util import Inches, Pt
+from b2s_layout import compose, previews
+from pptx.util import Inches
 
 
 def related(z, part, kind, rid=None):
@@ -44,18 +44,6 @@ def verify(path, scripts):
                 raise ValueError(f"Script mismatch on slide {i}")
 
 
-def label(slide, text, y, height, size, color="142C46", bold=False):
-    box = slide.shapes.add_textbox(Inches(.85), Inches(y), Inches(11.65), Inches(height))
-    frame = box.text_frame
-    frame.auto_size = None
-    frame.word_wrap = True
-    frame.text = text
-    for paragraph in frame.paragraphs:
-        font = paragraph.font
-        font.name, font.size, font.bold = "DejaVu Sans", Pt(size), bold
-        font.color.rgb = RGBColor.from_string(color)
-
-
 def export(source, dest):
     source, dest = Path(source).resolve(), Path(dest)
     if dest.exists():
@@ -65,28 +53,18 @@ def export(source, dest):
         raise ValueError("Expected a nonempty slide list")
     deck = Presentation()
     deck.slide_width, deck.slide_height = Inches(40 / 3), Inches(7.5)
-    scripts = []
+    scripts, report = [], []
     for i, row in enumerate(rows, 1):
-        if (not isinstance(row, dict) or set(row) - {"title","body","notes","figure","equation"}
+        if (not isinstance(row, dict) or set(row) - {"title","body","notes","figure","equation","layout"}
                 or any(not isinstance(row.get(k), str) or not row[k].strip()
                        for k in {"title","body","notes"} | set(row))
                 or ("figure" in row and "equation" in row)):
             raise ValueError(f"Invalid slide {i}. Check title, body, notes and visual.")
         slide = deck.slides.add_slide(deck.slide_layouts[6])
-        label(slide, f"LECTURE     /     {i:02} OF {len(rows):02}", .52, .5, 16, "007864", True)
-        label(slide, row["title"], 1.24, 1, 36, bold=True)
-        label(slide, row["body"], 2.55, 1.2, 26)
-        if "figure" in row:
-            asset = (source.parent / row["figure"]).resolve()
-            if not asset.is_relative_to(source.parent) or not asset.is_file():
-                raise ValueError(f"Missing or unsafe local figure on slide {i}")
-            pic = slide.shapes.add_picture(str(asset), 0, Inches(3.9), height=Inches(3))
-            if pic.width > Inches(11.65):
-                pic.height = int(pic.height * Inches(11.65) / pic.width)
-                pic.width = Inches(11.65)
-            pic.left = (deck.slide_width - pic.width) // 2
-        if "equation" in row:
-            label(slide, row["equation"], 4.1, 1.5, 40, "007864", True)
+        try:
+            report.append(compose(slide, row, i, len(rows), source.parent))
+        except ValueError as exc:
+            raise ValueError(f"Slide {i} · {exc}") from exc
         script = row["notes"].replace("\r\n", "\n").replace("\r", "\n").strip()
         slide.notes_slide.notes_text_frame.text = script
         scripts.append(script)
@@ -99,6 +77,8 @@ def export(source, dest):
         notes = "\n\n".join(f"## Slide {i}\n\n{s}" for i,s in enumerate(scripts, 1))
         (folder / "speaker-notes.md").write_text(notes + "\n", encoding="utf8")
         (folder / "storyboard.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf8")
+        report.append(previews(folder, len(rows)))
+        (folder / "qa.md").write_text("\n\n".join(report), encoding="utf8")
         folder.rename(dest)
 
 
