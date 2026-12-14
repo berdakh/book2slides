@@ -125,6 +125,36 @@ class LocalTests(unittest.TestCase):
         request = json.loads(calls[0]["messages"][1]["content"])
         self.assertEqual(request["passages"][-1]["id"],"p28")
 
+    def test_resume_after_long_slide(self):
+        chapter = self.source.parent/"course.md"
+        outline,approved = self.root/"plan",self.root/"approved"
+        self.cli(plan.run,"plan",chapter,outline,"--audience","Students")
+        self.cli(plan.run,"approve",chapter,outline,approved)
+        args = [chapter,approved,self.root/"course","--ollama","demo:3b","--minutes","0.5"]
+        normal = dict(title="Moving average",body="A window moves.",notes="Which samples are in the window?")
+        closing = dict(title="Check",body="Compare values.",notes="How do the values change?")
+        first = dict(slide_1=normal,slide_2=closing)
+        with patch.object(local,"chat",side_effect=[first,KeyboardInterrupt]):
+            with self.assertRaises(SystemExit):
+                self.cli(course.run,*args)
+        drafts = self.root/"course"/"drafts"
+        saved = (drafts/"lecture-001.json").read_bytes()
+        self.assertFalse((drafts/"lecture-002.json").exists())
+        title = "What changes when the moving average window shifts forward?"
+        body = "An expanding moving average window includes additional measurements from the input signal over time."
+        self.assertLessEqual(len(body),104)
+        self.result = dict(slide_1=dict(normal,title=title,body=body),slide_2=closing)
+        token = self.cli(course.run,*args).split()[-1]
+        self.assertEqual(saved,(drafts/"lecture-001.json").read_bytes())
+        slide = draft.load(drafts/"lecture-002.json")["slides"][0]
+        self.assertTrue(draft.fits_slide(slide["title"],slide["body"]))
+        self.assertIn(title," ".join(slide["review"]))
+        self.assertIn(body," ".join(slide["review"]))
+        self.assertEqual(normal["notes"],slide["notes"])
+        self.cli(course.run,*args,"--approve",token)
+        self.assertEqual(sum(route=="/api/chat" for _,route,_,_ in self.calls),1)
+        self.assertEqual(draft.load(self.root/"course/course.json")["status"],"Published")
+
     def test_pipeline(self):
         from b2s_reader import read
         blocks = read(self.source)

@@ -112,6 +112,10 @@ class Run:
     def advance(self,phase,count=0,total=0):
         if any(type(v)!=int or not 0<=v<=1_000_000_000 for v in (count,total)):
             return
+        if phase=="fit":
+            action = "Shortened generated text · see Review → Sources" if total else "Rewrapped generated text"
+            self.log(f"Slide {count} · {action}")
+            return
         if phase=="restored":
             self.log(f"Assigned {count} omitted passages locally · {total}/{total} covered · review in Plan")
             return

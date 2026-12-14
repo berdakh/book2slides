@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import textwrap
+from b2s_progress import emit
 
 
 from b2s_plan import Cloud, digest, encode, save, strings
@@ -145,7 +147,36 @@ def fixture(blocks):
              source_ids=ids[3:], visual=ids[4]+"-eq0", review=[])]
 
 
-def check(rows, blocks, visuals):
+def fits_slide(title,body):
+    return (len(title)<=38 and "\n" not in title and len(body.splitlines())<=2
+            and all(len(line)<=52 for line in body.splitlines()))
+
+
+def fit_generated(row,position):
+    """Repair display text only. Keep the full generated wording for review."""
+    if fits_slide(row["title"],row["body"]):
+        return
+    shortened = 0
+    for field,width,limit in (("title",38,1),("body",52,2)):
+        original = row[field]
+        if len(original.split("\n"))<=limit and all(len(line)<=width for line in original.splitlines()):
+            continue
+        flat = " ".join(original.split())
+        lines = textwrap.wrap(flat,width=width,break_long_words=False,break_on_hyphens=False,
+                              max_lines=limit,placeholder="…")
+        # textwrap can leave an oversized word intact even with max_lines.
+        for n,line in enumerate(lines):
+            if len(line)>width or (line=="…" and not n and len(flat)>width):
+                lines = lines[:n]+[(flat if not n else line)[:width-1]+"…"]
+                break
+        row[field] = "\n".join(lines)
+        if " ".join(lines)!=flat:
+            shortened += 1
+            row["review"].append(f"Check shortened {field}. Original {field}: {original}")
+    emit("fit",position,shortened)
+
+
+def check(rows, blocks, visuals, *, allow_overflow=False):
     if not isinstance(rows, list) or len(rows) < 2:
         raise ValueError("Expected an opening and a closing slide")
     seen, scripts = set(), set()
@@ -181,8 +212,7 @@ def check(rows, blocks, visuals):
         if not strings([title, body, notes]) or any(
                 re.search(r"[\x00-\x09\x0b-\x1f]", t) for t in (title, body, notes)):
             raise ValueError(f"Missing or invalid title, body or notes on slide {i}")
-        if len(title) > 38 or "\n" in title or len(body.splitlines()) > 2 or any(
-                len(line) > 52 for line in body.splitlines()):
+        if not allow_overflow and not fits_slide(title,body):
             raise ValueError(f"Shorten the title or body on slide {i}")
         normalized = " ".join(notes.casefold().split())
         if (notes != notes.strip() or not any(c.isalpha() for c in notes) or normalized in scripts or
@@ -289,6 +319,11 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
         if "figure_view" in original and original["visual"] == rows[0]["visual"]:
             rows[0]["figure_view"] = original["figure_view"]
         board["slides"][target] = rows[0]
+    if a.model:
+        # Validate unabridged claims before any text can be shortened.
+        check(board["slides"], blocks, visuals, allow_overflow=True)
+        for i,row in enumerate(rows,1):
+            fit_generated(row,i if target is None else target+1)
     check(board["slides"], blocks, visuals)
     if target is None:
         match(rows, blocks)

@@ -48,6 +48,23 @@ class Drafting(unittest.TestCase):
         self.call("publish", self.board, self.deck, "--approve", code)
         return (review / "review.html").read_text()
 
+    def test_generated_text_fit(self):
+        for title,body in [("How\ndoes it work?", "A short\nphrase on\nthree lines."),
+                           ("A"*39, "B"*105), ("A"*38, "B"*52+"\n"+"C"*52)]:
+            row = dict(title=title,body=body,review=[],notes="Keep the script.")
+            draft.fit_generated(row,1)
+            self.assertTrue(draft.fits_slide(row["title"],row["body"]))
+            self.assertEqual(row["notes"],"Keep the script.")
+            if title=="A"*39:
+                self.assertEqual(len(row["review"]),2)
+            else:
+                self.assertFalse(row["review"])
+                self.assertEqual(row["body"].split(),body.split())
+        self.rows[0]["title"] = "A"*39
+        write(self.board,self.data)
+        with self.assertRaises(SystemExit):
+            self.call("review",self.board,self.root/"review")
+
     @patch("b2s_plan.post", side_effect=AssertionError)
     def test_edit_export(self, post):
         self.rows[0]["notes"] = "What changes as we move forward?\nLet’s try it."
@@ -137,6 +154,7 @@ class Drafting(unittest.TestCase):
             self.assertFalse(dest.exists())
         for key, value in [("notes", " "), ("notes", "$x$"), ("notes", rows[1]["notes"]),
                            ("source_ids", ["unknown"]), ("visual", "../other.png"),
+                           ("body", "A longer sentence about the average. "*5+"999."),
                            ("body", "The average is 999."), ("notes", "[pause]")]:
             respond({"slides": [dict(rows[0], **{key: value}), *rows[1:]]})
             with self.assertRaises(SystemExit):

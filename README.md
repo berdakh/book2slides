@@ -2,6 +2,12 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Resume after a slide length error in 1.5.5
+
+If a course stopped with “Shorten the title or body”, open the existing `project.b2s` and click **Resume generation** with the original model and settings. The app reuses saved lecture drafts. It generates the unfinished lecture again and continues with the rest of the course.
+
+Book2Slides reflows oversized AI-generated text locally. If the title still exceeds 38 characters or the body needs more than two lines of 52 characters, it adds an ellipsis and keeps the original in **Review → Sources**. Check that shortened text still conveys your intended meaning. Use **Edit slide** to revise it. The adjustment leaves speaker notes and citations intact and requires no additional AI request. Manual edits still use the original length limits.
+
 ## Review omitted passages in 1.5.4
 
 Ollama receives short passage IDs during planning. Book2Slides restores the original IDs and removes repeated references within a local lesson. For any provider, if an otherwise valid outline omits passages, the app attaches each omission to the closest original citation in reading order, preferring the same PDF page. This requires no second model request. The run log reports how many passages were assigned locally.
