@@ -20,17 +20,22 @@ MINT, PALE, GOLD, WHITE = "87E2C9", "E5F5F1", "FFB858", "FFFFFF"
 LAYOUTS = ("title", "concept", "figure", "equation", "worked-example", "recap")
 
 
+def expression(source):
+    text = re.sub(r"\\label\{[\w:.-]+\}", "", source).strip()
+    text = re.sub(r"\\tag\{([\w.-]+)\}", r"\\quad(\1)", text)
+    if (not text or len(text)>512 or "$" in text or
+            re.search(r"\\(?:input|include|write|read|open|href|url|def|newcommand|rule|hspace|begin|end|verb|genfrac|special)",text)):
+        raise ValueError("Unsupported equation. Use a single MathText expression.")
+    return text
+
+
 def formula(source):
     """Return a MathText PNG and nominal width and height in points."""
     from matplotlib.font_manager import FontProperties
     from matplotlib.mathtext import MathTextParser
     import numpy as np
 
-    text = re.sub(r"\\label\{[\w:.-]+\}", "", source).strip()
-    text = re.sub(r"\\tag\{([\w.-]+)\}", r"\\quad(\1)", text)
-    if (not text or len(text) > 512 or "$" in text or
-            re.search(r"\\(?:input|include|write|read|open|href|url|def|newcommand|rule|hspace|begin|end|verb|genfrac|special)", text)):
-        raise ValueError("Unsupported equation. Use a single MathText expression.")
+    text = expression(source)
     depth = 0
     for c in text:
         depth += (c == "{") - (c == "}")

@@ -1296,7 +1296,7 @@ class Studio(QMainWindow):
         plan = load(self.root/"approved.json")
         frozen = (self.root/"course/settings.json").exists()
         bar=self.title("Generate slides", "Outline approved")
-        bar.addWidget(button("Agent Studio  ·  2.1",lambda:self.agents(max(0,summary.currentRow())),"main"))
+        bar.addWidget(button("Agent Studio  ·  2.2",lambda:self.agents(max(0,summary.currentRow())),"main"))
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(body,"card",pad=20,stretch=5)
         left.addWidget(label("GENERATION SETTINGS","eyebrow"))

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QListWidget,QPlainTextEdit,QS
                                QMessageBox,QFileDialog,QPushButton,QWidget)
 from b2s_gui import label,button,box
 from b2s_studio import Canvas
-from b2s_science import template,validate,TEMPLATES,DIAGRAMS
+from b2s_science import template,validate,TEMPLATES,DIAGRAMS,LABELS
 import b2s_edit
 import b2s_claude as claude
 from b2s_gui import cloud_environment
@@ -33,6 +33,8 @@ class Lab(QDialog):
         header.addWidget(label("Slide "+str(editor.session.index+1)+"    /    "+self.row["title"],"muted"),1)
         self.open_btn = button("Open visual…",self.open_spec)
         header.addWidget(self.open_btn)
+        self.svg_btn = button("Export SVG",self.save_svg)
+        header.addWidget(self.svg_btn)
         self.save_btn = button("Save visual…",self.save_spec)
         header.addWidget(self.save_btn)
         self.workspace = QWidget()
@@ -43,10 +45,10 @@ class Lab(QDialog):
         left = box(body,"card",pad=14,stretch=3)
         left.addWidget(label("TEMPLATE LIBRARY","eyebrow"))
         self.list = QListWidget()
-        self.list.setStyleSheet("QListWidget::item {padding:14px 6px}")
+        self.list.setStyleSheet("QListWidget::item {padding:9px 6px}")
         self.list.addItems([v[0] for v in TEMPLATES.values()])
         left.addWidget(self.list,1)
-        left.addWidget(label("Diagrams export as editable shapes. Plots export as images.","muted",True))
+        left.addWidget(label("Editable PowerPoint diagrams · SVG copies and plot data included in exports.","muted",True))
         center = box(body,stretch=10)
         center.addWidget(label("LIVE SLIDE PREVIEW","eyebrow"))
         self.canvas = Canvas()
@@ -114,21 +116,26 @@ class Lab(QDialog):
         k = self.kind
         diagram = k in DIAGRAMS
         self.title.setText(TEMPLATES[k][0])
-        self.help.setText({"map":"Root concept first, then one branch per line.",
+        self.help.setText({"network":"Layer widths from input to output, separated by commas. Use 2–6 layers with 1–6 units each.",
+            "lstm":"One label per line for forget, input, candidate and output. Keep the gate order fixed.",
+            "activation":"One per line. Choose sigmoid, tanh or ReLU. Calculated locally for x from −4 to 4.",
+            "map":"Root concept first, then one branch per line.",
             "average":"Enter samples separated by commas. Each mean ends at the current sample.",
             "wave":"Frequencies in Hz, separated by commas. Simulated at 256 Hz for one second.",
             "spectrum":"Frequencies in Hz. One-sided FFT of a one-second signal sampled at 256 Hz.",
             "quadratic":"Coefficients a, b, c for f(x) = ax² + bx + c."}.get(k,"One label per line. Use two to four steps in order."))
-        sep = "\n" if diagram else ", "
+        sep = "\n" if k in LABELS else ", "
         v,n,w = draft or (sep.join(map(str,spec["values"])),spec["note"],spec.get("window",3))
         self.values.setPlainText(v)
         self.note.setPlainText(n)
         self.window.setValue(w)
         self.window.setVisible(k=="average")
         self.ai.setVisible(diagram)
-        enabled = not self.row["locked"] and self.row["model"]!="offline-fixture" and bool(self.passages)
+        enabled = not self.row["locked"] and self.row["model"] not in ("offline-fixture","agent-team") and bool(self.passages)
         self.ai.setEnabled(enabled)
         hint = self.row["model"] if enabled else "Requires an unlocked AI slide with citations."
+        if self.row["model"]=="agent-team":
+            hint="Use Visual designer in Agent Studio for AI proposals."
         self.hint.setText(hint if diagram else "Calculated locally. Check data and units before applying.")
         self.loading = False
         self.refresh()
@@ -136,6 +143,7 @@ class Lab(QDialog):
     def changed(self):
         if not self.loading:
             self.apply.setEnabled(False)
+            self.svg_btn.setEnabled(False)
             self.save_btn.setEnabled(False)
             self.timer.start(175)
 
@@ -144,11 +152,12 @@ class Lab(QDialog):
         try:
             spec = template(self.kind)
             text = self.values.toPlainText()
-            if self.kind in DIAGRAMS:
+            if self.kind in LABELS:
                 spec["values"] = [s.strip() for s in text.splitlines()]
             else:
                 try:
-                    spec["values"] = [float(s) for s in text.split(",")]
+                    parse=int if self.kind=="network" else float
+                    spec["values"] = [parse(s) for s in text.split(",")]
                 except ValueError:
                     raise ValueError("Use comma-separated numbers.")
             if self.kind=="average":
@@ -166,6 +175,7 @@ class Lab(QDialog):
         self.canvas.update_slide(pix,{})
         self.apply.setEnabled(not pix.isNull() and not self.proc)
         self.save_btn.setEnabled(self.apply.isEnabled())
+        self.svg_btn.setEnabled(self.apply.isEnabled())
 
     def open_spec(self):
         if self.proc:
@@ -181,6 +191,19 @@ class Lab(QDialog):
                 self.fill(spec)
             except (ValueError,OSError,RecursionError) as exc:
                 self.status.setText(str(exc)[:140])
+
+    def save_svg(self):
+        from b2s_vectors import svg
+        from b2s_theme import THEMES
+        if self.proc:
+            return
+        name,_=QFileDialog.getSaveFileName(self,"Export vector visual",self.kind+".svg","SVG (*.svg)")
+        if name:
+            try:
+                Path(name).write_bytes(svg(self.edited["science"],THEMES[self.editor.design.theme]))
+                self.status.setText("Saved "+Path(name).name)
+            except (ValueError,OSError) as exc:
+                self.status.setText(str(exc))
 
     def save_spec(self):
         name,_ = QFileDialog.getSaveFileName(self,"Save visual",self.kind+".json","Visual (*.json)")
@@ -262,3 +285,69 @@ class Lab(QDialog):
         self.fill(result["science"])
         if self.apply.isEnabled():
             self.status.setText("AI proposal   ·   Verify each label and edit the annotation before applying.")
+
+
+class Library(QDialog):
+    """Preview assets derived only from the current slide's citations."""
+    def __init__(self,editor):
+        super().__init__(editor)
+        from b2s_evidence import options
+        self.editor=editor
+        self.row=editor.session.current
+        self.setWindowTitle("Cited visuals")
+        self.resize(1240,760)
+        self.setObjectName("base")
+        main=QVBoxLayout(self)
+        top=box(main,"header",True,16)
+        top.addWidget(label("Cited visuals","brand"))
+        top.addWidget(label(f'    /    Slide {editor.session.index+1}    ·    {self.row["title"]}',"project"),1)
+        top.addWidget(label("LOCAL PREVIEW","badge"))
+        middle=box(main,horizontal=True,pad=8,stretch=1)
+        left=box(middle,"card",pad=14,stretch=3)
+        left.addWidget(label("AVAILABLE FROM SOURCES","eyebrow"))
+        self.items=options(self.row["source_ids"],editor.blocks,editor.visuals)
+        self.list=QListWidget()
+        self.list.setWordWrap(True)
+        self.list.setStyleSheet("QListWidget::item{padding:16px 10px;margin:3px 0}")
+        for item in self.items:
+            self.list.addItem(item["kind"]+"\n"+item["detail"][:64])
+        left.addWidget(self.list,1)
+        left.addWidget(label("Only figures, equations and templates associated with this slide’s cited text appear here. Check each match before use.","muted",True))
+        right=box(middle,stretch=8)
+        self.preview=Canvas()
+        right.addWidget(self.preview,1)
+        evidence=box(right,"card",pad=14,gap=6)
+        self.check=label("","eyebrow",True)
+        evidence.addWidget(self.check)
+        self.cites=QPlainTextEdit()
+        self.cites.setReadOnly(True)
+        self.cites.setFixedHeight(100)
+        evidence.addWidget(self.cites)
+        bottom=box(main,horizontal=True,pad=8)
+        self.status=label("No matches found. Try Scientific visuals or choose another source.","muted",True)
+        bottom.addWidget(self.status,1)
+        bottom.addWidget(button("Cancel",self.reject))
+        self.use=button("Apply to slide",self.accept,"main")
+        self.use.setEnabled(False)
+        bottom.addWidget(self.use)
+        self.list.currentRowChanged.connect(self.select)
+        if self.items:
+            self.list.setCurrentRow(0)
+
+    def select(self,index):
+        from b2s_evidence import assign
+        item=self.items[index]
+        e=self.editor
+        self.use.setEnabled(False)
+        self.check.setText(item["check"])
+        ids=[e.visuals[item["visual"]]["source"]] if item.get("visual") else self.row["source_ids"]
+        blocks=[e.blocks[k] for k in ids]
+        self.cites.setPlainText("\n\n".join(f'{b["file"]}  ·  {"page" if b["file"].lower().endswith(".pdf") else "line"} {b["start"]}\n{b["text"]}' for b in blocks))
+        try:
+            self.edited=assign(self.row,item)
+            self.preview.update_slide(e.render(e.session.index,override=self.edited),{})
+            self.status.setText("Applying replaces only the visual. Speaker notes and citations stay unchanged.")
+            self.use.setEnabled(True)
+        except (ValueError,OSError) as exc:
+            self.preview.update_slide(QPixmap(),{})
+            self.status.setText(str(exc))

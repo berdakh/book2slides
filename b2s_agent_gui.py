@@ -116,6 +116,9 @@ def formatted(role,value):
             item(f'{i:02}   {row["title"]}',row["body"])
     elif role=="visuals":
         for d in value["diagrams"]:
+            if d["kind"]=="asset":
+                item(f'Slide {d["slide"]}  /  Cited visual',d["ref"])
+                continue
             item(f'Slide {d["slide"]}  /  {d["kind"]}'," → ".join(d["values"])+"\n"+d["note"])
     elif role=="practice":
         for i,q in enumerate(value["questions"],1):
@@ -136,7 +139,7 @@ class Studio(QDialog):
         super().__init__(parent)
         self.host=parent
         self.plan=approved
-        self.setWindowTitle("Book2Slides 2.0 · Agent Studio")
+        self.setWindowTitle("Book2Slides 2.2 · Agent Studio")
         self.setObjectName("base")
         self.setStyleSheet(STYLE)
         self.resize(1390,835)
@@ -151,7 +154,7 @@ class Studio(QDialog):
         mark.setPixmap(logo().scaled(34,34,Qt.KeepAspectRatio,Qt.SmoothTransformation))
         head.addWidget(mark)
         head.addWidget(label("Agent Studio","mast"))
-        head.addWidget(label("BOOK2SLIDES   /   2.1","light"),1)
+        head.addWidget(label("BOOK2SLIDES   /   2.2","light"),1)
         self.lesson=QComboBox()
         self.lesson.setMinimumContentsLength(22)
         self.lesson.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -299,6 +302,16 @@ class Studio(QDialog):
                         row["notes"] if r=="notes" else row["body"] if r=="slides" else
                         encode(row.get("science") or row.get("equation_edit") or row.get("visual") or "Text only"))
                         for i,row in enumerate(edited,1)))
+            elif r=="visuals":
+                choices=team.visual_options(results["slides"]["slides"])
+                desc=[]
+                for diagram in results[r]["diagrams"]:
+                    item=choices.get(diagram.get("ref"))
+                    if item:
+                        desc.append(f'Slide {item["slide"]}  /  {item["kind"]}\n{item["detail"]}\n{item["check"]}')
+                    else:
+                        desc.append(f'Slide {diagram["slide"]}  /  {diagram["kind"]}\n'+" → ".join(diagram["values"])+"\n"+diagram["note"])
+                self.output.setPlainText("\n\n".join(desc))
             else:
                 self.output.setHtml(formatted(r,results[r]))
         else:
@@ -390,11 +403,12 @@ class Studio(QDialog):
         dialog.resize(780,630)
         layout=QVBoxLayout(dialog)
         layout.addWidget(label(f"{len(roles)} calls   /   Estimated {price.total(estimates)} USD","heading"))
-        layout.addWidget(label("Listed providers receive the passages and relevant earlier outputs, including outputs produced during this run. Prices are estimates. The limit checks estimates only. Changed outputs reset dependent work and affected slide edits.","muted",True))
+        layout.addWidget(label("Listed providers receive the passages and relevant earlier outputs, including generated outputs and cited figure captions. Image files stay local. Prices are estimates. The limit checks estimates only. Changed outputs reset dependent work and affected slide edits.","muted",True))
         text=QPlainTextEdit()
         text.setReadOnly(True)
         text.setPlainText("\n".join(f'{NAMES[j["role"]]} · {claude.provider(j["model"])} · {j["model"]} · {est.describe()}' for j,est in zip(jobs,estimates))+
             "\n\n"+encode(dict(context=jobs[0]["payload"],existing_outputs=self.team.results,edited=self.team.state.get("edited"),
+                              visual_inputs={j["role"]:{k:v for k,v in j["payload"].items() if k in ("visual_choices","selected_assets")} for j in jobs},
                               instructions={j["role"]:j["prompt"] for j in jobs})))
         layout.addWidget(text)
         row=box(layout,horizontal=True)

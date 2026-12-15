@@ -225,6 +225,7 @@ class Editor(QDialog):
         top.addWidget(label(lesson["title"][:51],"muted"),1)
         self.undo_btn = button("↶  Undo",lambda:self.undo(False))
         self.redo_btn = button("↷  Redo",lambda:self.undo(True))
+        top.addWidget(button("Cited visuals",self.cited,"main"))
         top.addWidget(button("Visual coverage",self.coverage,"main"))
         top.addWidget(self.undo_btn)
         top.addWidget(self.redo_btn)
@@ -547,6 +548,17 @@ class Editor(QDialog):
             self.tabs.setCurrentIndex(1)
         dialog.deleteLater()
 
+    def cited(self):
+        from b2s_lab import Library
+        self.end_group()
+        dialog=Library(self)
+        if dialog.exec() and dialog.use.isEnabled():
+            self.session.remember()
+            self.session.rows[self.session.index]=dialog.edited
+            self.select(self.session.index)
+            self.tabs.setCurrentIndex(1)
+        dialog.deleteLater()
+
     def lab(self):
         from b2s_lab import Lab
         dialog = Lab(self)
@@ -579,8 +591,10 @@ class Editor(QDialog):
         hint = "Click a slide element to edit it.    F5   Present      Ctrl+S   Save"
         try:
             pix = self.render(s.index,regions)
-            if "equation_edit" in s.current:
-                hint = "Instructor equation   ·   Verify the expression against your sources."
+            equation=s.current.get("equation_edit") or self.visuals.get(s.current["visual"],{}).get("equation")
+            if equation:
+                from b2s_evidence import arithmetic
+                hint=arithmetic(equation)
             if not s.current["notes"] or any(i!=s.index and row["notes"]==s.current["notes"] for i,row in enumerate(s.rows)):
                 hint = "Write unique speaker notes for this slide before saving."
         except (ValueError,OSError) as exc:

@@ -13,6 +13,7 @@ import b2s_draft as draft
 import b2s_plan as plan
 import b2s_price as price
 import b2s_science as science
+import b2s_evidence as evidence
 from b2s_course import atomic
 from b2s_plan import digest, encode
 from book2slides import verify
@@ -42,7 +43,10 @@ Do not read headings or repeat bullet points verbatim. Use the slide's cited sou
 Spell numbers out. No stage directions, markup, URLs, symbols, source IDs or slide headings.
 Return {"notes":["complete speech for first slide","complete speech for next slide"]} with exactly one string per slide.""",
 "visuals": """Design one or more accurate diagrams on relevant slides. Slide numbering starts at 1.
-Use kind flow for sequences, blocks for systems or map for concepts. Each has 3 or 4 short labels
+Prefer an available visual from visual_choices for the same slide if relevant. These are local
+figure captions, equations and computed plots or diagrams. Do not claim to have seen the image.
+For a listed visual use exactly {"slide":2,"kind":"asset","ref":"s2v1"} with the correct ref.
+Otherwise use kind flow for sequences, blocks for systems or map for concepts. Each has 3 or 4 short labels
 (up to 32 characters each) and a caption of at most 92 characters. One diagram per chosen slide.
 Return {"diagrams":[{"slide":2,"kind":"flow","values":["...","...","..."],"note":"..."}]}.""",
 "practice": """Write 2 to 6 multiple-choice questions with plausible distractors, 3 to 10 retrieval
@@ -130,10 +134,15 @@ def validate(role,data,source,slides):
         fields(data,"diagrams")
         seen=set()
         for diagram in array(data["diagrams"],1,len(slides)):
-            fields(diagram,"slide kind values note")
+            require(isinstance(diagram,dict),"Expected a visual specification.")
+            asset=diagram.get("kind")=="asset"
+            fields(diagram,"slide kind ref" if asset else "slide kind values note")
             i=diagram["slide"]
             require(type(i)==int and 1<=i<=len(slides) and i not in seen,"Choose one diagram per slide.")
             seen.add(i)
+            if asset:
+                string(diagram["ref"])
+                continue
             require(diagram["kind"] in science.DIAGRAMS,"Choose flow, map or blocks.")
             science.validate({k:v for k,v in diagram.items() if k!="slide"})
     elif role=="practice":
@@ -255,6 +264,14 @@ class Team:
     def route(self,role):
         return self.state["routes"].get(role,dict(model="gpt-4o-mini",instruction=""))
 
+    def visual_options(self,slides):
+        choices={}
+        for i,row in enumerate(slides,1):
+            ids=[self.ids[k] for k in row["sources"]]
+            for j,spec in enumerate(evidence.options(ids,self.blocks,self.visuals),1):
+                choices[f"s{i}v{j}"]=dict(spec,slide=i)
+        return choices
+
     def job(self,role,preview=False):
         route=self.route(role)
         provider(route["model"])
@@ -283,9 +300,16 @@ class Team:
                     future+=EXPECTED[dep]
             else:
                 payload[dep]=self.results[dep]
+        if role=="visuals" and not future:
+            choices=self.visual_options(payload["slides"]["slides"])
+            payload["visual_choices"]={k:{field:v for field,v in item.items() if field!="visual"}
+                                       for k,item in choices.items()}
         if role=="review" and not future:
             payload["final_slides"]=self.board()["slides"]
             payload["passage_ids"]=self.ids
+            payload["selected_assets"]={row["visual"]:self.visuals[row["visual"]]
+                                        for row in payload["final_slides"] if row.get("visual")}
+            prompt+=" For source images check relevance using captions only. Flag image content for human review."
             payload["teaching_report"]=teaching.report(self,payload["final_slides"])
             prompt+=" Check slide alignment and timing against the teaching brief and report. Flag missing objectives."
             for dep in ("notes","slides","visuals"):
@@ -300,6 +324,8 @@ class Team:
         if role=="slides":
             require(all(j<=len(self.lesson["objectives"]) for slide in data["slides"]
                         for j in slide.get("objectives",[])),"Objective index exceeds the approved objective count.")
+        if role=="visuals":
+            self.rows(self.results["slides"],self.results.get("notes"),data)
         if role in ("notes","slides"):
             self.rows(data if role=="slides" else self.results["slides"],
                       data if role=="notes" else None,None)
@@ -332,8 +358,17 @@ class Team:
         for i,row in enumerate(rows,1):
             draft.fit_generated(row,i)
         if art:
+            candidates=None
             for d in art["diagrams"]:
-                rows[d["slide"]-1]["science"]={k:v for k,v in d.items() if k!="slide"}
+                i=d["slide"]-1
+                if d["kind"]=="asset":
+                    if candidates is None:
+                        candidates=self.visual_options(content["slides"])
+                    item=candidates.get(d["ref"])
+                    require(item and item["slide"]==i+1,"Choose an available asset from this slide’s citations.")
+                    rows[i]=evidence.assign(rows[i],item)
+                else:
+                    rows[i]["science"]={k:v for k,v in d.items() if k!="slide"}
         draft.check(rows,self.blocks,self.visuals)
         return rows
 

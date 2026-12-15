@@ -77,6 +77,8 @@ def export(source, dest, design=Design()):
         path = folder / "lecture.pptx"
         deck.save(path)
         verify(path, scripts)
+        from b2s_vectors import export_assets
+        export_assets(folder,rows,design)
         notes = "\n\n".join(f"## Slide {i}\n\n{s}" for i,s in enumerate(scripts, 1))
         (folder / "speaker-notes.md").write_text(notes + "\n", encoding="utf8")
         (folder / "storyboard.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf8")

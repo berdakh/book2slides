@@ -2,6 +2,19 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Scientific visual intelligence in 2.2
+
+After approving an outline, open **Generate → Agent Studio → Visual designer**. The designer can select a figure, a renderable equation or a suggested scientific template from the passages cited by each slide. Claude and OpenAI receive text descriptions and slide-specific references. The app resolves references locally and rejects choices belonging to another slide. The designer can also propose a process flow, concept map or block diagram.
+
+Open **Slide canvas → Cited visuals** to compare candidates against the source, preview the result and apply a replacement without another API request. Your citations and native PowerPoint speaker notes stay intact. Use Undo to revert the replacement. For custom diagrams, open **Scientific visuals** in the visual controls.
+
+- **Dense network** accepts 2–6 layers with 1–6 units each. A passage such as `dense network 3 → 5 → 4 → 2` supplies the widths. In the editor enter `3, 5, 4, 2`.
+- **LSTM cell** shows a standard cell with forget, input, candidate and output paths. Check the architecture against your source before using it for a variant.
+- **Activation curves** plots sigmoid, tanh and ReLU locally over inputs from −4 to 4. Choose one or more functions, one per line.
+- **Equation checks** compare simple numeric equalities using exact fractions and flag unequal values or division by zero. Check symbolic formulas, units and rounding manually.
+
+Network and LSTM diagrams use editable PowerPoint shapes and connectors. Plots and textbook figures appear as images. The exported `visuals/` folder includes an index, SVG files for scientific templates and equations, template JSON, plot samples in CSV and equation source in TeX. Original textbook figures are not vectorized.
+
 ## Teaching brief and narration desk in 2.1
 
 Open **Generate → Agent Studio → Teaching brief** after approving the outline. Choose the academic level and teaching style. Set a slide target (automatic or 2–10), speaking time (source estimate or 1–20 minutes), speaking pace (60–200 words per minute), worked examples and comprehension questions. The settings apply to the selected lecture. Saving a changed brief resets the active agent outputs after confirmation. **Restore previous draft** swaps back to the last archived brief and outputs. Existing exports remain in place.

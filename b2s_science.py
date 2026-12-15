@@ -9,9 +9,13 @@ TEMPLATES = {
     "average": ("Moving average", [2,8,5,2], "Each mean is plotted at the last sample in its window."),
     "wave": ("Signal in time", [10,22], "The signal is sampled 256 times per second."),
     "spectrum": ("Frequency spectrum", [10,22], "Each peak marks a frequency in the simulated signal."),
-    "quadratic": ("Quadratic function", [1,0,-1], "Look for the points where the curve crosses the x-axis.")
+    "quadratic": ("Quadratic function", [1,0,-1], "Look for the points where the curve crosses the x-axis."),
+    "network": ("Dense network", [3,5,4,2], "Every unit connects to all units in the next layer."),
+    "lstm": ("LSTM cell", ["Forget","Input","Candidate","Output"], "The cell state carries memory. The output gate controls what is exposed."),
+    "activation": ("Activation curves", ["sigmoid","tanh","ReLU"], "Compare saturation and the response to negative inputs.")
 }
 DIAGRAMS = ("flow","map","blocks")
+LABELS = DIAGRAMS+("lstm","activation")
 
 
 def template(kind):
@@ -35,7 +39,16 @@ def validate(spec):
     v = spec["values"]
     if not isinstance(v,list):
         raise ValueError("Expected a list of values.")
-    if kind in DIAGRAMS:
+    if kind=="network":
+        if not 2<=len(v)<=6 or not all(type(n)==int and 1<=n<=6 for n in v):
+            raise ValueError("Choose two to six layers, each showing one to six units.")
+    elif kind=="lstm":
+        if len(v)!=4 or not all(valid_text(s,12) for s in v):
+            raise ValueError("Enter four gate labels, each at most 12 characters.")
+    elif kind=="activation":
+        if not 1<=len(v)<=3 or any(s not in TEMPLATES[kind][1] for s in v) or len(set(v))!=len(v):
+            raise ValueError("Choose unique names from sigmoid, tanh and ReLU.")
+    elif kind in DIAGRAMS:
         if not (3 if kind=="map" else 2)<=len(v)<=4 or not all(valid_text(s,32) for s in v):
             raise ValueError("Use up to four labels of 1–32 characters. Maps need a root and at least two branches.")
     elif not 1<=len(v)<=128 or not all(type(n) in (int,float) and -100000<=n<=100000 for n in v):
@@ -58,6 +71,10 @@ def series(spec):
     if kind=="average":
         k = spec["window"]
         return np.arange(1,len(v)+1),np.array(v),np.convolve(v,np.ones(k)/k,"valid")
+    if kind=="activation":
+        x=np.linspace(-4,4,401)
+        functions={"sigmoid":1/(1+np.exp(-x)),"tanh":np.tanh(x),"ReLU":np.maximum(0,x)}
+        return x,np.array([functions[name] for name in v]),None
     if kind=="quadratic":
         x = np.linspace(-4,4,401)
         return x,np.polyval(v,x),None
@@ -70,7 +87,7 @@ def series(spec):
     return np.fft.rfftfreq(len(t),1/256),2*np.abs(np.fft.rfft(y))/len(y),None
 
 
-def plot(spec,palette):
+def plot(spec,palette,format="png"):
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.ticker import MaxNLocator
@@ -86,7 +103,16 @@ def plot(spec,palette):
     ax.grid(axis="y",alpha=.2,color=ink)
     ax.set_axisbelow(True)
     ax.yaxis.set_major_locator(MaxNLocator(5))
-    if kind=="average":
+    if kind=="activation":
+        ax.axhline(0,color=ink,alpha=.35)
+        ax.axvline(0,color=ink,alpha=.25)
+        for i,(name,values) in enumerate(zip(spec["values"],y)):
+            ax.plot(x,values,color=[accent,"#B35216","#6254BC"][i],lw=2.4,
+                    ls=["-","--","-."][i],label=name)
+        ax.set_xlim(-4,4)
+        ax.legend(frameon=False,ncols=len(y),loc="upper left",labelcolor=ink)
+        axes="Input · x","Output"
+    elif kind=="average":
         k = spec["window"]
         ax.plot(x,y,color=accent,marker="o" if len(x)<=32 else None,lw=2,label="Samples")
         ax.plot(x[k-1:],mean,color="#C45120",marker="D" if len(mean)<=32 else None,
@@ -116,7 +142,9 @@ def plot(spec,palette):
     ax.set_xlabel(axes[0],color=ink,weight="bold",labelpad=3)
     ax.set_ylabel(axes[1],color=ink,weight="bold")
     buf = BytesIO()
-    fig.savefig(buf,format="png")
+    from matplotlib import rc_context
+    with rc_context({"svg.fonttype":"none","svg.hashsalt":"book2slides"}):
+        fig.savefig(buf,format=format,metadata={"Date":None} if format=="svg" else None)
     return buf.getvalue()
 
 
@@ -137,7 +165,11 @@ def draw(c,spec,t,ink,accent):
             c.text("Index "+str(i),name,(x+16,y+12,w-28,20),[13],color,True)
             y,h = y+34,h-34
         c.text("Node "+str(i+1),v[i],(x+16,y+3,w-28,h-6),[23,21,19,17,15,14],color,True)
+    from b2s_vectors import SVG,arrow as vector_arrow,dense,lstm
     def arrow(x,y,w):
+        if isinstance(c,SVG):
+            vector_arrow(c,x,y,x+w,y,accent)
+            return
         c.region("Arrow",x,y-9,w,18)
         if c.preview is not None:
             d = ImageDraw.Draw(c.preview)
@@ -150,7 +182,11 @@ def draw(c,spec,t,ink,accent):
             a.fill.fore_color.rgb = RGBColor.from_string(accent)
             a.line.fill.background()
             a.shadow.inherit = False
-    if kind not in DIAGRAMS:
+    if kind=="network":
+        dense(c,v,t,ink,accent)
+    elif kind=="lstm":
+        lstm(c,v,t,ink,accent)
+    elif kind not in DIAGRAMS:
         c.picture(plot(spec,t),(1712,436),(52,222,856,218))
         c.report.append("Scientific plot · data retained in storyboard")
     elif kind=="map":
