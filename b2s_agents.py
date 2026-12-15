@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import b2s_claude as claude
+import b2s_lesson as teaching
 import b2s_draft as draft
 import b2s_plan as plan
 import b2s_price as price
@@ -23,14 +24,21 @@ DEPS = dict(curriculum=(), slides=("curriculum",), notes=("curriculum","slides")
             visuals=("slides",), practice=("curriculum","slides"), review=ROLES[:-1])
 PROMPTS = {
 "curriculum": """Design an instructional sequence for the approved lecture. Keep the approved scope.
-Identify a motivating question, measurable objectives, prerequisite ideas and a misconception.
+Follow the teaching brief and approved prerequisites. Preserve all approved objectives in order.
+Plan a concrete opening, the reasoning sequence, a misconception to address and a concise close.
+Keep the sequence realistic for the narration word target. Do not invent background knowledge.
 Return {"hook":"...","objectives":["..."],"sequence":["..."],"misconception":"..."}.""",
 "slides": """Create 2 to 10 slides following the curriculum. Begin with the hook, teach the mechanism,
-include a worked example if supported and end with retrieval practice. Each slide has one idea.
+follow the teaching brief for examples and questions, and end with a check or summary. Each slide has one idea.
 Use every supplied passage at least once. Cite the exact passage keys. No slide numbers.
-Return {"slides":[{"title":"up to 38 characters","body":"up to 90 characters","sources":["p1"]}]}.""",
+Follow the teaching brief. If slides is nonzero, aim for that count. Use the curriculum sequence.
+Give each slide a purpose from opening, concept, example, comparison, practice, summary, check.
+For objectives use one-based indices into the approved objectives, covering each across the deck.
+Return {"slides":[{"title":"up to 38 characters","body":"up to 90 characters","sources":["p1"],"purpose":"opening","objectives":[1]}]}.""",
 "notes": """Write a distinct natural spoken script for each slide in order. Teach rather than read the slide.
-Explain the reasoning, with transitions and a final check. Use the slide's cited sources only.
+Use the per-slide word targets and teaching style. Write natural transitions between ideas.
+Explain each step in worked examples and correct the curriculum misconception when relevant.
+Do not read headings or repeat bullet points verbatim. Use the slide's cited sources only.
 Spell numbers out. No stage directions, markup, URLs, symbols, source IDs or slide headings.
 Return {"notes":["complete speech for first slide","complete speech for next slide"]} with exactly one string per slide.""",
 "visuals": """Design one or more accurate diagrams on relevant slides. Slide numbering starts at 1.
@@ -101,7 +109,14 @@ def validate(role,data,source,slides):
         fields(data,"slides")
         seen=set()
         for row in array(data["slides"],2,10):
-            fields(row,"title body sources")
+            if isinstance(row,dict) and ("purpose" in row or "objectives" in row):
+                fields(row,"title body sources purpose objectives")
+                require(row["purpose"] in teaching.PURPOSES,"Choose a listed slide purpose.")
+                indices=array(row["objectives"])
+                require(all(type(v)==int and v>=1 for v in indices) and len(set(indices))==len(indices),
+                        "Use distinct objective numbers starting at one.")
+            else:
+                fields(row,"title body sources")
             string(row["title"])
             string(row["body"])
             texts(row["sources"],1,len(source))
@@ -172,7 +187,10 @@ def estimate(job):
     model=job["model"]
     body,_=plan.Cloud(model).request(job["prompt"],job["payload"])
     size=price.estimate(model,body,{}).inputs
-    return price.Estimate(model,size+job.get("future",0),EXPECTED[job["role"]])
+    output=EXPECTED[job["role"]]
+    if job["role"]=="notes":
+        output=round(job["payload"]["teaching_brief"]["word_target"]*1.6)+80
+    return price.Estimate(model,size+job.get("future",0),output)
 
 
 class Team:
@@ -186,6 +204,50 @@ class Team:
         self.file=self.folder/"team.json"
         self.state=draft.load(self.file) if self.file.exists() else dict(results={},routes={},history=[])
         self.results=self.state["results"]
+
+    @property
+    def brief(self):
+        return self.state.get("brief",teaching.defaults(self.plan))
+
+    def set_brief(self,values):
+        teaching.validate(values)
+        if values==self.brief:
+            return
+        # Keep prior work and its history recoverable when changing a teaching brief.
+        if self.results or any(k.startswith("failed_") for k in self.state):
+            atomic(self.folder/"previous-brief.json",encode(self.state))
+        self.state["brief"]=dict(values)
+        self.results.clear()
+        self.state.pop("edited",None)
+        for k in ROLES:
+            self.state.pop("failed_"+k,None)
+        self.save()
+
+    def restore_brief(self):
+        backup=self.folder/"previous-brief.json"
+        previous=draft.load(backup)
+        teaching.validate(previous.get("brief",teaching.defaults(self.plan)))
+        previous["history"]=self.state["history"]
+        atomic(backup,encode(self.state))
+        self.state=previous
+        self.results=previous["results"]
+        self.save()
+
+    def scripts(self):
+        if "edited" in self.state:
+            return deepcopy(self.state["edited"])
+        return self.rows(self.results["slides"],self.results["notes"],self.results.get("visuals"))
+
+    def save_scripts(self,notes):
+        rows=self.scripts()
+        require(len(rows)==len(notes),"Keep one script per slide.")
+        for row,speech in zip(rows,notes):
+            require(not row["locked"] or row["notes"]==speech,"Unlock this slide in the slide canvas first.")
+            row["notes"]=speech
+        if "edited" in self.state:
+            self.edit(rows)
+        else:
+            self.store("notes",dict(notes=notes))
 
     def save(self):
         atomic(self.file,encode(self.state))
@@ -201,6 +263,11 @@ class Team:
             prompt+="\nInstructor guidance: "+route["instruction"]
         payload=dict(lecture=self.lesson["title"],audience=self.plan["audience"],
                      objectives=self.lesson["objectives"],sources=self.source)
+        payload["teaching_brief"]=teaching.spec(self)
+        payload["prerequisites"]=self.lesson["prerequisites"]
+        if role=="notes" and "slides" in self.results:
+            stages=[v.get("purpose","concept") for v in self.results["slides"]["slides"]]
+            payload["word_targets"]=teaching.allocation(payload["teaching_brief"]["word_target"],stages)
         corrections=[item for item in self.results.get("review",{}).get("issues",[]) if item["agent"]==role]
         if corrections:
             payload["previous_attempt"]=self.results[role]
@@ -210,12 +277,17 @@ class Team:
         for dep in DEPS[role]:
             if dep not in self.results:
                 require(preview,"Complete "+NAMES[dep]+" first.")
-                future+=EXPECTED[dep]
+                if dep=="notes":
+                    future+=round(payload["teaching_brief"]["word_target"]*1.6)+80
+                else:
+                    future+=EXPECTED[dep]
             else:
                 payload[dep]=self.results[dep]
         if role=="review" and not future:
             payload["final_slides"]=self.board()["slides"]
             payload["passage_ids"]=self.ids
+            payload["teaching_report"]=teaching.report(self,payload["final_slides"])
+            prompt+=" Check slide alignment and timing against the teaching brief and report. Flag missing objectives."
             for dep in ("notes","slides","visuals"):
                 payload.pop(dep)
         _,code=plan.Cloud(route["model"]).request(prompt,payload)
@@ -225,6 +297,9 @@ class Team:
         require(all(k in self.results for k in DEPS[role]),"Finish the preceding agents first.")
         slides=self.results.get("slides",{}).get("slides",[])
         validate(role,data,self.source,slides)
+        if role=="slides":
+            require(all(j<=len(self.lesson["objectives"]) for slide in data["slides"]
+                        for j in slide.get("objectives",[])),"Objective index exceeds the approved objective count.")
         if role in ("notes","slides"):
             self.rows(data if role=="slides" else self.results["slides"],
                       data if role=="notes" else None,None)
@@ -268,7 +343,8 @@ class Team:
             rows=self.rows(*(self.results[k] for k in ("slides","notes","visuals")))
         draft.check(rows,self.blocks,self.visuals)
         return dict(status="draft",lesson=self.number,plan_revision=self.plan["revision"],
-                    glossary={},target_words=max(1,round(self.lesson["estimated_seconds"]*self.plan["wpm"]/60)),
+                    glossary={},target_words=teaching.spec(self)["word_target"],
+                    teaching={k:self.brief[k] for k in ("level","style","questions","worked_example")},
                     slides=deepcopy(rows))
 
     def edit(self,rows):
@@ -287,10 +363,11 @@ class Team:
         board=self.board()
         with TemporaryDirectory(dir=self.folder) as tmp:
             target=Path(tmp)/"package"
-            draft.render(chapter,board,self.plan,self.lesson,self.blocks,self.visuals,
+            draft.render(chapter,board,dict(self.plan,wpm=self.brief["wpm"]),self.lesson,self.blocks,self.visuals,
                          target,True,quiet=True,design=design)
             verify(target/"lecture.pptx",[row["notes"] for row in board["slides"]])
             write(target,self.lesson["title"],self.results,self.ids)
+            teaching.write(target/"teaching-plan.html",self,board["slides"])
             import uuid
             dest=self.folder/("package-"+uuid.uuid4().hex[:10])
             target.rename(dest)

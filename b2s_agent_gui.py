@@ -151,7 +151,7 @@ class Studio(QDialog):
         mark.setPixmap(logo().scaled(34,34,Qt.KeepAspectRatio,Qt.SmoothTransformation))
         head.addWidget(mark)
         head.addWidget(label("Agent Studio","mast"))
-        head.addWidget(label("BOOK2SLIDES   /   2.0","light"),1)
+        head.addWidget(label("BOOK2SLIDES   /   2.1","light"),1)
         self.lesson=QComboBox()
         self.lesson.setMinimumContentsLength(22)
         self.lesson.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -167,6 +167,10 @@ class Studio(QDialog):
         row.addWidget(label("Workflow canvas","heading"),1)
         self.count=label("","badge")
         row.addWidget(self.count)
+        self.brief=button("Teaching brief",self.preferences)
+        self.scripts=button("Narration desk",self.narration)
+        row.addWidget(self.brief)
+        row.addWidget(self.scripts)
         self.description=label("","muted",True)
         left.addWidget(self.description)
         self.graph=Map(self)
@@ -321,6 +325,8 @@ class Studio(QDialog):
         self.single.setEnabled(not working and all(k in results for k in DEPS[r]))
         self.edit.setEnabled(not working and (r in results or bool(error and "result" in error)))
         self.edit.setText("Edit canvas" if "edited" in team.state and r in ("slides","notes","visuals") and not error else "Edit output")
+        self.brief.setDisabled(working)
+        self.scripts.setEnabled(not working and "notes" in results)
         self.canvas.setEnabled(not working and all(k in results for k in ("slides","notes","visuals")))
         self.export.setEnabled(not working and len(results)==6)
 
@@ -473,9 +479,23 @@ class Studio(QDialog):
         self.cancel()
         super().reject()
 
+    def preferences(self):
+        from b2s_teaching_gui import Brief
+        if Brief(self).exec():
+            self.open_lesson(self.team.number-1)
+            self.notice.setText("Teaching brief saved for this lecture.")
+
+    def narration(self):
+        from b2s_teaching_gui import Narration
+        if Narration(self).exec():
+            self.select("notes")
+            self.notice.setText("Notes saved locally. Run the reviewer again if you changed a script.")
+
     def editor(self):
         from b2s_studio import Editor
         editor=Editor(self.host,self.team.board(),0)
+        editor.wpm=self.team.brief["wpm"]
+        editor.refresh()
         if editor.exec():
             self.team.edit(editor.session.rows)
             self.notice.setText("Canvas saved. Run the reviewer again if you changed the deck.")

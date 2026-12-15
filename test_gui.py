@@ -101,6 +101,32 @@ class DesktopTests(unittest.TestCase):
         w.next.click()
         self.wait(2)
 
+    def test_teaching_tools(self):
+        from b2s_agent_gui import Studio
+        from b2s_teaching_gui import Brief,Narration
+        from test_agents import sample
+        for stage in (1,2):
+            self.w.next.click()
+            self.wait(stage)
+        studio=Studio(self.w,gui.load(self.w.root/"approved.json"))
+        self.addCleanup(studio.close)
+        brief=Brief(studio)
+        brief.controls["minutes"].setValue(3)
+        brief.controls["wpm"].setValue(120)
+        self.assertIn("360",brief.budget.text())
+        brief.commit()
+        for role,value in sample().items():
+            studio.team.store(role,value)
+        studio.refresh()
+        self.assertTrue(studio.scripts.isEnabled())
+        desk=Narration(studio)
+        desk.text.setPlainText("Choose the first samples.")
+        desk.list.setCurrentRow(1)
+        self.assertIn("4 words",desk.list.item(0).text())
+        desk.commit()
+        self.assertEqual(studio.team.scripts()[0]["notes"],"Choose the first samples.")
+        self.assertNotIn("review",studio.team.results)
+
     def test_agent_studio(self):
         from b2s_agent_gui import Studio
         from test_agents import sample

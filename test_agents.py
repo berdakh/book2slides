@@ -118,3 +118,59 @@ class Agents(unittest.TestCase):
         approved.write_text(approved.read_text().replace("Students","Other"))
         with self.assertRaises(ValueError):
             self.team.export(self.chapter,Design())
+
+    def test_teaching_brief(self):
+        team=self.team
+        values=dict(team.brief,slides=2,minutes=4,wpm=125,level="graduate",style="seminar")
+        team.set_brief(values)
+        data=sample()
+        for row,purpose in zip(data["slides"]["slides"],["opening","example"]):
+            row.update(purpose=purpose,objectives=[1])
+        for role in a.ROLES:
+            job=team.job(role)
+            self.assertEqual(job["payload"]["teaching_brief"]["word_target"],500)
+            if role=="notes":
+                first,last=job["payload"]["word_targets"]
+                self.assertEqual(first+last,500)
+                self.assertGreater(last,first)
+            if role=="review":
+                self.assertEqual(job["payload"]["teaching_report"]["coverage"][0]["slides"],[1,2])
+            team.store(role,data[role])
+        team.set_brief(dict(values,minutes=3))
+        self.assertFalse(team.results)
+        team.restore_brief()
+        self.assertEqual(team.brief,values)
+        self.assertEqual(team.results,data)
+        self.assertEqual(team.board()["target_words"],500)
+        with self.assertRaises(ValueError):
+            team.set_brief(dict(values,slides=11))
+        self.assertEqual(team.results,data)
+
+    def test_narration_edit_preserves_canvas(self):
+        self.complete()
+        rows=self.team.scripts()
+        rows[1]["locked"]=True
+        rows[0]["title"]="Pick samples"
+        self.team.edit(rows)
+        with self.assertRaisesRegex(ValueError,"Unlock"):
+            self.team.save_scripts(["First speech.","Changed locked speech."])
+        self.team.save_scripts(["Which values do we add?",rows[1]["notes"]])
+        self.assertEqual(self.team.board()["slides"][0]["title"],"Pick samples")
+        self.assertEqual(self.team.board()["slides"][0]["notes"],"Which values do we add?")
+        self.assertNotIn("review",self.team.results)
+        self.team.store("review",sample()["review"])
+        with patch("b2s_layout.shutil.which",return_value=None):
+            folder=self.team.export(self.chapter,Design())
+        deck=Presentation(folder/"lecture.pptx")
+        self.assertEqual(deck.slides[0].notes_slide.notes_text_frame.text,"Which values do we add?")
+        self.assertIn("Which values do we add?",(folder/"teaching-plan.html").read_text())
+
+    def test_objective_bounds_and_legacy(self):
+        self.complete()
+        data=sample()["slides"]
+        data["slides"][0].update(purpose="concept",objectives=[999])
+        with self.assertRaisesRegex(ValueError,"Objective index"):
+            self.team.store("slides",data)
+        info=a.teaching.report(self.team,self.team.scripts())
+        self.assertEqual(info["coverage"][0]["slides"],[])
+        self.assertEqual(sum(i["target"] for i in info["slides"]),info["target"])

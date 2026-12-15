@@ -2,9 +2,17 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Teaching brief and narration desk in 2.1
+
+Open **Generate → Agent Studio → Teaching brief** after approving the outline. Choose the academic level and teaching style. Set a slide target (automatic or 2–10), speaking time (source estimate or 1–20 minutes), speaking pace (60–200 words per minute), worked examples and comprehension questions. The settings apply to the selected lecture. Saving a changed brief resets the active agent outputs after confirmation. **Restore previous draft** swaps back to the last archived brief and outputs. Existing exports remain in place.
+
+All agents see the brief. The slide designer links slides to numbered approved objectives and identifies each slide’s purpose. The narrator gets a per-slide word target with extra time for examples. The reviewer receives a timing and alignment report. Duration and slide count are targets. Check the coverage of each objective yourself. Older decks and some manually rewritten slides can show unmapped objectives.
+
+Once the narrator finishes, open **Narration desk** to compare speaker notes with the cited passages, review the objective map and adjust the script. Estimates use word count and speaking pace without accounting for pauses. Edits require no API call. Changing the narration clears the reviewer result. Run the reviewer again before exporting. The learning package includes an instructor file named `teaching-plan.html` with teaching sequence, objective coverage, pacing and scripts. The PowerPoint deck contains the final notes in each slide’s native Notes area.
+
 ## Agent Studio in 2.0
 
-Import your source, review the plan and approve it. On **Generate**, select an approved lecture and open **Agent Studio · 2.0**. The standard **Generate slides** button still runs the original course workflow, including local Ollama. Agent Studio works on one approved lecture at a time and keeps separate files.
+Import your source, review the plan and approve it. On **Generate**, select an approved lecture and open **Agent Studio**. The standard **Generate slides** button still runs the original course workflow, including local Ollama. Agent Studio works on one approved lecture at a time and keeps separate files.
 
 1. Enter a session key with **Claude API** or **OpenAI API**. In Agent Studio, select any agent on the workflow canvas. Under **Settings**, choose a provider, enter a compatible model ID, and save. Use **Use this model for all six** to work with one key. Settings apply to that lecture. The settings tab also accepts teaching guidance and an optional estimated spending limit per run.
 2. **Run team** walks through the pending agents in sequence. **Run agent** requests only the selected step. Preview the lecture text, recipients, prompts and estimated charges before authorizing. This approval permits intermediate work generated during this run to go to the listed providers. For exact control over each handoff, run one agent at a time. No provider receives the other provider’s API key.

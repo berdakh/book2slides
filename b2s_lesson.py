@@ -1,0 +1,90 @@
+"""Teaching targets and objective mapping shared by the agent team and local editors."""
+from html import escape
+from math import ceil
+import b2s_quality as quality
+
+PURPOSES=("opening","concept","example","comparison","practice","summary","check")
+
+
+def defaults(plan):
+    return dict(level="audience",style="professor",minutes=0,slides=0,wpm=plan["wpm"],
+                worked_example=True,questions=True)
+
+
+def validate(values):
+    if values["level"] not in quality.LEVELS or values["style"] not in quality.STYLES:
+        raise ValueError("Choose a listed teaching level and style.")
+    for key,low,high in [("minutes",0,20),("slides",0,10),("wpm",60,200)]:
+        if type(values[key])!=int or not low<=values[key]<=high or (key=="slides" and values[key]==1):
+            raise ValueError("Choose a valid "+key+" target.")
+    if any(type(values[k])!=bool for k in ("worked_example","questions")):
+        raise ValueError("Invalid teaching preference.")
+
+
+def spec(team):
+    values=team.brief
+    seconds=values["minutes"]*60 or team.lesson["estimated_seconds"]
+    return dict(**values,word_target=max(1,round(seconds*values["wpm"]/60)),
+                instructions=quality.instructions(values))
+
+
+def allocation(total,purposes):
+    """Assign a smaller share to bookends and extra time to examples."""
+    weights=[{"opening":2,"summary":2,"check":2,"example":5}.get(k,4) for k in purposes]
+    targets=[round(total*sum(weights[:i])/sum(weights)) for i in range(len(weights)+1)]
+    return [b-a for a,b in zip(targets,targets[1:])]
+
+
+def clock(seconds):
+    return f"{seconds//60}:{seconds%60:02}"
+
+
+def mapping(team):
+    original=team.results["slides"]["slides"]
+    if "edited" not in team.state:
+        return original
+    # Keep a mapping through reorder and narration edits. Avoid guessing after a rewrite.
+    items=[]
+    for row in team.state["edited"]:
+        matches=[r for r in original if [team.ids[k] for k in r["sources"]]==row["source_ids"]
+                 and r["title"].strip()==row["title"] and r["body"].split()==row["body"].split()]
+        items.append(matches[0] if len(matches)==1 else {})
+    return items
+
+
+def report(team,rows):
+    objectives=team.lesson["objectives"]
+    links=mapping(team)
+    stages=[r.get("purpose","unmapped") for r in links]
+    targets=allocation(spec(team)["word_target"],stages)
+    coverage=[[] for _ in objectives]
+    result=[]
+    for i,(row,link,stage,target) in enumerate(zip(rows,links,stages,targets,strict=True),1):
+        for j in link.get("objectives",[]):
+            coverage[j-1].append(i)
+        count=len(row["notes"].split())
+        result.append(dict(title=row["title"],purpose=stage,words=count,target=target,
+                           seconds=ceil(60*count/team.brief["wpm"]),objectives=link.get("objectives",[])))
+    return dict(slides=result,coverage=[dict(objective=o,slides=c) for o,c in zip(objectives,coverage)],
+                words=sum(r["words"] for r in result),target=sum(targets),
+                seconds=sum(r["seconds"] for r in result),wpm=team.brief["wpm"])
+
+
+def write(path,team,rows):
+    info=report(team,rows)
+    text=['<!doctype html><meta charset="utf-8"><title>Teaching plan</title>',
+          '<style>body{font:17px/1.55 system-ui;max-width:850px;margin:5% auto;color:#19364b}h2,b{color:#007568}article{border-top:1px solid #ccdce0;padding:1em 0;break-inside:avoid}p{white-space:pre-wrap}</style>',
+          '<h1>'+escape(team.lesson["title"])+'</h1>',
+          f'{clock(info["seconds"])} estimated · {info["words"]} of {info["target"]} target words · {info["wpm"]} wpm',
+          '<h2>Approved objectives</h2>']
+    for item in info["coverage"]:
+        refs=", ".join(map(str,item["slides"]))
+        text.append('<p>'+escape(item["objective"])+' · '+("Slides "+refs if refs else "Check alignment")+'</p>')
+    text.append('<h2>Teaching sequence</h2>')
+    text.extend('<p>'+escape(step)+'</p>' for step in team.results["curriculum"]["sequence"])
+    text.append('<h2>Speaker scripts</h2>')
+    for i,(row,summary) in enumerate(zip(rows,info["slides"]),1):
+        text.append(f'<article><b>{i}. {escape(row["title"])}</b> · {escape(summary["purpose"])} · '
+                    f'{clock(summary["seconds"])} · {summary["words"]} / {summary["target"]} words'
+                    '<p>'+escape(row["notes"])+'</p></article>')
+    path.write_text("\n".join(text),encoding="utf8")
