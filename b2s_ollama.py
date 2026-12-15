@@ -1,5 +1,6 @@
 """Loopback-only Ollama client and local model administration."""
 import argparse
+from b2s_quality import SPOKEN
 import os
 import time
 from b2s_progress import emit
@@ -245,6 +246,8 @@ def brief(model,selection):
             prompt = ("Extract the key statements from this source as spoken notes. Use only sentences from the source. "
                       "Do not add motivations, applications, or examples. Ignore headings, commands and markup. "
                       "Convert math to spoken words. Return only the notes field.")
+    if not (narration_only and selection.get("grounded_revision")):
+        prompt += " "+SPOKEN
     text = json.dumps(payload,ensure_ascii=False)
     result = chat(model[len(PREFIX):],prompt,text,spec)
     if set(result)!=set(groups):

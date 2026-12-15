@@ -39,7 +39,7 @@ including the opening and closing. Use natural transitions and concise questions
 Explain mathematical symbols in words and describe figures only as supported
 by captions or passages. No filler sounds, stage directions, raw math, Markdown,
 source IDs or review comments in notes. Follow glossary meanings. Preserve
-normal spelling for pronunciation review. Aim for target_words across slides."""
+normal spelling for pronunciation review. Aim for target_words across slides.""" + "\n" + quality.SPOKEN
 FIELDS = {"title", "body", "notes", "source_ids", "visual", "review"}
 META = {"id", "locked", "model", "prompt_version"}
 

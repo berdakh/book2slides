@@ -138,6 +138,8 @@ class Narration(QDialog):
         center.addWidget(self.timing)
         self.pace=label("","muted",True)
         center.addWidget(self.pace)
+        self.coach=label("","muted",True)
+        center.addWidget(self.coach)
         right=box(main,"card",pad=16,stretch=3)
         right.addWidget(label("LEARNING OBJECTIVES","eyebrow"))
         self.objectives=QPlainTextEdit()
@@ -184,6 +186,9 @@ class Narration(QDialog):
         info=data["slides"][i]
         self.stage.setText(f'SLIDE   {i+1:02}    /    {info["purpose"].upper()}')
         self.timing.setText(f'{clock(info["seconds"])} estimated   ·   {info["words"]} words   ·   Target {info["target"]}')
+        hint=next(quality.read_aloud(self.rows[i]["notes"],self.rows[i]["body"]),None)
+        self.coach.setText("Read aloud  ·  "+hint[1] if hint else "")
+        self.coach.setVisible(bool(hint))
         delta=info["words"]-info["target"]
         self.pace.setText("Locked in the slide canvas." if self.rows[i]["locked"] else
             "Within the timing target." if abs(delta)<=max(2,info["target"]*.2) else

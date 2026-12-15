@@ -36,8 +36,10 @@ Follow the teaching brief. If slides is nonzero, aim for that count. Use the cur
 Give each slide a purpose from opening, concept, example, comparison, practice, summary, check.
 For objectives use one-based indices into the approved objectives, covering each across the deck.
 Return {"slides":[{"title":"up to 38 characters","body":"up to 90 characters","sources":["p1"],"purpose":"opening","objectives":[1]}]}.""",
-"notes": """Write a distinct natural spoken script for each slide in order. Teach rather than read the slide.
-Use the per-slide word targets and teaching style. Write natural transitions between ideas.
+"notes": teaching.quality.SPOKEN+"\n"+"""Write a distinct natural spoken script for each slide in order. Teach rather than read the slide.
+Use the per-slide word targets, teaching style and delivery cues in slide order.
+Treat cues as guidance only. Never read them aloud. Keep transitions within the cited evidence.
+Visuals may be chosen later. Never assume an image, color, position or animation.
 Explain each step in worked examples and correct the curriculum misconception when relevant.
 Do not read headings or repeat bullet points verbatim. Use the slide's cited sources only.
 Spell numbers out. No stage directions, markup, URLs, symbols, source IDs or slide headings.
@@ -56,7 +58,10 @@ The correct answer is an integer from 1 to 4. Return {"questions":[{"question":"
 "cards":[{"front":"...","back":"...","source":"p1"}],"guide":"..."}.""",
 "review": """Independently check the final slides and their scripts, diagrams, quiz answer key,
 study guide and flashcards against the approved objectives and source. Check arithmetic,
-contradictions, unsupported claims, missing concepts and teaching clarity. Address specific
+contradictions, unsupported claims, missing concepts and teaching clarity.
+Listen mentally to the notes in sequence. Flag slide reading, unexplained leaps, raw symbols,
+repeated introductions, and references to visuals absent from the final slide. Assign
+these to notes with a slide number and a concrete spoken rewrite in the fix. Address specific
 issues to their responsible agents. Return {"summary":"...","issues":[{"agent":"slides",
 "problem":"...","fix":"..."}]}. Allowed agent names: curriculum, slides, notes, visuals, practice.
 Use an empty issues list only when there are no actionable concerns."""
@@ -284,6 +289,7 @@ class Team:
         payload["prerequisites"]=self.lesson["prerequisites"]
         if role=="notes" and "slides" in self.results:
             stages=[v.get("purpose","concept") for v in self.results["slides"]["slides"]]
+            payload["delivery_cues"]=[teaching.DELIVERY[stage] for stage in stages]
             payload["word_targets"]=teaching.allocation(payload["teaching_brief"]["word_target"],stages)
         corrections=[item for item in self.results.get("review",{}).get("issues",[]) if item["agent"]==role]
         if corrections:

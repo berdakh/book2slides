@@ -6,6 +6,17 @@ import b2s_quality as quality
 PURPOSES=("opening","concept","example","comparison","practice","summary","check")
 
 
+DELIVERY = {
+    "opening":"Give the class a concrete puzzle to carry into the lesson.",
+    "concept":"Explain the mechanism and why it matters. Clarify one likely misunderstanding.",
+    "example":"Work from known inputs through each operation aloud. Interpret the result.",
+    "comparison":"Hold one condition fixed and explain what changes and why.",
+    "practice":"Invite a prediction, then reason through the supported answer.",
+    "summary":"Connect the takeaway to the original puzzle in fresh words.",
+    "check":"Test whether students can apply the reasoning to the cited material.",
+}
+
+
 def defaults(plan):
     return dict(level="audience",style="professor",minutes=0,slides=0,wpm=plan["wpm"],
                 worked_example=True,questions=True)

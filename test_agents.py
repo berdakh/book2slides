@@ -119,6 +119,27 @@ class Agents(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.team.export(self.chapter,Design())
 
+    def test_classroom_narration(self):
+        data=sample()
+        for row,purpose in zip(data["slides"]["slides"],["opening","example"]):
+            row.update(purpose=purpose,objectives=[1])
+        for role in ("curriculum","slides"):
+            self.team.store(role,data[role])
+        for model in ("gpt-4o-mini",a.claude.PREFIX+a.claude.DEFAULT):
+            self.team.state["routes"]["notes"]=dict(model=model,instruction="")
+            job=self.team.job("notes")
+            self.assertIn("continuous classroom lecture",job["prompt"])
+            self.assertIn("professor",job["payload"]["teaching_brief"]["instructions"])
+            self.assertEqual(job["payload"]["delivery_cues"],[a.teaching.DELIVERY[k] for k in ("opening","example")])
+        self.assertIn("spoken rewrite",a.PROMPTS["review"])
+
+    def test_read_aloud_coach(self):
+        check=a.teaching.quality.read_aloud
+        self.assertTrue(list(check("On this slide we see the mean.","The mean")))
+        self.assertIn("why",next(check("Add the values.","Add the values."))[1])
+        self.assertEqual(next(check("word "*36,"The mean"))[0],"Pacing")
+        self.assertFalse(list(check("Why divide by three? We have three samples, and each gets the same weight.","Find the mean.")))
+
     def test_teaching_brief(self):
         team=self.team
         values=dict(team.brief,slides=2,minutes=4,wpm=125,level="graduate",style="seminar")

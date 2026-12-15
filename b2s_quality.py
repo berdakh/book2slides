@@ -10,9 +10,21 @@ LEVELS = {
     "undergraduate":"Connect definitions to a concrete calculation and explain each step.",
     "graduate":"Explain assumptions, reasoning and limitations supported by the source.",
 }
+SPOKEN = """Write the exact words students will hear in one continuous classroom lecture.
+Address them directly. Use natural phrasing, contractions where appropriate, and varied
+sentence lengths. Explain why the idea works in language a listener can follow without
+seeing the slide. Give each symbol a spoken meaning. Avoid stage directions, greetings
+on each slide, canned transitions, and references to slides or imaginary student replies."""
+PROFESSOR = """Speak as a university professor working through a problem with the class.
+Begin with intuition, then name the concept. Pick the step students might find puzzling
+and slow down there. Think aloud using 'we' and 'you' where they sound natural.
+For example, explain the reason for a divisor before giving the quotient. Use that
+pattern only where relevant. Answer rhetorical questions after giving students a moment
+to think through the reasoning. A final comprehension question can stay open.
+Link ideas by carrying a result or a puzzle forward. Vary the openings."""
 STYLES = {
     "standard":"Use concise, natural spoken explanations.",
-    "professor":"Teach as a university professor. Begin with intuition, explain why each step works and connect it to the next idea.",
+    "professor":PROFESSOR,
     "tutor":"Address one learner directly. Invite a prediction before explaining the answer.",
     "seminar":"Use discussion prompts and compare interpretations supported by the text.",
 }
@@ -108,6 +120,20 @@ def terms(text):
             if word not in SKIP and word not in NUMBERS}
 
 
+def read_aloud(notes,body):
+    """Advisory only. The editor never changes a professor's script."""
+    spoken = re.findall(r"\w+",notes.casefold())
+    slide = re.findall(r"\w+",body.casefold())
+    if re.search(r"\b(this slide (shows|explains|introduces)|on (this|the next) slide|I(?:['’]ll| will) (show|ask|explain))\b|\[(pause|click|next slide)\]",notes,re.I):
+        yield "Narration","Speak directly to students. Remove presentation directions."
+    if spoken and (spoken==slide or (len(spoken)>8 and SequenceMatcher(None,spoken,slide).ratio()>.82)):
+        yield "Narration","Explain why the idea works in your own words."
+    if any(len(s.split())>35 for s in re.split(r"(?<=[.!?])\s+",notes)):
+        yield "Pacing","Break the longest spoken sentence into shorter steps."
+    if len(spoken)<12:
+        yield "Narration","Check whether a listener needs one more step in the explanation."
+
+
 def audit(board, blocks, wpm):
     profile = board.get("teaching",{})
     rows = board["slides"]
@@ -134,14 +160,8 @@ def audit(board, blocks, wpm):
             flag("Equation","Verify this instructor equation against the cited source.",row["equation_edit"])
         lines = re.split(r"(?<=[.!?])\s+",notes)
         spoken = re.findall(r"\w+",notes.casefold())
-        if len(spoken)<12:
-            flag("Narration","Explain the idea in at least one complete spoken sentence.")
-        if len(spoken)>8 and SequenceMatcher(None,spoken,re.findall(r"\w+",row["body"].casefold())).ratio()>.82:
-            flag("Narration","Explain the slide in your own words instead of reading it aloud.")
-        if any(len(s.split())>35 for s in lines):
-            flag("Pacing","Break the longest spoken sentence into shorter steps.")
-        if re.search(r"\b(this slide (shows|explains|introduces)|I(?:'ll| will) (show|ask|explain))\b",notes,re.I):
-            flag("Narration","Speak directly to students. Remove presentation directions.")
+        for kind,message in read_aloud(notes,row["body"]):
+            flag(kind,message)
         for j,other in enumerate(previous,1):
             if min(len(spoken),len(other))<8:
                 continue

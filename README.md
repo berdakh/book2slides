@@ -2,6 +2,12 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Classroom narration in 2.2.1
+
+In **Generate → Agent Studio → Teaching brief**, Professor is the default style. Set speaking time and pace to give the Narrator room to explain the reasoning. Each slide gets a delivery cue based on its purpose. For a worked example the professor walks through the inputs, explains each step and interprets the answer. Only the spoken words go into PowerPoint notes.
+
+For an existing lecture, use **Narrator → Run again**, inspect the script in **Narration desk**, then rerun **Reviewer** before export. Rerunning the Narrator uses the slide agent's original output and can replace active canvas edits. For a manually edited deck, use the Narration desk to edit scripts locally while keeping the canvas intact. Read-aloud hints flag slide reading, presentation directions, very short explanations and long sentences. They never rewrite your text or block saving.
+
 ## Scientific visual intelligence in 2.2
 
 After approving an outline, open **Generate → Agent Studio → Visual designer**. The designer can select a figure, a renderable equation or a suggested scientific template from the passages cited by each slide. Claude and OpenAI receive text descriptions and slide-specific references. The app resolves references locally and rejects choices belonging to another slide. The designer can also propose a process flow, concept map or block diagram.
