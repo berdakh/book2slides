@@ -26,6 +26,7 @@ DEPS = dict(curriculum=(), slides=("curriculum",), notes=("curriculum","slides")
 PROMPTS = {
 "curriculum": """Design an instructional sequence for the approved lecture. Keep the approved scope.
 Follow the teaching brief and approved prerequisites. Preserve all approved objectives in order.
+Plan around what students can see. Build each step around a meaningful figure, graph, mechanism or comparison.
 Plan a concrete opening, the reasoning sequence, a misconception to address and a concise close.
 Keep the sequence realistic for the narration word target. Do not invent background knowledge.
 Return {"hook":"...","objectives":["..."],"sequence":["..."],"misconception":"..."}.""",
@@ -35,14 +36,19 @@ Use every supplied passage at least once. Cite the exact passage keys. No slide 
 Follow the teaching brief. If slides is nonzero, aim for that count. Use the curriculum sequence.
 Give each slide a purpose from opening, concept, example, comparison, practice, summary, check.
 For objectives use one-based indices into the approved objectives, covering each across the deck.
-When the passage supports two related points or a contrast, use two brief bullets.
-For bullets use a JSON array of two plain strings in body, each at most 42 characters
-with no bullet markers. Otherwise use a single plain string.
-Return {"slides":[{"title":"up to 38 characters","body":"up to 90 characters","sources":["p1"],"purpose":"opening","objectives":[1]}]}.""",
+Make the visual carry the main idea. Use source_visuals to find relevant extracted figures,
+graphs or equations and cite the passage containing the visual alongside its explanation.
+For prose alone, choose ideas that can be drawn as a sequence, structure or relationship.
+Write a short title and one takeaway of at most eight words. Leave explanations and examples
+to the narrator. Avoid paragraphs, repeated titles and descriptions of missing visuals.
+Only use bullets if a contrast needs them. Supply two plain strings in a body array,
+each at most four words and 42 characters, without bullet markers.
+Return {"slides":[{"title":"up to 38 characters","body":"up to eight words","sources":["p1"],"purpose":"opening","objectives":[1]}]}.""",
 "notes": teaching.quality.SPOKEN+"\n"+"""Write a distinct natural spoken script for each slide in order. Teach rather than read the slide.
 Use the per-slide word targets, teaching style and delivery cues in slide order.
 Treat cues as guidance only. Never read them aloud. Keep transitions within the cited evidence.
 Visuals may be chosen later. Never assume an image, color, position or animation.
+Keep the full spoken explanation and intuitive example even when the screen contains only a few words.
 Aim for the full word target on each slide. Explain the mechanism before the takeaway.
 When worked_example is enabled, follow the explanation on each substantive slide with
 one short intuitive example where useful. Prefer a cited example. If none is given,
@@ -53,9 +59,14 @@ Avoid padding or repeating examples. Correct the curriculum misconception when r
 Do not read headings or repeat bullet points verbatim. Use the slide's cited sources only.
 Spell numbers out. No stage directions, markup, URLs, symbols, source IDs or slide headings.
 Return {"notes":["complete speech for first slide","complete speech for next slide"]} with exactly one string per slide.""",
-"visuals": """Design one or more accurate diagrams on relevant slides. Slide numbering starts at 1.
-Prefer an available visual from visual_choices for the same slide if relevant. These are local
-figure captions, equations and computed plots or diagrams. Do not claim to have seen the image.
+"visuals": """Aim for one meaningful visual on every slide, including openings and checks.
+Consider every slide in order, starting at 1. Choose the clearest way to teach its central idea.
+First look for a relevant original textbook picture, graph or diagram in that slide's
+visual_choices. Selecting it places the extracted image directly on the slide. Use captions
+to judge relevance. Never claim to see image pixels. Prefer a supported computed plot for
+trends or quantitative comparisons. Use a diagram to show a process or structure.
+Avoid decorative images, redundant visuals, invented data and repeated figures unless
+a different aspect is being taught. Keep labels to a few words and captions under eight words.
 For a listed visual use exactly {"slide":2,"kind":"asset","ref":"s2v1"} with the correct ref.
 Even with no source assets, create visuals from the meaning of each slide's cited prose.
 When the prose unambiguously defines a mathematical relationship, you may express it
@@ -64,7 +75,7 @@ Use a single MathText expression without dollar signs and define the variables i
 Do not invent measurements, constants or relationships. Prefer a diagram if unsure.
 Otherwise use kind flow for sequences, blocks for systems or map for concepts. Each has 3 or 4 short labels
 (up to 32 characters each) and a caption of at most 92 characters. One diagram per chosen slide.
-If a bullet slide needs no visual, skip it. If none apply, return an empty diagrams array.
+Bullets do not replace a visual. Skip a slide only if no accurate, useful visual is supported.
 Return {"diagrams":[{"slide":2,"kind":"flow","values":["...","...","..."],"note":"..."}]}.""",
 "practice": """Write 2 to 6 multiple-choice questions with plausible distractors, 3 to 10 retrieval
 flashcards and a short student study guide. Cite a passage key on every question and card.
@@ -74,6 +85,10 @@ The correct answer is an integer from 1 to 4. Return {"questions":[{"question":"
 "review": """Independently check the final slides and their scripts, diagrams, quiz answer key,
 study guide and flashcards against the approved objectives and source. Check arithmetic,
 contradictions, unsupported claims, missing concepts and teaching clarity.
+Check visual_coverage against the final slides. For each text-only slide, look for a useful
+cited picture, plot or diagram and suggest a specific fix for visuals if one is supported.
+Flag needless repetition, decorative art, misleading graphs and dense labels. For slide bodies
+over eight words, suggest a shorter takeaway for slides and move detail to the spoken explanation.
 Verify each generated equation and its symbols against the cited prose. Check that
 illustrative analogies are labeled, accurate and distinct from source claims. Flag
 thin explanations and missing examples where the brief requests them and the source
@@ -285,7 +300,7 @@ class Team:
     def scripts(self):
         if "edited" in self.state:
             return deepcopy(self.state["edited"])
-        return self.rows(self.results["slides"],self.results["notes"],self.results.get("visuals"))
+        return self.rows(self.results["slides"],self.results.get("notes"),self.results.get("visuals"))
 
     def save_scripts(self,notes):
         rows=self.scripts()
@@ -322,6 +337,14 @@ class Team:
                      objectives=self.lesson["objectives"],sources=self.source)
         payload["teaching_brief"]=teaching.spec(self)
         payload["prerequisites"]=self.lesson["prerequisites"]
+        if role in ("slides","review"):
+            # Reveal the source passage and description, never the file path or image bytes.
+            keys={value:key for key,value in self.ids.items()}
+            payload["source_visuals"]=[
+                dict(passage=keys[item["source"]],
+                     kind="equation" if "equation" in item else "figure",
+                     description=item.get("equation") or item.get("caption") or item.get("alt") or "Source image")
+                for item in self.visuals.values() if item["source"] in keys]
         if role=="notes" and "slides" in self.results:
             stages=[v.get("purpose","concept") for v in self.results["slides"]["slides"]]
             payload["delivery_cues"]=[teaching.DELIVERY[stage] for stage in stages]
@@ -347,6 +370,7 @@ class Team:
                                        for k,item in choices.items()}
         if role=="review" and not future:
             payload["final_slides"]=self.board()["slides"]
+            payload["visual_coverage"]=teaching.visual_coverage(payload["final_slides"])
             payload["passage_ids"]=self.ids
             payload["selected_assets"]={row["visual"]:self.visuals[row["visual"]]
                                         for row in payload["final_slides"] if row.get("visual")}

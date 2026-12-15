@@ -300,7 +300,8 @@ class Studio(QDialog):
         elif r in results:
             if "edited" in team.state and r in ("slides","notes","visuals"):
                 edited=team.state["edited"]
-                self.output.setPlainText("Slide canvas edits are active. Export and review use the saved canvas.\n\n"+
+                summary=a.teaching.visual_summary(edited)+"\n\n" if r=="visuals" else ""
+                self.output.setPlainText(summary+"Slide canvas edits are active. Export and review use the saved canvas.\n\n"+
                     "\n\n".join(str(i)+"  ·  "+row["title"]+"\n"+(
                         row["notes"] if r=="notes" else row["body"] if r=="slides" else
                         encode(row.get("science") or row.get("equation_edit") or row.get("visual") or "Text only"))
@@ -316,7 +317,8 @@ class Studio(QDialog):
                         desc.append(f'Slide {item["slide"]}  /  {item["kind"]}\n{item["detail"]}\n{item["check"]}')
                     else:
                         desc.append(f'Slide {diagram["slide"]}  /  {diagram["kind"]}\n'+" → ".join(diagram["values"])+"\n"+diagram["note"])
-                self.output.setPlainText("\n\n".join(desc) or "Text only. No diagrams proposed.")
+                summary=a.teaching.visual_summary(team.scripts())
+                self.output.setPlainText("\n\n".join([summary,*desc]))
             else:
                 self.output.setHtml(formatted(r,results[r]))
         else:
@@ -413,7 +415,7 @@ class Studio(QDialog):
         text.setReadOnly(True)
         text.setPlainText("\n".join(f'{NAMES[j["role"]]} · {claude.provider(j["model"])} · {j["model"]} · {est.describe()}' for j,est in zip(jobs,estimates))+
             "\n\n"+encode(dict(context=jobs[0]["payload"],existing_outputs=self.team.results,edited=self.team.state.get("edited"),
-                              visual_inputs={j["role"]:{k:v for k,v in j["payload"].items() if k in ("visual_choices","selected_assets")} for j in jobs},
+                              visual_inputs={j["role"]:{k:v for k,v in j["payload"].items() if k in ("source_visuals","visual_choices","selected_assets")} for j in jobs},
                               instructions={j["role"]:j["prompt"] for j in jobs})))
         layout.addWidget(text)
         row=box(layout,horizontal=True)

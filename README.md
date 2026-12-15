@@ -2,6 +2,14 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Visual teaching in 2.2.3
+
+In **Generate → Agent Studio**, the slide designer uses a passage index of extracted figures and equations to plan the deck. The target is a short title and up to eight words of body text per slide. Keep the full explanation and an intuitive example in speaker notes.
+
+The visual designer aims for one useful visual on every slide. It prioritizes relevant extracted textbook pictures, plots for quantitative comparisons and diagrams for processes or relationships. It can leave a slide text-only when the source cannot support a useful illustration. Check that captions match the extracted pictures before presenting.
+
+**Visual designer → Output** and the exported teaching plan list visual coverage, text-only slides and slides over the body word target. The reviewer checks these against the final canvas. These checks guide revision without truncating notes or changing existing decks.
+
 ## Text-only lessons, long outlines and saved keys in 2.2.2
 
 **Saved keys on Linux.** Run `./install.sh` to install `libsecret-tools`. Open **Claude API** or **OpenAI API**, enter your key once and choose **Save key**. The desktop app retrieves it from your login keyring after restarts and updates. The saved value takes priority over that provider's environment variable in the desktop app. The CLI continues to use environment variables. **Use for session** overrides the current value temporarily. **Clear key** also deletes the saved entry when available. It cannot remove an external environment variable. If the keyring is unavailable, unlock your desktop keyring and restart or use a temporary key. No plaintext fallback file is created. Older session keys must be entered again once.

@@ -69,6 +69,32 @@ class Visuals(unittest.TestCase):
 class AgentAssets(unittest.TestCase):
     setUp=test_agents.Agents.setUp
 
+    def test_visual_guidance_and_coverage(self):
+        team=self.team
+        sample=test_agents.sample()
+        team.store("curriculum",sample["curriculum"])
+        job=team.job("slides")
+        self.assertIn("at most eight words",job["prompt"])
+        assets=job["payload"]["source_visuals"]
+        figure=next(item for item in assets if item["kind"]=="figure")
+        self.assertEqual(set(figure),{"kind","description","passage"})
+        self.assertIn(figure["passage"],sample["slides"]["slides"][1]["sources"])
+        team.store("slides",sample["slides"])
+        self.assertIn("every slide",team.job("visuals")["prompt"])
+        team.store("visuals",sample["visuals"])
+        from b2s_lesson import visual_summary
+        self.assertIn("1 of 2",visual_summary(team.scripts()))
+        for role in ("notes","practice"):
+            team.store(role,sample[role])
+        rows=team.board()["slides"]
+        rows[0]["body"]="• A short label\n• Another short label"
+        rows[0]["equation_edit"]="x=y"
+        rows[1]["body"]="We can use fewer words to make this clear."
+        team.edit(rows)
+        report=team.job("review")["payload"]["visual_coverage"]
+        self.assertEqual(report,dict(total=2,with_visual=2,text_only=[],over_eight_words=[2]))
+        self.assertEqual([r["notes"] for r in team.scripts()],sample["notes"]["notes"])
+
     def test_boundaries(self):
         team=self.team
         for k in ("curriculum","slides","notes"):

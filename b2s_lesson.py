@@ -71,6 +71,28 @@ def mapping(team):
     return items
 
 
+def visual_coverage(rows):
+    """Measure the actual canvas, excluding branding, speaker notes and title text."""
+    text_only=[]
+    long_bodies=[]
+    for i,row in enumerate(rows,1):
+        if not (row.get("visual") or row.get("science") or row.get("equation_edit")):
+            text_only.append(i)
+        if sum(word!="•" for word in row["body"].split())>8:
+            long_bodies.append(i)
+    return dict(total=len(rows),with_visual=len(rows)-len(text_only),
+                text_only=text_only,over_eight_words=long_bodies)
+
+
+def visual_summary(rows):
+    data=visual_coverage(rows)
+    lines=[f'{data["with_visual"]} of {data["total"]} slides have a visual']
+    for key,label in [("text_only","Text only"),("over_eight_words","Over eight body words")]:
+        if data[key]:
+            lines.append(label+" · "+", ".join(map(str,data[key])))
+    return "\n".join(lines)
+
+
 def report(team,rows):
     objectives=team.lesson["objectives"]
     links=mapping(team)
@@ -95,6 +117,7 @@ def write(path,team,rows):
           '<style>body{font:17px/1.55 system-ui;max-width:850px;margin:5% auto;color:#19364b}h2,b{color:#007568}article{border-top:1px solid #ccdce0;padding:1em 0;break-inside:avoid}p{white-space:pre-wrap}</style>',
           '<h1>'+escape(team.lesson["title"])+'</h1>',
           f'{clock(info["seconds"])} estimated · {info["words"]} of {info["target"]} target words · {info["wpm"]} wpm',
+          '<p>'+escape(visual_summary(rows)).replace('\n','<br>')+'</p>',
           '<h2>Approved objectives</h2>']
     for item in info["coverage"]:
         refs=", ".join(map(str,item["slides"]))
