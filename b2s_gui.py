@@ -1283,10 +1283,20 @@ class Studio(QMainWindow):
         d = self.design()
         return "Slide design    ·    "+THEMES[d.theme].name+"    /    "+d.mode.title()
 
+    def agents(self,index=0):
+        from b2s_agent_gui import Studio
+        from b2s_draft import approved
+        try:
+            plan=approved(Path(self.data["source"]),self.root/"approved.json")
+            Studio(self,plan,index).exec()
+        except (ValueError,OSError,KeyError,RuntimeError) as exc:
+            self.problem(str(exc))
+
     def generate_page(self):
         plan = load(self.root/"approved.json")
         frozen = (self.root/"course/settings.json").exists()
-        self.title("Generate slides", "Outline approved")
+        bar=self.title("Generate slides", "Outline approved")
+        bar.addWidget(button("Agent Studio  ·  2.0",lambda:self.agents(max(0,summary.currentRow())),"main"))
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(body,"card",pad=20,stretch=5)
         left.addWidget(label("GENERATION SETTINGS","eyebrow"))
@@ -1349,6 +1359,7 @@ class Studio(QMainWindow):
         summary = QListWidget()
         for i,lesson in enumerate(plan["lessons"],1):
             summary.addItem(f"{i:02}    {lesson['title']}\n        {len(lesson['source_ids'])} source blocks")
+        summary.setCurrentRow(0)
         right.addWidget(summary,1)
         right.addWidget(label("Each lecture gets editable slides, native speaker notes and a source-linked review.","muted",True))
         self.proceed("Resume generation  →" if frozen else "Generate slides  →",self.generate,
@@ -1426,6 +1437,7 @@ class Studio(QMainWindow):
         side = box(body,"card",pad=12,stretch=3)
         side.addWidget(label("LECTURES","eyebrow"))
         side.addWidget(button("Open visual studio",self.studio,"main"))
+        side.addWidget(button("Agent Studio",lambda:self.agents()))
         self.slide_list = QListWidget()
         self.slide_list.setIconSize(QSize(80,45))
         side.addWidget(self.slide_list)

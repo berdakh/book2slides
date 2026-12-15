@@ -101,6 +101,43 @@ class DesktopTests(unittest.TestCase):
         w.next.click()
         self.wait(2)
 
+    def test_agent_studio(self):
+        from b2s_agent_gui import Studio
+        from test_agents import sample
+        w=self.w
+        w.next.click()
+        self.wait(1)
+        w.next.click()
+        self.wait(2)
+        window=Studio(w,gui.load(w.root/"approved.json"))
+        self.addCleanup(window.close)
+        window.resize(1024,720)
+        window.show()
+        self.app.processEvents()
+        self.assertFalse(window.export.isEnabled())
+        window.api.setCurrentIndex(1)
+        window.configure(True)
+        window.limit.setValue(.01)
+        window.run.click()
+        self.assertIsNone(window.proc)
+        self.assertIn("limit",window.notice.text())
+        for role,value in sample().items():
+            window.team.store(role,value)
+        window.select("notes")
+        self.assertTrue(window.export.isEnabled())
+        self.assertIn("Which samples",window.output.toPlainText())
+        self.assertTrue(window.canvas.isEnabled())
+        rows=window.team.board()["slides"]
+        rows[0]["notes"]="Can you identify the window?"
+        window.team.edit(rows)
+        window.select("notes")
+        self.assertIn(rows[0]["notes"],window.output.toPlainText())
+        self.assertFalse(window.export.isEnabled())
+        window.lesson.setCurrentIndex(1)
+        self.assertEqual(window.team.results,{})
+        window.lesson.setCurrentIndex(0)
+        self.assertEqual(window.team.board()["slides"],rows)
+
     def test_coverage(self):
         from b2s_studio import Editor
         from b2s_coverage import Coverage
