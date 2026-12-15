@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 import book2slides
 import b2s_claude as claude
-from b2s_connection import ConnectionDialog, OPENAI, PROVIDERS
+from b2s_connection import ConnectionDialog, OPENAI, PROVIDERS, keyring
 import b2s_progress as progress
 from PySide6.QtCore import QProcessEnvironment
 import b2s_quality as quality
@@ -464,6 +464,9 @@ class Studio(QMainWindow):
         self.open_btn = button("Open project", self.open_project, "dark")
         self.models_btn = button("Local models",self.manage_models,"dark")
         self.keys = {variable:os.environ.get(variable,"").strip() for variable in PROVIDERS}
+        self.saved_keys=set()
+        self.key_errors=set()
+        self.loading_keys=set()
         self.openai_btn = button("OpenAI API",lambda:self.configure_api(OPENAI),"dark")
         head.addWidget(self.openai_btn)
         self.claude_btn = button("Claude API",lambda:self.configure_api(claude.KEY),"dark")
@@ -503,18 +506,49 @@ class Studio(QMainWindow):
         bottom.addWidget(self.next)
         self.reset()
 
+    def restore_keys(self):
+        def loaded(provider,ok,value):
+            self.loading_keys.discard(provider)
+            if not ok:
+                self.key_errors.add(provider)
+            elif value:
+                self.keys[provider]=value
+                self.saved_keys.add(provider)
+                if self.stage==2:
+                    self.provider_hint()
+        for provider in PROVIDERS:
+            self.loading_keys.add(provider)
+            keyring(self,provider,"lookup",lambda ok,value,p=provider:loaded(p,ok,value))
+
     def ensure_key(self,provider):
+        if provider in self.loading_keys:
+            self.status.setText("Waiting for your login keyring. Try again after it unlocks.")
+            return False
         if not self.keys[provider]:
             self.configure_api(provider)
         return bool(self.keys[provider])
 
     def configure_api(self,provider):
-        dialog = ConnectionDialog(self,provider,self.keys[provider])
+        if provider in self.loading_keys:
+            self.status.setText("Waiting for your login keyring. Try again after it unlocks.")
+            return
+        dialog = ConnectionDialog(self,provider,self.keys[provider],provider in self.saved_keys,
+                                  provider in self.key_errors)
         result = dialog.exec()
         if result:
-            self.keys[provider] = dialog.key.text().strip() if result==1 else ""
             name = PROVIDERS[provider][0]
-            self.status.setText(name+" API key set for this session." if result==1 else name+" key cleared.")
+            if result==2:
+                self.saved_keys.discard(provider)
+                self.keys[provider]=""
+                message=" key cleared." if provider not in self.key_errors else " session cleared. Keyring unavailable."
+            else:
+                self.keys[provider]=dialog.key.text().strip() or dialog.current
+                message=" key set for this session."
+                if result==3:
+                    self.saved_keys.add(provider)
+                    self.key_errors.discard(provider)
+                    message=" key saved in your desktop keyring."
+            self.status.setText(name+message)
             if self.stage==2:
                 self.provider_hint()
         dialog.current = ""
@@ -894,12 +928,12 @@ class Studio(QMainWindow):
 
     def import_page(self):
         tex = self.data.get("tex",False)
-        self.title("Import a textbook", "LaTeX   ·   Local import" if tex else "PDF, Markdown & LaTeX   ·   Local import")
+        self.title("Import a textbook", "LaTeX   ·   Local import" if tex else "PDF, text, Markdown & LaTeX   ·   Local import")
         row = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(row,"card",pad=22,stretch=5)
         left.addWidget(label("SOURCE DOCUMENT","eyebrow"))
         left.addWidget(label(self.data.get("name","Choose a book or chapter"),"section",True))
-        left.addWidget(label("Drop a PDF, .tex or .md file here. For a multi-file book, choose the main LaTeX file.","muted",True))
+        left.addWidget(label("Drop a PDF, .txt, .tex or .md file here. For a multi-file book, choose the main LaTeX file.","muted",True))
         choose = box(left,horizontal=True)
         choose.addWidget(button("Browse files",self.browse))
         choose.addWidget(button("Chapter folder",self.browse_folder))
@@ -1022,14 +1056,14 @@ class Studio(QMainWindow):
             self.location.setText(path)
 
     def browse(self):
-        name = QFileDialog.getOpenFileName(self,"Import a book or chapter",str(Path.home()),"Textbook (*.pdf *.tex *.md *.markdown)")[0]
+        name = QFileDialog.getOpenFileName(self,"Import a book or chapter",str(Path.home()),"Textbook (*.pdf *.txt *.tex *.md *.markdown)")[0]
         if name:
             self.inspect(Path(name))
 
     def inspect(self,path,demo=False):
         path = path.resolve()
-        if not path.is_dir() and (path.suffix.lower() not in (".md",".markdown",".tex",".pdf") or not path.is_file()):
-            raise ValueError("Choose a PDF, Markdown or LaTeX file.")
+        if not path.is_dir() and (path.suffix.lower() not in (".txt",".md",".markdown",".tex",".pdf") or not path.is_file()):
+            raise ValueError("Choose a PDF, text, Markdown or LaTeX file.")
         def ready(text):
             audience = self.audience.text()
             outline_index = self.planner.currentIndex()
@@ -1379,10 +1413,10 @@ class Studio(QMainWindow):
         if local:
             self.hint.setText("Local inference on this computer. Ollama API cost $0.00.")
         elif provider=="claude":
-            state = "Session key available." if self.keys[claude.KEY] else "Use Claude API above to enter a key."
+            state = "API key available." if self.keys[claude.KEY] else "Use Claude API above to enter a key."
             self.hint.setText(state+" Review the text before sending it to Anthropic.")
         elif provider:
-            state = "Session key available." if self.keys[OPENAI] else "Use OpenAI API above to enter a key."
+            state = "API key available." if self.keys[OPENAI] else "Use OpenAI API above to enter a key."
             self.hint.setText(state+" Review the exact request before any text leaves your computer.")
         else:
             self.hint.setText("Uses prepared scripts for the bundled example. No network or API key required.")
@@ -1836,6 +1870,7 @@ def main():
     window = Studio()
     sys.excepthook = lambda kind,value,tb: window.problem(value)
     window.show()
+    window.restore_keys()
     return app.exec()
 
 

@@ -101,7 +101,56 @@ class Cloud:
                         lesson["source_ids"] = list(dict.fromkeys(
                             aliases.get(key,key) for key in lesson["source_ids"]))
             return result
+        groups=[]
+        size=0
+        for passage in selection["passages"]:
+            length=len(encode(passage).encode())
+            if not groups or len(groups[-1])>=24 or size+length>50000:
+                groups.append([])
+                size=0
+            groups[-1].append(passage)
+            size+=length
+        if len(groups)>1:
+            return self.outline_batches(groups,audience,consent)
         return self.generate(PROMPT, selection, consent)
+
+    def outline_batches(self,groups,audience,consent):
+        prompt=PROMPT+"""
+This is one contiguous excerpt of a longer reading. Group it into at most four
+concise lessons. Give one to three short objectives per lesson. Use the exact
+short passage IDs once each, in order. Keep prerequisites and review brief."""
+        jobs=[]
+        estimates=[]
+        for group in groups:
+            refs={f"p{i}":p["id"] for i,p in enumerate(group,1)}
+            selection=dict(audience=audience,passages=[
+                dict(p,id=key) for key,p in zip(refs,group)])
+            body,code=self.request(prompt,selection)
+            jobs.append((selection,code,refs))
+            estimates.append(b2s_price.estimate(self.model,body,selection))
+        approval=digest([[code,refs] for _,code,refs in jobs])
+        if consent is None:
+            print(f"{self.url}   {self.model}")
+            print(f"Estimated cost    {b2s_price.total(estimates)} USD · {len(jobs)} outline requests")
+            print("Approval sends all batches in order. A failed batch stops the run. Repeating the plan can incur charges again.")
+            for n,((selection,_,_),price) in enumerate(zip(jobs,estimates),1):
+                print(f"Batch {n}/{len(jobs)} · {price.describe()}")
+                print(encode(selection))
+            print(f"To send this selection rerun with --consent {approval}")
+            return None
+        if consent!=approval:
+            raise ValueError("Request changed. Preview again without --consent.")
+        lessons=[]
+        for n,(selection,code,refs) in enumerate(jobs,1):
+            emit("batch",n-1,len(jobs))
+            try:
+                result=self.generate(prompt,selection,code)
+                for lesson in checked_lessons(result,refs):
+                    lesson["source_ids"]=[refs[key] for key in lesson["source_ids"]]
+                    lessons.append(lesson)
+            except ValueError as exc:
+                raise ValueError(f"Outline batch {n}/{len(jobs)} failed. {exc}") from None
+        return {"lessons":lessons}
 
     def request(self, prompt, selection):
         if self.claude:
@@ -209,11 +258,11 @@ def restore_passages(lessons,blocks,seen):
     emit("restored",len(blocks)-len(seen),len(blocks))
 
 
-def validate(result, blocks, wpm, *, draft=False):
+def checked_lessons(result,index):
     if not isinstance(result, dict) or set(result) != {"lessons"} or not isinstance(result["lessons"], list):
         raise ValueError("Expected a lessons array")
-    index = {b.id: b for b in blocks}
-    seen = set()
+    if not result["lessons"]:
+        raise ValueError("Outline does not cover all selected blocks")
     for lesson in result["lessons"]:
         keys = {"objectives", "prerequisites", "review", "source_ids"}
         if (not isinstance(lesson, dict) or set(lesson) != keys | {"title"}
@@ -223,7 +272,13 @@ def validate(result, blocks, wpm, *, draft=False):
         ids = lesson["source_ids"]
         if not set(ids) <= index.keys() or len(set(ids)) != len(ids):
             raise ValueError("Unknown or duplicate source ID in lesson")
-        seen.update(ids)
+    return result["lessons"]
+
+
+def validate(result, blocks, wpm, *, draft=False):
+    index = {b.id: b for b in blocks}
+    lessons=checked_lessons(result,index)
+    seen={key for lesson in lessons for key in lesson["source_ids"]}
     if seen != index.keys():
         if not draft or not seen:
             raise ValueError("Outline does not cover all selected blocks")

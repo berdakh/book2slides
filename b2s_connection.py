@@ -1,7 +1,7 @@
 """Read-only, asynchronous checks for cloud API keys."""
 import json
 
-from PySide6.QtCore import QTimer,QUrl
+from PySide6.QtCore import QTimer,QUrl,QProcess,QProcessEnvironment
 from PySide6.QtNetwork import QNetworkAccessManager,QNetworkRequest
 from PySide6.QtWidgets import QDialog,QLineEdit,QPushButton,QVBoxLayout,QHBoxLayout,QLabel
 from PySide6.QtCore import Qt
@@ -11,6 +11,53 @@ from b2s_plan import HOST as OPENAI_HOST
 
 OPENAI = "OPENAI_API_KEY"
 PROVIDERS = {claude.KEY:("Claude",claude.HOST),OPENAI:("OpenAI",OPENAI_HOST)}
+
+
+SECRET_TOOL = "/usr/bin/secret-tool"
+
+
+def keyring(parent,provider,action,callback,value=""):
+    """Keep credentials out of arguments, project files, logs and command output."""
+    name=PROVIDERS[provider][0]
+    args=[action]
+    if action=="store":
+        args.append("--label=Book2Slides "+name)
+    args.extend(["application","book2slides","provider",provider])
+    proc=QProcess(parent)
+    env=QProcessEnvironment.systemEnvironment()
+    for key in PROVIDERS:
+        env.remove(key)
+    proc.setProcessEnvironment(env)
+    timer=QTimer(proc)
+    timer.setSingleShot(True)
+    timer.timeout.connect(proc.kill)
+    done=False
+
+    def finish(code,status):
+        nonlocal done
+        if done:
+            return
+        done=True
+        timer.stop()
+        output=bytes(proc.readAllStandardOutput()).decode("utf8","replace").strip()
+        error=bytes(proc.readAllStandardError())
+        ok=status==QProcess.NormalExit and code==0
+        if action=="lookup":
+            # secret-tool exits 1 without diagnostics for a missing item.
+            if status==QProcess.NormalExit and code==1 and not error and not output:
+                ok=True
+            elif key_error(provider,output):
+                ok=False
+        proc.deleteLater()
+        callback(ok,output if ok and action=="lookup" else "")
+
+    proc.finished.connect(finish)
+    proc.errorOccurred.connect(lambda error: finish(-1,QProcess.CrashExit) if error==QProcess.FailedToStart else None)
+    proc.start(SECRET_TOOL,args)
+    if action=="store":
+        proc.write(value.encode("ascii"))
+    proc.closeWriteChannel()
+    timer.start(30000)
 
 
 def key_error(provider,key):
@@ -57,9 +104,11 @@ def report(status,raw):
 
 
 class ConnectionDialog(QDialog):
-    def __init__(self,parent,provider,current):
+    def __init__(self,parent,provider,current,saved=False,unavailable=False):
         super().__init__(parent)
         self.provider,self.current = provider,current
+        self.saved=saved
+        self.saving=False
         self.network = QNetworkAccessManager(self)
         self.pending = None
         self.timer = QTimer(self)
@@ -80,11 +129,15 @@ class ConnectionDialog(QDialog):
             form.addWidget(label)
             return label
         line(name+" API","heading")
-        line("A session key is available. Leave the field blank to test it." if current else
-             "Enter a key for this session or launch with "+provider+".")
+        line(("A key is saved in your desktop keyring." if saved else
+              "A temporary key is available." if current else "Enter your API key.")+
+             (" Leave the field blank to test the active key." if current else ""))
+        line("Save key remembers it across restarts and updates. Use for session leaves any saved key unchanged.")
+        if unavailable:
+            line("Could not read the desktop keyring. Unlock it and restart, or use a temporary key.")
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.Password)
-        self.key.setPlaceholderText("Replace session key" if current else name+" API key")
+        self.key.setPlaceholderText("Replace active key" if current else name+" API key")
         form.addWidget(self.key)
         line("Test connection requests the model list from "+host+". Estimated generation cost $0.00. No textbook text is sent. Billing and generation permissions are not checked.")
         self.test = QPushButton("Test connection")
@@ -96,20 +149,52 @@ class ConnectionDialog(QDialog):
         actions = QHBoxLayout()
         form.addLayout(actions)
         self.clear = QPushButton("Clear key")
-        self.clear.clicked.connect(lambda:self.done(2))
+        self.clear.clicked.connect(self.forget)
         actions.addWidget(self.clear)
         actions.addStretch()
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         actions.addWidget(cancel)
         self.use = QPushButton("Use for session")
-        self.use.setObjectName("main")
+
         self.use.clicked.connect(self.accept)
         actions.addWidget(self.use)
+        self.save=QPushButton("Save key")
+        self.save.setObjectName("main")
+        self.save.clicked.connect(lambda:self.persist("store"))
+        actions.addWidget(self.save)
+        self.cancel=cancel
         for b in self.findChildren(QPushButton):
             b.setAutoDefault(False)
         self.key.textChanged.connect(self.changed)
         self.changed()
+
+    def forget(self):
+        if self.saved:
+            self.persist("clear")
+        else:
+            self.done(2)
+
+    def persist(self,action):
+        value=self.key.text().strip() or self.current
+        if self.saving or self.pending or (action=="store" and key_error(self.provider,value)):
+            return
+        self.saving=True
+        self.controls()
+        self.status.setStyleSheet("")
+        self.status.setText("Waiting for the desktop keyring…")
+        def complete(ok,_):
+            self.saving=False
+            if ok:
+                self.done(3 if action=="store" else 2)
+            else:
+                self.status.setText("Keyring change could not be confirmed. Unlock the login keyring or install libsecret-tools and try again. You can also use a session key.")
+                self.controls()
+        keyring(self,self.provider,action,complete,value)
+
+    def reject(self):
+        if not self.saving:
+            super().reject()
 
     def changed(self):
         self.status.clear()
@@ -120,12 +205,14 @@ class ConnectionDialog(QDialog):
         self.controls()
 
     def controls(self):
-        idle = self.pending is None
+        idle = self.pending is None and not self.saving
+        self.cancel.setEnabled(not self.saving)
         value = self.key.text().strip()
         self.key.setEnabled(idle)
         self.test.setEnabled(idle and not key_error(self.provider,value or self.current))
         self.use.setEnabled(idle and not key_error(self.provider,value))
-        self.clear.setEnabled(idle and bool(self.current))
+        self.save.setEnabled(idle and not key_error(self.provider,value or self.current))
+        self.clear.setEnabled(idle and bool(self.current or self.saved))
 
     def start(self):
         if self.pending is not None:

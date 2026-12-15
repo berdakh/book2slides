@@ -76,6 +76,22 @@ def read(path: Path) -> list[Block]:
     path = path.resolve(strict=True)
     if path.is_dir():
         return collection(path)
+    if path.suffix.lower()==".txt":
+        # Keep plain text literal. Do not follow Markdown links or open sidecar assets.
+        blocks=[]
+        lines=path.read_text(encoding="utf-8-sig").splitlines()
+        start=0
+        for end,line in enumerate(lines+[""]):
+            if line.strip():
+                continue
+            if start<end:
+                raw="\n".join(lines[start:end])
+                key=sha256((path.name+"\0"+raw).encode()).hexdigest()[:12]
+                blocks.append(Block(f"b-{key}-{start+1}",path.name,start+1,end,"Plain",raw))
+            start=end+1
+        if not blocks:
+            raise ValueError("Empty text file")
+        return blocks
     if path.suffix.lower() == ".pdf":
         from b2s_pdf import read_pdf
         return read_pdf(path)

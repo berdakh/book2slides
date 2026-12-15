@@ -119,6 +119,27 @@ class Agents(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.team.export(self.chapter,Design())
 
+    def test_text_only_design(self):
+        data=sample()
+        data["slides"]["slides"][0]["body"]=["Select the samples","Give each equal weight"]
+        for role in ("curriculum","slides","notes"):
+            self.team.store(role,data[role])
+        job=self.team.job("notes")
+        self.assertGreaterEqual(sum(job["payload"]["word_targets"]),240)
+        self.assertIn("intuitive example",job["prompt"])
+        def equation(expr):
+            self.team.store("visuals",dict(diagrams=[dict(slide=2,kind="equation",
+                expression=expr,note="Divide the sum by the sample count.")]))
+        for expr in [r"\input{bad}","x=97342"]:
+            with self.assertRaises(ValueError):
+                equation(expr)
+        equation(r"m=\frac{S}{n}")
+        first,second=self.team.board()["slides"]
+        self.assertTrue(first["body"].startswith("• "))
+        self.assertEqual(second["equation_edit"],r"m=\frac{S}{n}")
+        self.assertTrue(second["review"])
+        self.assertEqual(second["notes"],data["notes"]["notes"][1])
+
     def test_classroom_narration(self):
         data=sample()
         for row,purpose in zip(data["slides"]["slides"],["opening","example"]):

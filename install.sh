@@ -32,7 +32,7 @@ unset PYTHONHOME PYTHONPATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
 if [[ $apt == yes ]]; then
     command -v apt-get >/dev/null && command -v dpkg-query >/dev/null ||
         fail "This installer targets Ubuntu and Pop!_OS. For a prepared system use --skip-apt."
-    packages=(git ca-certificates python3 python3-venv python3-pip python3-dev build-essential
+    packages=(git libsecret-tools ca-certificates python3 python3-venv python3-pip python3-dev build-essential
         libreoffice-impress poppler-utils fonts-dejavu-core libgl1 libegl1 libxkbcommon-x11-0
         libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0
         libxcb-render-util0 libxcb-shape0 libxcb-xkb1 libxcb-randr0 libxcb-xfixes0)

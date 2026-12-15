@@ -32,10 +32,18 @@ def validate(values):
         raise ValueError("Invalid teaching preference.")
 
 
+def budget(minutes,wpm,seconds,slides):
+    if minutes:
+        return minutes*wpm
+    # Automatic timing allows a full explanation even for a short paragraph.
+    return min(3600,max(120*slides,round(seconds*wpm/60)))
+
+
 def spec(team):
     values=team.brief
-    seconds=values["minutes"]*60 or team.lesson["estimated_seconds"]
-    return dict(**values,word_target=max(1,round(seconds*values["wpm"]/60)),
+    count=len(team.results.get("slides",{}).get("slides",[])) or values["slides"] or 6
+    target=budget(values["minutes"],values["wpm"],team.lesson["estimated_seconds"],count)
+    return dict(**values,word_target=target,
                 instructions=quality.instructions(values))
 
 
@@ -74,7 +82,7 @@ def report(team,rows):
         for j in link.get("objectives",[]):
             coverage[j-1].append(i)
         count=len(row["notes"].split())
-        result.append(dict(title=row["title"],purpose=stage,words=count,target=target,
+        result.append(dict(title=row["title"],purpose=stage,words=count,target=target,short=count<target*.75,
                            seconds=ceil(60*count/team.brief["wpm"]),objectives=link.get("objectives",[])))
     return dict(slides=result,coverage=[dict(objective=o,slides=c) for o,c in zip(objectives,coverage)],
                 words=sum(r["words"] for r in result),target=sum(targets),

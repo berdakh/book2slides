@@ -35,12 +35,21 @@ Use every supplied passage at least once. Cite the exact passage keys. No slide 
 Follow the teaching brief. If slides is nonzero, aim for that count. Use the curriculum sequence.
 Give each slide a purpose from opening, concept, example, comparison, practice, summary, check.
 For objectives use one-based indices into the approved objectives, covering each across the deck.
+When the passage supports two related points or a contrast, use two brief bullets.
+For bullets use a JSON array of two plain strings in body, each at most 42 characters
+with no bullet markers. Otherwise use a single plain string.
 Return {"slides":[{"title":"up to 38 characters","body":"up to 90 characters","sources":["p1"],"purpose":"opening","objectives":[1]}]}.""",
 "notes": teaching.quality.SPOKEN+"\n"+"""Write a distinct natural spoken script for each slide in order. Teach rather than read the slide.
 Use the per-slide word targets, teaching style and delivery cues in slide order.
 Treat cues as guidance only. Never read them aloud. Keep transitions within the cited evidence.
 Visuals may be chosen later. Never assume an image, color, position or animation.
-Explain each step in worked examples and correct the curriculum misconception when relevant.
+Aim for the full word target on each slide. Explain the mechanism before the takeaway.
+When worked_example is enabled, follow the explanation on each substantive slide with
+one short intuitive example where useful. Prefer a cited example. If none is given,
+you may ask students to imagine a familiar situation as an analogy. Explicitly map
+it back to the concept and explain where the comparison stops. Never present the
+analogy as evidence or invent numbers, measured results, named entities or citations.
+Avoid padding or repeating examples. Correct the curriculum misconception when relevant.
 Do not read headings or repeat bullet points verbatim. Use the slide's cited sources only.
 Spell numbers out. No stage directions, markup, URLs, symbols, source IDs or slide headings.
 Return {"notes":["complete speech for first slide","complete speech for next slide"]} with exactly one string per slide.""",
@@ -48,8 +57,14 @@ Return {"notes":["complete speech for first slide","complete speech for next sli
 Prefer an available visual from visual_choices for the same slide if relevant. These are local
 figure captions, equations and computed plots or diagrams. Do not claim to have seen the image.
 For a listed visual use exactly {"slide":2,"kind":"asset","ref":"s2v1"} with the correct ref.
+Even with no source assets, create visuals from the meaning of each slide's cited prose.
+When the prose unambiguously defines a mathematical relationship, you may express it
+as a symbolic equation. Use {"slide":2,"kind":"equation","expression":"v=d/t","note":"v is speed, d is distance and t is time."}
+Use a single MathText expression without dollar signs and define the variables in note.
+Do not invent measurements, constants or relationships. Prefer a diagram if unsure.
 Otherwise use kind flow for sequences, blocks for systems or map for concepts. Each has 3 or 4 short labels
 (up to 32 characters each) and a caption of at most 92 characters. One diagram per chosen slide.
+If a bullet slide needs no visual, skip it. If none apply, return an empty diagrams array.
 Return {"diagrams":[{"slide":2,"kind":"flow","values":["...","...","..."],"note":"..."}]}.""",
 "practice": """Write 2 to 6 multiple-choice questions with plausible distractors, 3 to 10 retrieval
 flashcards and a short student study guide. Cite a passage key on every question and card.
@@ -59,7 +74,10 @@ The correct answer is an integer from 1 to 4. Return {"questions":[{"question":"
 "review": """Independently check the final slides and their scripts, diagrams, quiz answer key,
 study guide and flashcards against the approved objectives and source. Check arithmetic,
 contradictions, unsupported claims, missing concepts and teaching clarity.
-Listen mentally to the notes in sequence. Flag slide reading, unexplained leaps, raw symbols,
+Verify each generated equation and its symbols against the cited prose. Check that
+illustrative analogies are labeled, accurate and distinct from source claims. Flag
+thin explanations and missing examples where the brief requests them and the source
+supports one. Listen mentally to the notes in sequence. Flag slide reading, unexplained leaps, raw symbols,
 repeated introductions, and references to visuals absent from the final slide. Assign
 these to notes with a slide number and a concrete spoken rewrite in the fix. Address specific
 issues to their responsible agents. Return {"summary":"...","issues":[{"agent":"slides",
@@ -138,13 +156,28 @@ def validate(role,data,source,slides):
     elif role=="visuals":
         fields(data,"diagrams")
         seen=set()
-        for diagram in array(data["diagrams"],1,len(slides)):
+        for diagram in array(data["diagrams"],0,len(slides)):
             require(isinstance(diagram,dict),"Expected a visual specification.")
             asset=diagram.get("kind")=="asset"
-            fields(diagram,"slide kind ref" if asset else "slide kind values note")
+            equation=diagram.get("kind")=="equation"
+            fields(diagram,"slide kind ref" if asset else
+                   "slide kind expression note" if equation else "slide kind values note")
             i=diagram["slide"]
             require(type(i)==int and 1<=i<=len(slides) and i not in seen,"Choose one diagram per slide.")
             seen.add(i)
+            if equation:
+                from b2s_layout import formula
+                expression=diagram["expression"]
+                string(expression)
+                string(diagram["note"])
+                require("\n" not in expression,"Use one line for the equation.")
+                _,width,_=formula(expression)
+                require(width<=804*38/24,"Shorten the proposed equation.")
+                cited=" ".join(source[k] for k in slides[i-1]["sources"])
+                require(set(re.findall(r"\d+(?:\.\d+)?",expression+" "+diagram["note"]))<=
+                        set(re.findall(r"\d+(?:\.\d+)?",cited)),"Use only numbers in this slide's passages.")
+                require(not evidence.arithmetic(expression).startswith("Check equation"),"Check the proposed arithmetic.")
+                continue
             if asset:
                 string(diagram["ref"])
                 continue
@@ -192,6 +225,8 @@ def call(job):
     require(all(type(n)==int and n>=0 for n in counts),"Invalid token count.")
     try:
         result=claude.parse(raw) if cloud.claude else json.loads(reply["choices"][0]["message"]["content"])
+    except claude.OutputLimit as exc:
+        return dict(error=str(exc),tokens=counts)
     except (KeyError,IndexError,TypeError,ValueError):
         return dict(error="Incomplete response or invalid JSON. Check the model or shorten the lecture.",tokens=counts)
     return dict(result=result,tokens=counts)
@@ -326,6 +361,14 @@ class Team:
     def store(self,role,data,tokens=None):
         require(all(k in self.results for k in DEPS[role]),"Finish the preceding agents first.")
         slides=self.results.get("slides",{}).get("slides",[])
+        if role=="slides" and isinstance(data,dict) and isinstance(data.get("slides"),list):
+            data=deepcopy(data)
+            for slide in data["slides"]:
+                if isinstance(slide,dict) and isinstance(slide.get("body"),list):
+                    values=slide["body"]
+                    texts(values,2,2)
+                    require(all(len(v.strip())<=50 and "\n" not in v for v in values),"Shorten the bullet points.")
+                    slide["body"]="\n".join("• "+v.strip().lstrip("• ").strip() for v in values)
         validate(role,data,self.source,slides)
         if role=="slides":
             require(all(j<=len(self.lesson["objectives"]) for slide in data["slides"]
@@ -367,7 +410,10 @@ class Team:
             candidates=None
             for d in art["diagrams"]:
                 i=d["slide"]-1
-                if d["kind"]=="asset":
+                if d["kind"]=="equation":
+                    rows[i]["equation_edit"]=d["expression"]
+                    rows[i]["review"].append("AI equation from cited prose. Verify symbols and meaning. "+d["note"])
+                elif d["kind"]=="asset":
                     if candidates is None:
                         candidates=self.visual_options(content["slides"])
                     item=candidates.get(d["ref"])

@@ -12,7 +12,7 @@ import sys
 import time
 
 PREFIX = "B2S_PROGRESS "
-PHASES = {"read":"Reading source","prepare":"Preparing request","model":"Checking Ollama",
+PHASES = {"batch":"Planning","read":"Reading source","prepare":"Preparing request","model":"Checking Ollama",
           "wait":"Waiting for first output","write":"Generating text","check":"Checking response",
           "Drafting":"Drafting","Rendering reviews":"Rendering reviews","Exporting":"Exporting",
           "Review":"Review","Published":"Published"}
@@ -43,7 +43,7 @@ def safe_error(error):
                    "Unsupported number in lesson","Missing source","Outline does not cover all selected blocks","No selectable text",
                    "Malformed slide response","Unsupported numeric literal","Duplicate or non-spoken notes",
                    "Shorten the title or body","Invalid slide schema","Source changed","Markdown parsing failed",
-                   "Invalid cloud response","Claude returned incomplete or invalid JSON","Cloud request failed",
+                   "Invalid cloud response","Claude reached the output token limit","Claude returned incomplete or invalid JSON","Cloud request failed",
                    "Set ANTHROPIC_API_KEY","Set OPENAI_API_KEY","Course settings changed",
                    "Permission denied","No space left on device","No such file or directory",
                    "timed out","Connection refused","ModuleNotFoundError","ImportError"):
@@ -143,6 +143,11 @@ class Run:
             self.first = None
         else:
             fraction = {"read":.01,"prepare":.05,"model":.07,"wait":.10,"check":.95}.get(phase,0)
+            if phase=="batch" and total:
+                self.phase += f" · batch {count+1}/{total}"
+                fraction=.05+.89*count/total
+                if count:
+                    estimate=(now-self.start)*(total-count)/count
             if phase=="prepare":
                 self.phase += f" · {count} passages"
             if phase=="wait":

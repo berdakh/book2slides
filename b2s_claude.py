@@ -58,9 +58,15 @@ def post(body,token):
         connection.close()
 
 
+class OutputLimit(ValueError):
+    pass
+
+
 def parse(raw):
     try:
         message = json.loads(raw)
+        if message["stop_reason"]=="max_tokens":
+            raise OutputLimit("Claude reached the output token limit. Select fewer pages or request a shorter response.")
         if message["stop_reason"]!="end_turn":
             raise ValueError
         text = "".join(b["text"] for b in message["content"] if b["type"]=="text").strip()
@@ -69,5 +75,7 @@ def parse(raw):
         if not isinstance(result,dict):
             raise ValueError
         return result
+    except OutputLimit:
+        raise
     except (ValueError,KeyError,TypeError,RecursionError):
         raise ValueError("Claude returned incomplete or invalid JSON. Try a shorter selection.") from None

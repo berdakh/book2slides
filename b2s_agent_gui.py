@@ -116,6 +116,9 @@ def formatted(role,value):
             item(f'{i:02}   {row["title"]}',row["body"])
     elif role=="visuals":
         for d in value["diagrams"]:
+            if d["kind"]=="equation":
+                item(f'Slide {d["slide"]}  /  AI equation',d["expression"]+"\n"+d["note"])
+                continue
             if d["kind"]=="asset":
                 item(f'Slide {d["slide"]}  /  Cited visual',d["ref"])
                 continue
@@ -307,11 +310,13 @@ class Studio(QDialog):
                 desc=[]
                 for diagram in results[r]["diagrams"]:
                     item=choices.get(diagram.get("ref"))
-                    if item:
+                    if diagram["kind"]=="equation":
+                        desc.append(f'Slide {diagram["slide"]}  /  AI equation · verify against source\n'+diagram["expression"]+"\n"+diagram["note"])
+                    elif item:
                         desc.append(f'Slide {item["slide"]}  /  {item["kind"]}\n{item["detail"]}\n{item["check"]}')
                     else:
                         desc.append(f'Slide {diagram["slide"]}  /  {diagram["kind"]}\n'+" → ".join(diagram["values"])+"\n"+diagram["note"])
-                self.output.setPlainText("\n\n".join(desc))
+                self.output.setPlainText("\n\n".join(desc) or "Text only. No diagrams proposed.")
             else:
                 self.output.setHtml(formatted(r,results[r]))
         else:

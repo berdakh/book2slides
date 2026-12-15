@@ -2,6 +2,16 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Text-only lessons, long outlines and saved keys in 2.2.2
+
+**Saved keys on Linux.** Run `./install.sh` to install `libsecret-tools`. Open **Claude API** or **OpenAI API**, enter your key once and choose **Save key**. The desktop app retrieves it from your login keyring after restarts and updates. The saved value takes priority over that provider's environment variable in the desktop app. The CLI continues to use environment variables. **Use for session** overrides the current value temporarily. **Clear key** also deletes the saved entry when available. It cannot remove an external environment variable. If the keyring is unavailable, unlock your desktop keyring and restart or use a temporary key. No plaintext fallback file is created. Older session keys must be entered again once.
+
+**Long outlines.** Claude and OpenAI planning split long selections into ordered requests of at most 24 passages each, targeting at most 50,000 bytes of passage data per request. A single oversized passage stays intact. Review the number of requests, estimated total, per-batch costs and text before approving. The app validates the returned IDs for each batch and combines the results into one draft. Check the transitions between batches during approval. A failed batch stops planning. Restarting planning sends previous batches again and may incur additional charges.
+
+**From prose to slides.** Import a UTF-8 `.txt` file with blank lines between paragraphs. After outline approval, use **Generate → Agent Studio**. Slide designer can turn related ideas into two bullets. Visual designer can draw flows, block diagrams and concept maps from cited text, or propose a symbolic equation when the text specifies the relationship. Verify proposed symbols and assumptions against the source before export. These suggestions need human review.
+
+**Narration.** Automatic timing targets at least 120 words per slide on average, up to 3,600 words per lecture. The initial estimate uses six slides when the count is unknown. The target adjusts to the actual slide count, with more time for worked examples. Explicit minutes take precedence. Leave **Add an intuitive example where helpful** enabled to request an explanation followed by a source example or a clearly framed analogy. Check short scripts in **Narration desk**. These are generation targets, so inspect the script before recording.
+
 ## Classroom narration in 2.2.1
 
 In **Generate → Agent Studio → Teaching brief**, Professor is the default style. Set speaking time and pace to give the Narrator room to explain the reasoning. Each slide gets a delivery cue based on its purpose. For a worked example the professor walks through the inputs, explains each step and interprets the answer. Only the spoken words go into PowerPoint notes.
@@ -23,7 +33,7 @@ Network and LSTM diagrams use editable PowerPoint shapes and connectors. Plots a
 
 ## Teaching brief and narration desk in 2.1
 
-Open **Generate → Agent Studio → Teaching brief** after approving the outline. Choose the academic level and teaching style. Set a slide target (automatic or 2–10), speaking time (source estimate or 1–20 minutes), speaking pace (60–200 words per minute), worked examples and comprehension questions. The settings apply to the selected lecture. Saving a changed brief resets the active agent outputs after confirmation. **Restore previous draft** swaps back to the last archived brief and outputs. Existing exports remain in place.
+Open **Generate → Agent Studio → Teaching brief** after approving the outline. Choose the academic level and teaching style. Set a slide target (automatic or 2–10), speaking time (automatic or 1–20 minutes), speaking pace (60–200 words per minute), worked examples and comprehension questions. The settings apply to the selected lecture. Saving a changed brief resets the active agent outputs after confirmation. **Restore previous draft** swaps back to the last archived brief and outputs. Existing exports remain in place.
 
 All agents see the brief. The slide designer links slides to numbered approved objectives and identifies each slide’s purpose. The narrator gets a per-slide word target with extra time for examples. The reviewer receives a timing and alignment report. Duration and slide count are targets. Check the coverage of each objective yourself. Older decks and some manually rewritten slides can show unmapped objectives.
 
@@ -33,7 +43,7 @@ Once the narrator finishes, open **Narration desk** to compare speaker notes wit
 
 Import your source, review the plan and approve it. On **Generate**, select an approved lecture and open **Agent Studio**. The standard **Generate slides** button still runs the original course workflow, including local Ollama. Agent Studio works on one approved lecture at a time and keeps separate files.
 
-1. Enter a session key with **Claude API** or **OpenAI API**. In Agent Studio, select any agent on the workflow canvas. Under **Settings**, choose a provider, enter a compatible model ID, and save. Use **Use this model for all six** to work with one key. Settings apply to that lecture. The settings tab also accepts teaching guidance and an optional estimated spending limit per run.
+1. Enter an API key with **Claude API** or **OpenAI API**. In Agent Studio, select any agent on the workflow canvas. Under **Settings**, choose a provider, enter a compatible model ID, and save. Use **Use this model for all six** to work with one key. Settings apply to that lecture. The settings tab also accepts teaching guidance and an optional estimated spending limit per run.
 2. **Run team** walks through the pending agents in sequence. **Run agent** requests only the selected step. Preview the lecture text, recipients, prompts and estimated charges before authorizing. This approval permits intermediate work generated during this run to go to the listed providers. For exact control over each handoff, run one agent at a time. No provider receives the other provider’s API key.
 3. Curriculum develops a teaching sequence within the approved outline. Slide designer cites the selected passages. Narrator writes one spoken script per slide. Visual designer supplies flow, block or concept diagrams. Assessment prepares retrieval cards, a study guide and multiple-choice questions. Reviewer checks the assembled slides, notes and assessments against the source. Inspect the results yourself, including scientific accuracy and the quiz answer key.
 4. If a request fails, inspect the agent. **Edit output** lets you repair structured JSON when available. **Resume team** reuses completed work. Select a finding in Reviewer to send feedback to that agent with **Run again**. Each new call needs approval. Updating an upstream result resets dependent agents. Use **Slide canvas** after the slide, narration and visual steps to edit individual slides, diagrams and notes. Saved canvas edits require a fresh review. If an upstream rerun replaces edited slides, the previous canvas is archived locally.
@@ -63,7 +73,7 @@ For CLI use, edit the flagged fields in the saved draft and run `book2slides app
 
 ## Test a key and estimate costs in 1.5.2
 
-Open **Claude API** or **OpenAI API** in the top bar. Paste a key or leave the field blank to test the current key. Click **Test connection** to request the provider’s model list. This sends no textbook text and generates no tokens ($0.00 estimated generation cost). Success confirms permission to list models. Billing, quota and access to a specific generation model can still affect a request. Click **Use for session** to keep a new key in memory.
+Open **Claude API** or **OpenAI API** in the top bar. Paste a key or leave the field blank to test the current key. Click **Test connection** to request the provider’s model list. This sends no textbook text and generates no tokens ($0.00 estimated generation cost). Success confirms permission to list models. Billing, quota and access to a specific generation model can still affect a request. Click **Save key** to remember it or **Use for session** to keep a new key in memory only.
 
 Before sending a cloud request, check the estimated USD cost and token counts. Course previews show each lecture and the sum for pending calls. Cached lectures cost $0.00 to reuse. After an outline or course request, **Run log** shows token counts and estimated charges when the provider reports usage.
 
@@ -77,7 +87,7 @@ Click **Run log** during or after a task. Click **Copy log** in that window or d
 
 ## Anthropic Claude API
 
-Use **Claude API** in the top bar to enter an Anthropic Developer API key for this app session. The field masks the key. **Clear key** removes the session value. Alternatively set `ANTHROPIC_API_KEY` in the launching environment. An environment variable set outside the app will be available again on the next launch. Keep keys out of model fields and projects.
+Use **Claude API** in the top bar to enter an Anthropic Developer API key. The field masks the key. **Clear key** removes the active key and its saved keyring entry when available. Alternatively set `ANTHROPIC_API_KEY` in the launching environment. An environment variable set outside the app will be available again on the next launch. Keep keys out of model fields and projects.
 
 Choose **Claude · Anthropic API** in Import for outlines or Generate for approved lectures and speaker notes. The default model ID is `claude-sonnet-5-5`. You can enter another supported Claude model ID. Claude slides also support regeneration, guided improvements, selection rewrites and single-slide diagram suggestions. Batch diagram generation remains local to Ollama.
 

@@ -3,7 +3,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QComboBox, QSpinBox, QCheck
                                QListWidget, QPlainTextEdit, QMessageBox)
 from PySide6.QtCore import Qt
 from b2s_gui import box, label, button
-from b2s_lesson import quality, report, clock
+from b2s_lesson import quality, report, clock, budget
 
 
 class Brief(QDialog):
@@ -36,6 +36,7 @@ class Brief(QDialog):
             self.slides.addItem(str(i),i)
         self.slides.setCurrentIndex(self.slides.findData(self.team.brief["slides"]))
         self.controls["slides"]=self.slides
+        self.slides.currentIndexChanged.connect(self.update_budget)
         for key,title,control in [("slides","Slide target",self.slides),("minutes","Speaking time",QSpinBox()),
                                   ("wpm","Speaking pace",QSpinBox())]:
             row=box(left,horizontal=True)
@@ -45,11 +46,11 @@ class Brief(QDialog):
                 control.setRange(*( (0,20) if key=="minutes" else (60,200) ))
                 control.setSuffix(" min" if key=="minutes" else " wpm")
                 if key=="minutes":
-                    control.setSpecialValueText("From source")
+                    control.setSpecialValueText("Automatic")
                 control.setValue(self.team.brief[key])
                 control.valueChanged.connect(self.update_budget)
             row.addWidget(control)
-        for key,text in [("worked_example","Explain a worked example when supported"),
+        for key,text in [("worked_example","Add an intuitive example where helpful"),
                          ("questions","Ask opening and comprehension questions")]:
             check=self.controls[key]=QCheckBox(text)
             check.setChecked(self.team.brief[key])
@@ -81,9 +82,12 @@ class Brief(QDialog):
             self.accept()
 
     def update_budget(self):
-        seconds=self.controls["minutes"].value()*60 or self.team.lesson["estimated_seconds"]
-        words=max(1,round(self.controls["wpm"].value()*seconds/60))
-        self.budget.setText(f"{clock(seconds)} speaking time   ·   {words:,} target words")
+        minutes=self.controls["minutes"].value()
+        wpm=self.controls["wpm"].value()
+        slides=self.slides.currentData() or 6
+        words=budget(minutes,wpm,self.team.lesson["estimated_seconds"],slides)
+        hint="" if minutes else f" · estimated for {slides} slides, averaging at least 120 words each"
+        self.budget.setText(f"{clock(round(words*60/wpm))} speaking time   ·   {words:,} target words"+hint)
 
     def commit(self):
         values={k:c.currentData() if isinstance(c,QComboBox) else c.value() if isinstance(c,QSpinBox)
@@ -187,6 +191,8 @@ class Narration(QDialog):
         self.stage.setText(f'SLIDE   {i+1:02}    /    {info["purpose"].upper()}')
         self.timing.setText(f'{clock(info["seconds"])} estimated   ·   {info["words"]} words   ·   Target {info["target"]}')
         hint=next(quality.read_aloud(self.rows[i]["notes"],self.rows[i]["body"]),None)
+        if not hint and info["short"]:
+            hint=("Narration","Expand the reasoning or add a short intuitive example.")
         self.coach.setText("Read aloud  ·  "+hint[1] if hint else "")
         self.coach.setVisible(bool(hint))
         delta=info["words"]-info["target"]
