@@ -2,6 +2,19 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Course production in 2.8
+
+1. Import a PDF, Markdown book, main LaTeX file or chapter folder. Select the full range, plan the lectures, check the reading order and approve the outline. Choose a common slide design.
+2. In **Generate slides → Course production**, use the existing Agent Studio settings or select Claude or OpenAI for unfinished work. Review the estimated total and optional USD limit. Select **Review and run → Preview request data** before approving. New lectures require up to six calls each for curriculum, slides, narration, visuals, assessment and review.
+3. The agents receive the current lecture and a short outline of neighboring lectures, including earlier slide titles. Relevant text, figure descriptions and earlier outputs can cross providers. Source images stay local. Preview data for future calls is approximate because earlier answers are still unknown. The run limit checks estimates before calls and resets on each run. It cannot guarantee the final bill. A stopped or failed request may incur charges.
+4. Reopen the same project and approved outline after interruption to resume from the first unfinished role. Use **Inspect in Agent Studio** to edit individual lectures. Check reviewer feedback and warnings about repeated objectives, similar narration and possible gaps in prior knowledge. These checks compare words and can miss paraphrases or flag valid review material.
+5. Approve **Export course**. Each export gets a new folder under `production/<revision>/course-…`. Unchanged lecture packages with matching file hashes can be reused. **Open materials** shows the instructor files including decks with PowerPoint speaker notes, assessment exports and review reports.
+6. For video, select **Produce videos → Generate all** with a working SlideStudio installation. Keep Book2Slides open. After all renders finish, the queue checks deck, video and caption hashes and assembles the narrated package. SlideStudio requires no code changes.
+
+### Sharing and Moodle
+
+Share only `study-course.zip` or `narrated-course.zip` with learners. Extract the ZIP and open `index.html` locally, or add it as an IMS content package resource in Moodle. Both include decks, transcripts, flashcards and practice guides with self-checks. The narrated option adds MP4 and SRT files. Review slides and notes before sharing. For graded questions, import `moodle-questions.xml` separately in the question bank using Moodle XML, then add the questions to a quiz. Keep this file private because it contains answer keys. Test in a practice course before distributing.
+
 ## Lecture Director in 2.7
 
 Open **Export → Video production → SlideStudio** on a published course, or **Create video** on a reviewed Agent Studio lecture. Select **Lecture Director** to review slide previews, narration, questions, numerical results and consistency across the queue. The course window stays open independently, so you can work elsewhere in Book2Slides during production. Keep the app running until the queue finishes. **Generate all** processes lectures in order with the same voice, speed, resolution and direction settings. A subsequent run can reuse matching results.

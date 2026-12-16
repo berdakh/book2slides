@@ -1333,11 +1333,21 @@ class Studio(QMainWindow):
         except (ValueError,OSError,KeyError,RuntimeError) as exc:
             self.problem(str(exc))
 
+    def produce_course(self):
+        from b2s_batch_gui import Production
+        from b2s_draft import approved
+        try:
+            plan=approved(Path(self.data["source"]),self.root/"approved.json")
+            Production(self,plan).exec()
+        except (ValueError,OSError,KeyError,RuntimeError) as exc:
+            self.problem(str(exc))
+
     def generate_page(self):
         plan = load(self.root/"approved.json")
         frozen = (self.root/"course/settings.json").exists()
         bar=self.title("Generate slides", "Outline approved")
-        bar.addWidget(button("Agent Studio  ·  2.7",lambda:self.agents(max(0,summary.currentRow())),"main"))
+        bar.addWidget(button("Agent Studio",lambda:self.agents(max(0,summary.currentRow()))))
+        bar.addWidget(button("Course production  ·  2.8",self.produce_course,"main"))
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(body,"card",pad=20,stretch=5)
         left.addWidget(label("GENERATION SETTINGS","eyebrow"))

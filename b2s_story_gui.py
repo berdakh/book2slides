@@ -46,7 +46,7 @@ class Story(QDialog):
         top=box(layout,horizontal=True)
         top.addWidget(label("Visual story","heading"))
         top.addWidget(label("SELF-ATTENTION    /    4 SCENES","eyebrow"),1)
-        top.addWidget(label("Book2Slides  2.7","badge"))
+        top.addWidget(label("Book2Slides  2.8","badge"))
         body=box(layout,horizontal=True,stretch=1,gap=16)
         left=box(body,"card",pad=18,stretch=3)
         left.addWidget(label("SHARED INPUT","eyebrow"))

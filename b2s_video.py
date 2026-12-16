@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import sys
 import time
 
 from PySide6.QtCore import QProcess, QSettings, QTimer, Qt, QUrl
@@ -157,7 +158,7 @@ class Video(QDialog):
         self.log.hide()
         self.log_toggle=button("Run log",lambda:self.log.setVisible(self.log.isHidden()))
         actions.addWidget(self.log_toggle)
-        self.browse=button("Output folder",lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.output))))
+        self.browse=button("Output folder",lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(getattr(self,"browse_folder",self.output)))))
         actions.addWidget(self.browse)
         actions.addStretch()
         self.close_btn=button("Close",self.reject)
@@ -366,10 +367,40 @@ class Video(QDialog):
                 self.health.setText("Setup needed")
         elif self.action=="render":
             self.bar.setValue(100)
+            if hasattr(self,"bundle_folder") and len(self.results)==len(self.items):
+                self.assemble()
+                return
             self.status.setText(f'{self.done_count} lecture{"s" if self.done_count!=1 else ""} ready · MP4, captions and project saved')
         if self.action!="check":
             self.tick()
         self.update_controls()
+
+    def assemble(self):
+        self.status.setText("Packing lectures, captions and study materials…")
+        p=self.proc=QProcess(self)
+        cloud_environment(p,self.parent())
+        self.update_controls()
+        def finish(*args):
+            if p!=self.proc:
+                return
+            self.proc=None
+            p.deleteLater()
+            try:
+                reply=json.loads(bytes(p.readAllStandardOutput()))
+                if "error" in reply:
+                    raise ValueError(reply["error"])
+                name=Path(reply["path"]).name
+                self.status.setText(f"{len(self.items)} lectures complete · {name} saved in the course folder")
+                self.browse.setText("Course folder")
+                self.browse_folder=self.bundle_folder
+            except (ValueError,KeyError) as exc:
+                self.status.setText("MP4 files saved. Packaging stopped." if self.stopping else "Packaging failed · "+str(exc)[:150])
+            self.update_controls()
+        p.finished.connect(finish)
+        p.errorOccurred.connect(lambda err:finish() if err==QProcess.FailedToStart else None)
+        p.start(sys.executable,["-m","b2s_batch"])
+        p.write(json.dumps(dict(folder=str(self.bundle_folder),videos=[str(self.results[i]) for i in range(len(self.items))])).encode())
+        p.closeWriteChannel()
 
     def stop(self):
         if not self.proc:

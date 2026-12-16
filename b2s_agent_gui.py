@@ -142,7 +142,7 @@ class Studio(QDialog):
         super().__init__(parent)
         self.host=parent
         self.plan=approved
-        self.setWindowTitle("Book2Slides 2.7 · Agent Studio")
+        self.setWindowTitle("Book2Slides 2.8 · Agent Studio")
         self.setObjectName("base")
         self.setStyleSheet(STYLE)
         self.resize(1390,835)
@@ -157,7 +157,7 @@ class Studio(QDialog):
         mark.setPixmap(logo().scaled(34,34,Qt.KeepAspectRatio,Qt.SmoothTransformation))
         head.addWidget(mark)
         head.addWidget(label("Agent Studio","mast"))
-        head.addWidget(label("BOOK2SLIDES   /   2.7","light"),1)
+        head.addWidget(label("BOOK2SLIDES   /   2.8","light"),1)
         self.lesson=QComboBox()
         self.lesson.setMinimumContentsLength(22)
         self.lesson.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)

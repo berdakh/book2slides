@@ -98,6 +98,7 @@ Bullets do not replace a visual. Skip a slide only if no accurate, useful visual
 Return {"diagrams":[{"slide":2,"kind":"flow","values":["...","...","..."],"note":"..."}]}.""",
 "practice": """Write 2 to 6 multiple-choice questions with plausible distractors, 3 to 10 retrieval
 flashcards and a short student study guide. Cite a passage key on every question and card.
+Include a concrete application exercise with a self-check in the guide. Draw on cited concepts.
 The correct answer is an integer from 1 to 4. Return {"questions":[{"question":"...",
 "choices":["...","...","...","..."],"answer":1,"explanation":"...","source":"p1"}],
 "cards":[{"front":"...","back":"...","source":"p1"}],"guide":"..."}.""",

@@ -34,7 +34,7 @@ class Motion(QDialog):
         header=box(layout,horizontal=True)
         header.addWidget(label("Scientific animation","heading"))
         header.addWidget(label(f"SLIDE   {editor.session.index+1:02}    /    {len(editor.session.rows):02}","eyebrow"),1)
-        header.addWidget(label("Book2Slides   2.7","badge"))
+        header.addWidget(label("Book2Slides   2.8","badge"))
         tabs=box(layout,horizontal=True)
         tabs.addWidget(label("ANIMATION","eyebrow"))
         self.picker=QComboBox()
