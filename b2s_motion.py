@@ -5,6 +5,7 @@ import math
 import re
 from functools import lru_cache
 from PIL import Image, ImageDraw, ImageFont
+import b2s_ml
 
 # Name, annotation, parameter definitions (label, minimum, maximum, default, decimals).
 SCENES = {
@@ -17,6 +18,7 @@ SCENES = {
     "interference": ("Wave superposition", "Illustration · Add the two displacements at the same position and time.",
                      (("Cycles A",1,6,2,0),("Cycles B",1,6,3,0),("Phase B (degrees)",0,360,0,0))),
 }
+SCENES.update(b2s_ml.SCENES)
 PREFIX = "B2S-motion-v1 "
 SIZE = (1712,436)
 BG, PANEL, GRID = "#0B2035","#13304A","#26465D"
@@ -56,6 +58,7 @@ def suggest(text):
               "valley":r"loss (surface|landscape|contours?)|gradient descent",
               "oscillator":r"simple harmonic motion|sinusoidal (motion|displacement)",
               "interference":r"wave (interference|superposition)|superposition of waves"}
+    patterns.update(b2s_ml.PATTERNS)
     for k,pattern in patterns.items():
         if re.search(r"\b(?:"+pattern+r")\b",text,re.I):
             yield dict(kind=k,values=defaults(k),note=SCENES[k][1])
@@ -83,6 +86,8 @@ def font(size):
 def frame(kind,values,t):
     check(kind,values)
     t=max(0,min(1,t))
+    if kind in b2s_ml.SCENES:
+        return b2s_ml.render(kind,values,t)
     im=Image.new("RGB",SIZE,BG)
     d=ImageDraw.Draw(im)
     def label(x,y,s,size=26,color=WHITE,anchor="lm"):

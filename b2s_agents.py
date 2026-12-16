@@ -68,6 +68,8 @@ Spell numbers out. No stage directions, markup, URLs, symbols, source IDs or sli
 Return {"notes":["complete speech for first slide","complete speech for next slide"]} with exactly one string per slide.""",
 "visuals": """Aim for one meaningful visual on every slide, including openings and checks.
 Consider every slide in order, starting at 1. Choose the clearest way to teach its central idea.
+Use the AI scenes as explicitly simplified worked examples. Use the supplied labels and teaching hints.
+Select a scene only when its examples and assumptions agree with the narration. Never claim real model activations.
 For a matching simulation in visual_choices, use its asset ref or customize its parameters to show a
 specific effect in the approved explanation. Use {"slide":1,"kind":"simulation","ref":"s1v1","values":[...]}
 with parameters in simulation_fields order and within the provided bounds. Preserve quantities stated

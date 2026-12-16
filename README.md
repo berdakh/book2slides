@@ -2,6 +2,29 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Animated AI and machine learning explanations in 2.6
+
+On an unlocked slide, open **Visual studio → Visual → Scientific animation**. Select an animation, adjust its inputs and use **Previous step** and **Next step** to examine each calculation. **Play** previews the sequence. **Apply animation** keeps the text, citations and native speaker notes. Undo restores the prior visual.
+
+| Scene | Teaching example |
+| --- | --- |
+| Tokenization | Build a lowercase, punctuation-free word vocabulary from “Cats chase mice. Mice chase cats.” Repeated words reuse IDs. |
+| Embedding lookup | Look up IDs 10–12 in an illustrative two-dimensional table and plot the rows. |
+| Positional encoding | Add the position vector [sin p, cos p] to each row. Shift the starting position to compare results. |
+| Transformer block | Trace up to four pre-norm decoder blocks with masked attention, feed-forward layers and residual connections. |
+| Query, key and value | Multiply a selected row by three different projection matrices. |
+| Multi-head attention | Compare two unmasked heads using identity and swapped query projections, shared keys and scalar values [1, 4, 2]. Each head applies softmax to scaled scores. The final projection is schematic. |
+| Matrix multiplication | Change two inputs and calculate each output cell of a 2 × 2 product. |
+| Backpropagation | Evaluate a single-weight model, half squared loss, the chain rule and one weight update with target 1. |
+| Next-token generation | Follow greedy selection through three fixed example distributions. Temperature affects probability shares while preserving the winner. |
+| Softmax derivation | Set three logits, subtract the maximum, exponentiate and divide by the sum. |
+
+These independent examples use illustrative data and fixed vocabulary. The attention demonstration is bidirectional, while the decoder diagram is causal. Treat each scene as a separate worked example. For a consistent tokenization and lookup sequence, keep the first ID at 10 and the vector scale at 1. Use the 2.4 attention story for your own token labels and score table.
+
+Agent Studio offers matching scenes from cited passages and checks proposed parameters against their ranges. Check that the illustration matches your teaching example and narration. AI suggestions do not run model code or extract weights from a trained model.
+
+For motion, export with **Animate simulations and diagrams** enabled in Video production. Each animation spans the narrated slide and pauses briefly on its last step. Check alignment with speech before distributing. PowerPoint retains a static poster, its animation recipe and the speaker notes. The MP4 and SlideStudio project contain the motion.
+
 ## Generative scientific animations in 2.5
 
 Open **Visual studio → Visual → Scientific animation** on an unlocked slide. Choose a simulation and adjust its parameters. Press **Play** or drag the slider to inspect intermediate states. Edit the annotation to explain what students should notice. **Apply animation** replaces the current visual, preserving the title, slide text, notes and citations. Undo restores the previous visual.
@@ -15,7 +38,7 @@ Open **Visual studio → Visual → Scientific animation** on an unlocked slide.
 
 The optimization marker interpolates between discrete updates. The readout shows the most recently completed update. The preview runs for ten seconds. The video fits the simulation to the narrated slide and holds the final state briefly. Timing follows overall slide length, so check the timing of any spoken references to individual steps.
 
-Agent Studio offers simulations for matching concepts in cited passages. Its visual designer can select a scene and propose bounded numerical parameters. Review the illustrative settings against the lesson. The renderer computes each frame locally with Python and Pillow. It accepts four explicit models and never executes provider-supplied code. No diffusion model, paid image service or GPU is required.
+Agent Studio offers simulations for matching concepts in cited passages. Its visual designer can select a scene and propose bounded numerical parameters. Review the illustrative settings against the lesson. The renderer computes each frame locally with Python and Pillow. It accepts only the listed simulations and never executes provider-supplied code. No diffusion model, paid image service or GPU is required.
 
 The PowerPoint file contains a static poster and stores the recipe in the picture name. Keep this name intact for video export. The visuals folder includes JSON, an SVG containing the raster poster, and CSV trajectories for the two optimization models. In **Video production**, keep **Animate simulations and diagrams** checked. The SlideStudio runtime needs Pillow, DejaVu Sans Bold and FFmpeg with libx264. Each simulation becomes a silent video layer in the exported SlideStudio project. Disable animation to use just the posters. Existing 2.4 story motion uses the same switch.
 

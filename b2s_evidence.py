@@ -94,6 +94,9 @@ def options(ids,blocks,visuals):
         choices.append(dict(kind=TEMPLATES[spec["kind"]][0],science=spec,detail=values,
                             check="Local template · verify interpretation and units"))
         if spec["kind"] in SCENES:
+            from b2s_ml import HINTS
+            if spec["kind"] in HINTS:
+                choices[-1]["teaching_hint"]=HINTS[spec["kind"]]
             choices[-1].update(check="Illustrative animation · verify settings",
                 simulation_fields=[dict(label=n,minimum=lo,maximum=hi,decimals=digits)
                                    for n,lo,hi,_,digits in SCENES[spec["kind"]][2]])

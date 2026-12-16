@@ -1,11 +1,12 @@
 """Edit and play bounded scientific simulations on the current slide."""
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPainter, QImage
-from PySide6.QtWidgets import QDialog,QVBoxLayout,QSlider,QDoubleSpinBox,QPlainTextEdit
+from PySide6.QtWidgets import QComboBox,QDialog,QVBoxLayout,QSlider,QDoubleSpinBox,QPlainTextEdit
 from b2s_gui import label,button,box
 from b2s_studio import Canvas
 from b2s_evidence import assign
 import b2s_motion as motion
+import b2s_ml as ml
 
 
 class Motion(QDialog):
@@ -33,13 +34,20 @@ class Motion(QDialog):
         header=box(layout,horizontal=True)
         header.addWidget(label("Scientific animation","heading"))
         header.addWidget(label(f"SLIDE   {editor.session.index+1:02}    /    {len(editor.session.rows):02}","eyebrow"),1)
-        header.addWidget(label("Book2Slides   2.5","badge"))
+        header.addWidget(label("Book2Slides   2.6","badge"))
         tabs=box(layout,horizontal=True)
-        self.buttons={}
-        for k,(title,_,_) in motion.SCENES.items():
-            btn=button(title,lambda key=k:self.choose(key))
-            tabs.addWidget(btn,1)
-            self.buttons[k]=btn
+        tabs.addWidget(label("ANIMATION","eyebrow"))
+        self.picker=QComboBox()
+        for k in [*ml.SCENES,*(key for key in motion.SCENES if key not in ml.SCENES)]:
+            self.picker.addItem(motion.SCENES[k][0],k)
+        tabs.addWidget(self.picker,1)
+        self.picker.currentIndexChanged.connect(lambda _:self.choose(self.picker.currentData()))
+        self.previous=button("‹   Previous step",lambda:self.seek(-1))
+        self.following=button("Next step   ›",lambda:self.seek(1))
+        self.stage=label("","eyebrow")
+        tabs.addWidget(self.previous)
+        tabs.addWidget(self.stage)
+        tabs.addWidget(self.following)
         main=box(layout,horizontal=True,stretch=1,gap=16)
         left=box(main,"card",pad=16,stretch=3)
         left.addWidget(label("SIMULATION INPUTS","eyebrow"))
@@ -108,11 +116,12 @@ class Motion(QDialog):
         self.hint.setText({"descent":"Minimize L(x) = x². The step size controls how quickly x changes.",
                            "valley":"Explore unequal curvature along two axes. Follow the path toward (0, 0).",
                            "oscillator":"Project a rotating point onto a vertical axis to trace a sine wave.",
-                           "interference":"Combine two traveling waves. The cursor measures their sum."}[key])
-        for k,b in self.buttons.items():
-            b.setObjectName("dark" if k==key else "")
-            b.style().unpolish(b)
-            b.style().polish(b)
+                           "interference":"Combine two traveling waves. The cursor measures their sum."}.get(key,ml.HINTS.get(key,"")))
+        self.picker.blockSignals(True)
+        self.picker.setCurrentIndex(self.picker.findData(key))
+        self.picker.blockSignals(False)
+        for widget in (self.previous,self.following,self.stage):
+            widget.setVisible(key in ml.SCENES)
         for i,(title,spin) in enumerate(self.fields):
             title.setVisible(i<len(fields))
             spin.setVisible(i<len(fields))
@@ -137,6 +146,8 @@ class Motion(QDialog):
             self.status.setText("Replaces this visual. Check the illustrative inputs against your lesson before exporting.")
             self.paint_frame()
         except (ValueError,OSError) as exc:
+            self.previous.setEnabled(False)
+            self.following.setEnabled(False)
             self.canvas.pix=type(self.canvas.pix)()
             self.canvas.update()
             self.edited=None
@@ -145,10 +156,22 @@ class Motion(QDialog):
         self.apply.setEnabled(bool(self.edited))
         self.play.setEnabled(bool(self.edited))
 
+    def seek(self,offset):
+        self.pause()
+        n=ml.stages(self.kind,self.values())
+        target=min(n-1,max(0,self.step+offset))
+        self.slider.setValue(round(235*(target+.75)/n))
+
     def paint_frame(self):
         if not self.edited:
             return
         t=self.slider.value()/250
+        if self.kind in ml.SCENES:
+            n=ml.stages(self.kind,self.values())
+            self.step=min(n-1,int(n*self.slider.value()/235))
+            self.stage.setText(f"STEP   {self.step+1:02}  /  {n:02}")
+            self.previous.setEnabled(self.step>0)
+            self.following.setEnabled(self.step<n-1)
         self.percent.setText(f"{t:.0%}")
         im=motion.frame(self.kind,self.values(),min(1,t/.94))
         data=im.tobytes()

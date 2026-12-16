@@ -175,6 +175,10 @@ def science_movies(path, data, dest, work, enabled):
     from pptx import Presentation
     from slidestudio import media, persistence as db
     # The isolated interpreter has no package search path for Book2Slides.
+    ml=importlib.util.spec_from_file_location("b2s_ml",Path(__file__).with_name("b2s_ml.py"))
+    module=importlib.util.module_from_spec(ml)
+    ml.loader.exec_module(module)
+    sys.modules["b2s_ml"]=module
     spec=importlib.util.spec_from_file_location("b2s_motion",Path(__file__).with_name("b2s_motion.py"))
     motion=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(motion)
@@ -224,7 +228,7 @@ def build(item, options, output):
         raise ValueError("Invalid lecture identifier.")
     folder = output/item["id"]
     folder.mkdir(parents=True,exist_ok=True)
-    key = hashlib.sha256(json.dumps([5,options,item["title"],digest(path)],sort_keys=True).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([6,options,item["title"],digest(path)],sort_keys=True).encode()).hexdigest()
     prior,done = previous(folder,key) if options["reuse"] else (None,False)
     if done:
         return dict(path=str(prior),reused=len(notes),slides=len(notes),cached=True)
