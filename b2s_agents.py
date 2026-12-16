@@ -51,6 +51,8 @@ Return {"slides":[{"title":"up to 38 characters","body":"up to eight words","sou
 Use the per-slide word targets, teaching style and delivery cues in slide order.
 Treat cues as guidance only. Never read them aloud. Keep transitions within the cited evidence.
 Visuals may be chosen later. Never assume an image, color, position or animation.
+For a relevant simulation in the teaching material, ask students to predict a change and explain why it happens.
+Treat simulation parameters as illustrative and do not claim specific settings unless given by the source.
 Keep the same example and labels across slides. For attention_story use its computed numbers,
 explain tokens in table order, and refer to the last query when discussing the weighted result.
 Keep the full spoken explanation and intuitive example even when the screen contains only a few words.
@@ -66,6 +68,10 @@ Spell numbers out. No stage directions, markup, URLs, symbols, source IDs or sli
 Return {"notes":["complete speech for first slide","complete speech for next slide"]} with exactly one string per slide.""",
 "visuals": """Aim for one meaningful visual on every slide, including openings and checks.
 Consider every slide in order, starting at 1. Choose the clearest way to teach its central idea.
+For a matching simulation in visual_choices, use its asset ref or customize its parameters to show a
+specific effect in the approved explanation. Use {"slide":1,"kind":"simulation","ref":"s1v1","values":[...]}
+with parameters in simulation_fields order and within the provided bounds. Preserve quantities stated
+in the source. Use illustrative settings only for a clearly labeled teaching example. Never supply code.
 When the slides teach the supplied attention_story, select the matching numbered asset ref
 for each step using that slide’s visual_choices. Keep diagram labels in spoken order.
 First look for a relevant original textbook picture, graph or diagram in that slide's
@@ -182,11 +188,15 @@ def validate(role,data,source,slides):
             require(isinstance(diagram,dict),"Expected a visual specification.")
             asset=diagram.get("kind")=="asset"
             equation=diagram.get("kind")=="equation"
-            fields(diagram,"slide kind ref" if asset else
+            fields(diagram,"slide kind ref values" if diagram["kind"]=="simulation" else "slide kind ref" if asset else
                    "slide kind expression note" if equation else "slide kind values note")
             i=diagram["slide"]
             require(type(i)==int and 1<=i<=len(slides) and i not in seen,"Choose one diagram per slide.")
             seen.add(i)
+            if diagram["kind"]=="simulation":
+                string(diagram["ref"])
+                require(isinstance(diagram["values"],list),"Supply a list of animation inputs.")
+                continue
             if equation:
                 from b2s_layout import formula
                 expression=diagram["expression"]
@@ -449,11 +459,18 @@ class Team:
                 if d["kind"]=="equation":
                     rows[i]["equation_edit"]=d["expression"]
                     rows[i]["review"].append("AI equation from cited prose. Verify symbols and meaning. "+d["note"])
-                elif d["kind"]=="asset":
+                elif d["kind"] in ("asset","simulation"):
                     if candidates is None:
                         candidates=self.visual_options(content["slides"])
                     item=candidates.get(d["ref"])
                     require(item and item["slide"]==i+1,"Choose an available asset from this slide’s citations.")
+                    if d["kind"]=="simulation":
+                        import b2s_motion as motion
+                        spec=item.get("science",{})
+                        motion.check(spec.get("kind"),d["values"])
+                        item=dict(item,science=dict(spec,values=d["values"].copy()))
+                    if "simulation_fields" in item:
+                        rows[i]["review"].append("Illustrative animation. Check parameters and narration against the source.")
                     rows[i]=evidence.assign(rows[i],item)
                 else:
                     rows[i]["science"]={k:v for k,v in d.items() if k!="slide"}

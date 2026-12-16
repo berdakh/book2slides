@@ -118,6 +118,11 @@ class SVG:
 def svg(spec,palette):
     from b2s_science import draw,plot,validate,DIAGRAMS
     validate(spec)
+    import b2s_motion as motion
+    if spec["kind"] in motion.SCENES:
+        import base64
+        data=base64.b64encode(motion.poster(spec["kind"],spec["values"])).decode()
+        return f'<svg xmlns="http://www.w3.org/2000/svg" width="1712" height="436"><image width="1712" height="436" href="data:image/png;base64,{data}"/></svg>'.encode()
     if spec["kind"] not in (*DIAGRAMS,*STEPS,"network","lstm"):
         return plot(spec,palette,"svg")
     canvas=SVG()
@@ -162,6 +167,13 @@ def export_assets(folder,rows,design):
             data=svg(spec,THEMES[design.theme])
             entry.update(kind=kind,annotation=spec["note"])
             (dest/(name+".json")).write_text(json.dumps(spec,indent=2,ensure_ascii=False),encoding="utf8")
+            if kind in ("valley","descent"):
+                from b2s_motion import trajectory
+                with (dest/(name+".csv")).open("w",newline="",encoding="utf8") as stream:
+                    writer=csv.writer(stream)
+                    writer.writerow(["update","x","y","loss"])
+                    for j,point in enumerate(trajectory(kind,spec["values"])):
+                        writer.writerow([j,*point])
             if kind in STEPS:
                 names,_,_,_,weights,outputs=compute(spec["values"])
                 with (dest/(name+".csv")).open("w",newline="",encoding="utf8") as stream:

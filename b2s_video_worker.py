@@ -169,6 +169,53 @@ def story_motion(path, slides, enabled):
                     trace("Laser",start,min(b,start+48),x,y,u,v)
 
 
+def science_movies(path, data, dest, work, enabled):
+    """Render bounded, validated recipes as local silent SlideStudio video tracks."""
+    import importlib.util
+    from pptx import Presentation
+    from slidestudio import media, persistence as db
+    # The isolated interpreter has no package search path for Book2Slides.
+    spec=importlib.util.spec_from_file_location("b2s_motion",Path(__file__).with_name("b2s_motion.py"))
+    motion=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(motion)
+    deck=Presentation(str(path))
+    for number,(page,slide) in enumerate(zip(deck.slides,data["slides"],strict=True),1):
+        previous=[o for o in slide["layers"] if o.get("science_movie")]
+        slide["layers"]=[o for o in slide["layers"] if not o.get("science_movie")]
+        if not enabled:
+            continue
+        shape=next((s for s in page.shapes if s.name.startswith(motion.PREFIX)),None)
+        if shape is None:
+            continue
+        kind,values=motion.parse(shape.name)
+        frames=slide["frames"]
+        recipe=[1,kind,values,frames]
+        layer=next((o for o in previous if o["science_movie"]==recipe),None)
+        if not layer:
+            event("stage",name=f"Animating {motion.SCENES[kind][0]} · slide {number}")
+            file=work/f"motion-{number}.mp4"
+            args=["ffmpeg","-nostdin","-v","error","-f","rawvideo","-pix_fmt","rgb24",
+                  "-s","1712x436","-r","30","-i","-","-an","-c:v","libx264","-preset","veryfast",
+                  "-crf","16","-threads","3","-pix_fmt","yuv420p",str(file)]
+            with subprocess.Popen(args,stdin=subprocess.PIPE) as proc:
+                for j in range(frames):
+                    t=j/max(1,frames-1)
+                    proc.stdin.write(motion.frame(kind,values,min(1,t/.94)).tobytes())
+                proc.stdin.close()
+                if proc.wait():
+                    raise ValueError("Animation encoding failed. Check FFmpeg and libx264.")
+            meta=media.probe(file)
+            key=db.ingest(dest,file,data,meta)
+            layer=media.clip(meta,key,motion.SCENES[kind][0],0)
+            layer.update(science_movie=recipe,auto=True,length=frames)
+        layer.update(x=round(1920*shape.left/deck.slide_width),y=round(1080*shape.top/deck.slide_height),
+                     w=round(1920*shape.width/deck.slide_width),h=round(1080*shape.height/deck.slide_height))
+        for o in slide["layers"]:
+            if o.get("auto") and o.get("tool")=="Laser" and not o.get("hidden"):
+                o.update(hidden=True,story_suppressed=True)
+        slide["layers"].append(layer)
+
+
 def build(item, options, output):
     from slidestudio import course, tools, persistence as db
     path = Path(item["path"]).resolve(strict=True)
@@ -177,7 +224,7 @@ def build(item, options, output):
         raise ValueError("Invalid lecture identifier.")
     folder = output/item["id"]
     folder.mkdir(parents=True,exist_ok=True)
-    key = hashlib.sha256(json.dumps([4,options,item["title"],digest(path)],sort_keys=True).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([5,options,item["title"],digest(path)],sort_keys=True).encode()).hexdigest()
     prior,done = previous(folder,key) if options["reuse"] else (None,False)
     if done:
         return dict(path=str(prior),reused=len(notes),slides=len(notes),cached=True)
@@ -203,6 +250,7 @@ def build(item, options, output):
         if [(s["title"],s["notes"]) for s in result["slides"]]!=list(zip(titles,notes)):
             raise ValueError("Production changed slide titles or speaker notes.")
         story_motion(path,result["slides"],options.get("story",True))
+        science_movies(path,result,dest,work,options.get("story",True))
         for slide in result["slides"]:
             slide["sealed"] = course.seal(slide)
         db.write(dest/"manifest.json",result)

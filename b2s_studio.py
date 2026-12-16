@@ -298,6 +298,7 @@ class Editor(QDialog):
         visual.addWidget(self.kind)
         self.lab_btn = button("Scientific visuals…",self.lab,"dark")
         visual.addWidget(self.lab_btn)
+        visual.addWidget(button("Scientific animation…",self.motion,"main"))
         visual.addWidget(button("Visual story · Attention…",self.story,"main"))
         self.science_summary = label("","muted",True)
         visual.addWidget(self.science_summary)
@@ -558,6 +559,15 @@ class Editor(QDialog):
             self.session.rows[self.session.index]=dialog.edited
             self.select(self.session.index)
             self.tabs.setCurrentIndex(1)
+        dialog.deleteLater()
+
+    def motion(self):
+        from b2s_motion_gui import Motion
+        dialog=Motion(self)
+        if dialog.exec() and dialog.edited:
+            self.session.remember()
+            self.session.rows[self.session.index]=dialog.edited
+            self.populate()
         dialog.deleteLater()
 
     def story(self):

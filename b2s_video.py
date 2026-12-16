@@ -126,7 +126,7 @@ class Video(QDialog):
         control("Encoder",self.encoder)
         self.focus=QCheckBox("Match pointer to narration")
         self.zoom=QCheckBox("Zoom to the pointer")
-        self.story=QCheckBox("Animate visual stories and diagrams")
+        self.story=QCheckBox("Animate simulations and diagrams")
         self.story.setChecked(True)
         self.focus.toggled.connect(self.update_controls)
         self.reuse=QCheckBox("Reuse completed work")

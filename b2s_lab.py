@@ -127,6 +127,9 @@ class Lab(QDialog):
         from b2s_story import STEPS
         if k in STEPS:
             self.help.setText("One token, one score per key and one scalar value per line, separated by commas. Last token is the query.")
+        from b2s_motion import SCENES
+        if k in SCENES:
+            self.help.setText("Enter in order, separated by commas. "+" · ".join(f"{n} ({lo}–{hi})" for n,lo,hi,_,_ in SCENES[k][2]))
         sep = "\n" if k in LABELS else ", "
         v,n,w = draft or (sep.join(map(str,spec["values"])),spec["note"],spec.get("window",3))
         self.values.setPlainText(v)

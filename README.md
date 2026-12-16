@@ -2,6 +2,23 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Generative scientific animations in 2.5
+
+Open **Visual studio → Visual → Scientific animation** on an unlocked slide. Choose a simulation and adjust its parameters. Press **Play** or drag the slider to inspect intermediate states. Edit the annotation to explain what students should notice. **Apply animation** replaces the current visual, preserving the title, slide text, notes and citations. Undo restores the previous visual.
+
+| Simulation | What to try |
+| --- | --- |
+| Gradient descent on L(x) = x² | Start at −3. Compare rates 0.1, 0.85 and 1. The last case alternates between −3 and 3 at constant loss. |
+| Loss contours on L(x, y) = x² / r + y² | Compare r = 1 with r = 5. The starting position is (−3.6, 2.4). |
+| Harmonic motion | Follow the vertical projection of uniform circular motion as the angle increases. |
+| Wave superposition | Set both cycle counts to 2. Change the second phase from 0 to 180 degrees for complete cancellation. |
+
+The optimization marker interpolates between discrete updates. The readout shows the most recently completed update. The preview runs for ten seconds. The video fits the simulation to the narrated slide and holds the final state briefly. Timing follows overall slide length, so check the timing of any spoken references to individual steps.
+
+Agent Studio offers simulations for matching concepts in cited passages. Its visual designer can select a scene and propose bounded numerical parameters. Review the illustrative settings against the lesson. The renderer computes each frame locally with Python and Pillow. It accepts four explicit models and never executes provider-supplied code. No diffusion model, paid image service or GPU is required.
+
+The PowerPoint file contains a static poster and stores the recipe in the picture name. Keep this name intact for video export. The visuals folder includes JSON, an SVG containing the raster poster, and CSV trajectories for the two optimization models. In **Video production**, keep **Animate simulations and diagrams** checked. The SlideStudio runtime needs Pillow, DejaVu Sans Bold and FFmpeg with libx264. Each simulation becomes a silent video layer in the exported SlideStudio project. Disable animation to use just the posters. Existing 2.4 story motion uses the same switch.
+
 ## Visual storytelling in 2.4
 
 Open **Visual studio → Visual → Visual story · Attention** on the first of four unlocked slides. Preview scores, softmax, a query-by-key heatmap and a weighted output. **Replace four visuals** updates those slides together and clears their previous visual layouts. Undo restores all four. Reopen the sequence to change all four inputs together. **Scientific visuals** also lets you use or edit a single scene independently. Check your notes after edits. The editor preserves narration and citations even when numbers change.
@@ -16,7 +33,7 @@ Use 3–5 unique labels starting with a letter, up to eight characters. Each row
 
 Agent Studio supplies the calculation to the agents when it finds one valid marked table. The visual designer can select a scene only from a slide's cited passages. Review the proposed sequence before publishing. For prose without a table the agents can still suggest qualitative diagrams.
 
-**Animate visual stories and diagrams** in Video production adds moving signals to dense networks and timed underlines to attention scenes, process flows, concept maps, block diagrams and LSTM gates. Book2Slides matches labels in order to narration sentences, falling back to evenly distributed cues when timing or wording differs. These cues take precedence over automatic pointer tracking on supported slides. Preview the timing before distribution. PowerPoint keeps editable static artwork and native speaker notes. Motion lives in the SlideStudio project and MP4.
+**Animate simulations and diagrams** in Video production adds moving signals to dense networks and timed underlines to attention scenes, process flows, concept maps, block diagrams and LSTM gates. Book2Slides matches labels in order to narration sentences, falling back to evenly distributed cues when timing or wording differs. These cues take precedence over automatic pointer tracking on supported slides. Preview the timing before distribution. PowerPoint keeps editable static artwork and native speaker notes. Motion lives in the SlideStudio project and MP4.
 
 ## Video production in 2.3
 

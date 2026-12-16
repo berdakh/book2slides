@@ -1,5 +1,6 @@
 """Declarative scientific visuals. No expressions or model-supplied code are executed."""
 import b2s_price
+import b2s_motion as motion
 from io import BytesIO
 
 TEMPLATES = {
@@ -19,6 +20,7 @@ LABELS = DIAGRAMS+("lstm","activation")
 from b2s_story import STEPS, EXAMPLE, compute, draw as draw_story
 TEMPLATES.update({k:(name,EXAMPLE,note) for k,(name,note) in STEPS.items()})
 LABELS += tuple(STEPS)
+TEMPLATES.update({k:(name,motion.defaults(k),note) for k,(name,note,_) in motion.SCENES.items()})
 
 
 def template(kind):
@@ -42,6 +44,9 @@ def validate(spec):
     v = spec["values"]
     if not isinstance(v,list):
         raise ValueError("Expected a list of values.")
+    if kind in motion.SCENES:
+        motion.check(kind,v)
+        return spec
     if kind in STEPS:
         compute(v)
         return spec
@@ -190,6 +195,10 @@ def draw(c,spec,t,ink,accent):
             a.shadow.inherit = False
     if kind=="network":
         dense(c,v,t,ink,accent)
+    elif kind in motion.SCENES:
+        c.picture(motion.poster(kind,v),motion.SIZE,(52,222,856,218))
+        if getattr(c,"slide",None) is not None:
+            c.slide.shapes[-1].name=motion.marker(kind,v)
     elif kind in STEPS:
         draw_story(c,kind,v,t,ink,accent)
     elif kind=="lstm":

@@ -47,6 +47,8 @@ def arithmetic(source):
 def inferred(text):
     from b2s_story import from_text
     yield from from_text(text)
+    from b2s_motion import suggest
+    yield from suggest(text)
     for spec in (averages(text),quadratic(text),tones(text,"wave"),tones(text,"spectrum"),diagram(text)):
         if spec:
             try:
@@ -84,12 +86,17 @@ def options(ids,blocks,visuals):
             choices.append(dict(kind="Textbook figure",visual=key,detail=item["caption"] or item["alt"] or "Source image",
                                 check="Original figure · verify labels and crop"))
     text="\n".join(blocks[i]["text"] for i in ids)
+    from b2s_motion import SCENES
     for spec in inferred(text):
         values=", ".join(map(str,spec["values"]))
         if "window" in spec:
             values+=f' · window {spec["window"]}'
         choices.append(dict(kind=TEMPLATES[spec["kind"]][0],science=spec,detail=values,
                             check="Local template · verify interpretation and units"))
+        if spec["kind"] in SCENES:
+            choices[-1].update(check="Illustrative animation · verify settings",
+                simulation_fields=[dict(label=n,minimum=lo,maximum=hi,decimals=digits)
+                                   for n,lo,hi,_,digits in SCENES[spec["kind"]][2]])
     return choices
 
 
