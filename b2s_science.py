@@ -16,6 +16,9 @@ TEMPLATES = {
 }
 DIAGRAMS = ("flow","map","blocks")
 LABELS = DIAGRAMS+("lstm","activation")
+from b2s_story import STEPS, EXAMPLE, compute, draw as draw_story
+TEMPLATES.update({k:(name,EXAMPLE,note) for k,(name,note) in STEPS.items()})
+LABELS += tuple(STEPS)
 
 
 def template(kind):
@@ -39,6 +42,9 @@ def validate(spec):
     v = spec["values"]
     if not isinstance(v,list):
         raise ValueError("Expected a list of values.")
+    if kind in STEPS:
+        compute(v)
+        return spec
     if kind=="network":
         if not 2<=len(v)<=6 or not all(type(n)==int and 1<=n<=6 for n in v):
             raise ValueError("Choose two to six layers, each showing one to six units.")
@@ -184,6 +190,8 @@ def draw(c,spec,t,ink,accent):
             a.shadow.inherit = False
     if kind=="network":
         dense(c,v,t,ink,accent)
+    elif kind in STEPS:
+        draw_story(c,kind,v,t,ink,accent)
     elif kind=="lstm":
         lstm(c,v,t,ink,accent)
     elif kind not in DIAGRAMS:

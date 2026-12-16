@@ -124,6 +124,9 @@ class Lab(QDialog):
             "wave":"Frequencies in Hz, separated by commas. Simulated at 256 Hz for one second.",
             "spectrum":"Frequencies in Hz. One-sided FFT of a one-second signal sampled at 256 Hz.",
             "quadratic":"Coefficients a, b, c for f(x) = ax² + bx + c."}.get(k,"One label per line. Use two to four steps in order."))
+        from b2s_story import STEPS
+        if k in STEPS:
+            self.help.setText("One token, one score per key and one scalar value per line, separated by commas. Last token is the query.")
         sep = "\n" if k in LABELS else ", "
         v,n,w = draft or (sep.join(map(str,spec["values"])),spec["note"],spec.get("window",3))
         self.values.setPlainText(v)

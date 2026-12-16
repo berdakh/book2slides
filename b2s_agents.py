@@ -27,6 +27,7 @@ PROMPTS = {
 "curriculum": """Design an instructional sequence for the approved lecture. Keep the approved scope.
 Follow the teaching brief and approved prerequisites. Preserve all approved objectives in order.
 Plan around what students can see. Build each step around a meaningful figure, graph, mechanism or comparison.
+Carry one concrete example across related slides. Introduce the parts, show a change, then explain its consequence.
 Plan a concrete opening, the reasoning sequence, a misconception to address and a concise close.
 Keep the sequence realistic for the narration word target. Do not invent background knowledge.
 Return {"hook":"...","objectives":["..."],"sequence":["..."],"misconception":"..."}.""",
@@ -39,6 +40,8 @@ For objectives use one-based indices into the approved objectives, covering each
 Make the visual carry the main idea. Use source_visuals to find relevant extracted figures,
 graphs or equations and cite the passage containing the visual alongside its explanation.
 For prose alone, choose ideas that can be drawn as a sequence, structure or relationship.
+When a computed attention_story is supplied and fits the brief, plan four consecutive slides on scores,
+softmax, the full heatmap and the weighted result. Cite the table passage on each.
 Write a short title and one takeaway of at most eight words. Leave explanations and examples
 to the narrator. Avoid paragraphs, repeated titles and descriptions of missing visuals.
 Only use bullets if a contrast needs them. Supply two plain strings in a body array,
@@ -48,6 +51,8 @@ Return {"slides":[{"title":"up to 38 characters","body":"up to eight words","sou
 Use the per-slide word targets, teaching style and delivery cues in slide order.
 Treat cues as guidance only. Never read them aloud. Keep transitions within the cited evidence.
 Visuals may be chosen later. Never assume an image, color, position or animation.
+Keep the same example and labels across slides. For attention_story use its computed numbers,
+explain tokens in table order, and refer to the last query when discussing the weighted result.
 Keep the full spoken explanation and intuitive example even when the screen contains only a few words.
 Aim for the full word target on each slide. Explain the mechanism before the takeaway.
 When worked_example is enabled, follow the explanation on each substantive slide with
@@ -61,6 +66,8 @@ Spell numbers out. No stage directions, markup, URLs, symbols, source IDs or sli
 Return {"notes":["complete speech for first slide","complete speech for next slide"]} with exactly one string per slide.""",
 "visuals": """Aim for one meaningful visual on every slide, including openings and checks.
 Consider every slide in order, starting at 1. Choose the clearest way to teach its central idea.
+When the slides teach the supplied attention_story, select the matching numbered asset ref
+for each step using that slide’s visual_choices. Keep diagram labels in spoken order.
 First look for a relevant original textbook picture, graph or diagram in that slide's
 visual_choices. Selecting it places the extracted image directly on the slide. Use captions
 to judge relevance. Never claim to see image pixels. Prefer a supported computed plot for
@@ -336,6 +343,11 @@ class Team:
         payload=dict(lecture=self.lesson["title"],audience=self.plan["audience"],
                      objectives=self.lesson["objectives"],sources=self.source)
         payload["teaching_brief"]=teaching.spec(self)
+        from b2s_story import from_text,compute
+        story=next(from_text("\n".join(self.source.values())),None)
+        if story and role in ("curriculum","slides","notes","visuals","review"):
+            names,scores,values,_,weights,outputs=compute(story["values"])
+            payload["attention_story"]=dict(tokens=names,scores=scores,values=values,weights=weights,outputs=outputs)
         payload["prerequisites"]=self.lesson["prerequisites"]
         if role in ("slides","review"):
             # Reveal the source passage and description, never the file path or image bytes.

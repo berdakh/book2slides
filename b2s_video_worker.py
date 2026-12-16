@@ -88,6 +88,87 @@ def verify_movie(path):
         raise ValueError("The rendered movie is missing audio, video or captions.")
 
 
+def cue_indices(labels, lines):
+    """Locate successive spoken labels while leaving time for remaining cues."""
+    if len(lines)<len(labels) or not labels:
+        return []
+    starts=[0]
+    for i,label in enumerate(labels[1:],1):
+        first=starts[-1]+1
+        last=len(lines)-len(labels)+i
+        target=re.compile(r"(?<!\w)"+re.escape(label.strip())+r"(?!\w)",re.I)
+        match=next((j for j in range(first,last+1) if label.strip() and target.search(lines[j])),None)
+        starts.append(match if match is not None else max(first,round(i*len(lines)/len(labels))))
+    return starts+[len(lines)]
+
+
+def story_motion(path, slides, enabled):
+    """Animate only named PowerPoint landmarks, in SlideStudio's 1920×1080 space."""
+    from pptx import Presentation
+    from slidestudio.ink import annotation
+    deck = Presentation(str(path))
+    for page, slide in zip(deck.slides, slides, strict=True):
+        slide["layers"] = [o for o in slide["layers"] if not o.get("story_cue")]
+        for o in slide["layers"]:
+            if o.pop("story_suppressed",False):
+                o["hidden"]=False
+        if not enabled:
+            continue
+        groups = {}
+        rows = []
+        for shape in page.shapes:
+            x = 1920*shape.left/deck.slide_width
+            y = 1080*shape.top/deck.slide_height
+            w = 1920*shape.width/deck.slide_width
+            h = 1080*shape.height/deck.slide_height
+            if re.fullmatch(r"Story neuron [0-5]",shape.name):
+                groups.setdefault(shape.name,[]).append((x+w/2,y+h/2))
+            elif re.fullmatch(r"Story 0[0-5]|Node [1-4]|Gate [0-3]",shape.name):
+                rows.append((shape.name,x,y+h+4,w,shape.text))
+        if not rows and len(groups)<2:
+            continue
+        clip = next((o for o in slide["layers"] if o.get("narration")),None)
+        if not clip:
+            continue
+        for o in slide["layers"]:
+            if o.get("auto") and o.get("tool")=="Laser" and not o.get("hidden"):
+                o.update(hidden=True,story_suppressed=True)
+        times = clip.get("times") or []
+        def boundary(i,n):
+            if len(times)>=n:
+                sample = times[i*len(times)//n][0] if i<n else times[-1][1]
+                return clip["start"]+round(sample/800)
+            return clip["start"]+clip["length"]*i//n
+
+        def trace(tool,a,b,x,y,u,v):
+            if b<=a:
+                return
+            o = annotation(tool,a,x,y)
+            duration = min(b-a,48 if tool=="Laser" else 30)
+            o.update(length=b-a,story_cue=True,auto=True,color="#FA9925",stroke=6,
+                     fade_in=min(4,(b-a)//2),fade_out=min(5,(b-a)//2))
+            o["points"] = [[j,round(x+(u-x)*j/duration),round(y+(v-y)*j/duration)]
+                           for j in range(duration+1)]
+            slide["layers"].append(o)
+
+        if rows:
+            from slidestudio.production import sentences
+            rows.sort()
+            lines = sentences(slide["notes"])
+            indices = cue_indices([row[-1] for row in rows],lines) if len(lines)==len(times) else []
+            def tick(i):
+                return boundary(indices[i],len(times)) if indices else boundary(i,len(rows))
+            for i,(_,x,y,w,_) in enumerate(rows):
+                trace("Pen",tick(i),tick(i+1),x,y,x+w*.77,y)
+        layers = [groups[k] for k in sorted(groups)]
+        for i,(left,right) in enumerate(zip(layers,layers[1:])):
+            a,b = boundary(i,len(layers)-1),boundary(i+1,len(layers)-1)
+            for start in range(a,b,60):
+                for j,(u,v) in enumerate(right):
+                    x,y = left[(j+(start-a)//60)%len(left)]
+                    trace("Laser",start,min(b,start+48),x,y,u,v)
+
+
 def build(item, options, output):
     from slidestudio import course, tools, persistence as db
     path = Path(item["path"]).resolve(strict=True)
@@ -96,7 +177,7 @@ def build(item, options, output):
         raise ValueError("Invalid lecture identifier.")
     folder = output/item["id"]
     folder.mkdir(parents=True,exist_ok=True)
-    key = hashlib.sha256(json.dumps([2,options,item["title"],digest(path)],sort_keys=True).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([4,options,item["title"],digest(path)],sort_keys=True).encode()).hexdigest()
     prior,done = previous(folder,key) if options["reuse"] else (None,False)
     if done:
         return dict(path=str(prior),reused=len(notes),slides=len(notes),cached=True)
@@ -121,6 +202,10 @@ def build(item, options, output):
         result = db.read(dest/"manifest.json")
         if [(s["title"],s["notes"]) for s in result["slides"]]!=list(zip(titles,notes)):
             raise ValueError("Production changed slide titles or speaker notes.")
+        story_motion(path,result["slides"],options.get("story",True))
+        for slide in result["slides"]:
+            slide["sealed"] = course.seal(slide)
+        db.write(dest/"manifest.json",result)
         db.check_assets(dest,result)
         from slidestudio.export import export
         frames = sum(s["frames"] for s in result["slides"])

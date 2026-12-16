@@ -2,6 +2,22 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Visual storytelling in 2.4
+
+Open **Visual studio → Visual → Visual story · Attention** on the first of four unlocked slides. Preview scores, softmax, a query-by-key heatmap and a weighted output. **Replace four visuals** updates those slides together and clears their previous visual layouts. Undo restores all four. Reopen the sequence to change all four inputs together. **Scientific visuals** also lets you use or edit a single scene independently. Check your notes after edits. The editor preserves narration and citations even when numbers change.
+
+The built-in example illustrates one unmasked self-attention head. Its numbers are teaching inputs, not measured model activations. For a source-driven example, put this marked table in one source passage.
+
+```text
+Attention table [Cats,2,1,0,1; chase,1,0,1,4; mice,0,2,1,2]
+```
+
+Use 3–5 unique labels starting with a letter, up to eight characters. Each row contains a label, one already scaled logit per key in row order, then one coordinate of that token's value vector. Enter numbers from −99 through 99. The focus query is the last row. Book2Slides subtracts the row maximum before exponentiation, normalizes each row and multiplies the weights by the values. Displayed numbers are rounded. The exported `visuals/` folder includes editable input JSON, SVG artwork and a CSV of weights and outputs.
+
+Agent Studio supplies the calculation to the agents when it finds one valid marked table. The visual designer can select a scene only from a slide's cited passages. Review the proposed sequence before publishing. For prose without a table the agents can still suggest qualitative diagrams.
+
+**Animate visual stories and diagrams** in Video production adds moving signals to dense networks and timed underlines to attention scenes, process flows, concept maps, block diagrams and LSTM gates. Book2Slides matches labels in order to narration sentences, falling back to evenly distributed cues when timing or wording differs. These cues take precedence over automatic pointer tracking on supported slides. Preview the timing before distribution. PowerPoint keeps editable static artwork and native speaker notes. Motion lives in the SlideStudio project and MP4.
+
 ## Video production in 2.3
 
 Book2Slides can produce narrated lectures locally through an existing [SlideStudio Professional](https://github.com/berdakh/slidestudio) installation. This optional integration targets SlideStudio 2.2 on Linux. SlideStudio keeps its own Python and model files. Book2Slides does not install or patch it.

@@ -45,6 +45,8 @@ def arithmetic(source):
 
 
 def inferred(text):
+    from b2s_story import from_text
+    yield from from_text(text)
     for spec in (averages(text),quadratic(text),tones(text,"wave"),tones(text,"spectrum"),diagram(text)):
         if spec:
             try:

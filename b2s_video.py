@@ -126,12 +126,14 @@ class Video(QDialog):
         control("Encoder",self.encoder)
         self.focus=QCheckBox("Match pointer to narration")
         self.zoom=QCheckBox("Zoom to the pointer")
+        self.story=QCheckBox("Animate visual stories and diagrams")
+        self.story.setChecked(True)
         self.focus.toggled.connect(self.update_controls)
         self.reuse=QCheckBox("Reuse completed work")
         self.reuse.setChecked(True)
         self.editable=QCheckBox("Use simplified editable slides")
         self.editable.setToolTip("Leave off for rendered PowerPoint fidelity.")
-        for field in (self.focus,self.zoom,self.reuse,self.editable):
+        for field in (self.focus,self.zoom,self.story,self.reuse,self.editable):
             right.addWidget(field)
         right.addStretch()
         right.addWidget(label("Includes selectable captions, transcript, chapters and a SlideStudio project.","muted",True))
@@ -181,7 +183,7 @@ class Video(QDialog):
     def update_controls(self):
         idle=self.proc is None
         self.browse.setEnabled(self.output.is_dir())
-        for b in (self.voice,self.speed,self.size,self.encoder,self.reuse,self.editable,self.locate,self.close_btn):
+        for b in (self.voice,self.speed,self.size,self.encoder,self.story,self.reuse,self.editable,self.locate,self.close_btn):
             b.setEnabled(idle)
         for b in (self.single,self.all,self.preview):
             b.setEnabled(idle and self.ready)
@@ -245,6 +247,7 @@ class Video(QDialog):
             self.timer.start(500)
         options=dict(voice=self.voice.currentData(),speed=self.speed.value(),mode=self.encoder.currentData(),
                      height=self.size.currentData(),focus=self.focus.isChecked(),
+                     story=self.story.isChecked(),
                      zoom=self.focus.isChecked() and self.zoom.isChecked(),
                      reuse=self.reuse.isChecked(),editable=self.editable.isChecked())
         if options["mode"]=="cpu":

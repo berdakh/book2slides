@@ -1,4 +1,5 @@
 """Native scientific drawing primitives shared by the preview, PowerPoint and SVG."""
+from b2s_story import STEPS, compute
 from io import BytesIO
 from xml.etree import ElementTree as ET
 from math import hypot
@@ -47,6 +48,8 @@ def dense(c,counts,t,ink,accent):
         for x,y in layer:
             fill=t.highlight if i==len(layers)-1 else accent
             c.shape(x-12,y-12,24,24,fill,True)
+            if getattr(c,"slide",None) is not None:
+                c.slide.shapes[-1].name=f"Story neuron {i}"
             c.shape(x-7,y-7,14,14,t.paper if i==0 else t.night,True)
             if i and i!=len(layers)-1:
                 c.shape(x-4,y-4,8,8,fill,True)
@@ -115,7 +118,7 @@ class SVG:
 def svg(spec,palette):
     from b2s_science import draw,plot,validate,DIAGRAMS
     validate(spec)
-    if spec["kind"] not in (*DIAGRAMS,"network","lstm"):
+    if spec["kind"] not in (*DIAGRAMS,*STEPS,"network","lstm"):
         return plot(spec,palette,"svg")
     canvas=SVG()
     canvas.shape(32,210,896,288,palette.paper)
@@ -159,6 +162,13 @@ def export_assets(folder,rows,design):
             data=svg(spec,THEMES[design.theme])
             entry.update(kind=kind,annotation=spec["note"])
             (dest/(name+".json")).write_text(json.dumps(spec,indent=2,ensure_ascii=False),encoding="utf8")
+            if kind in STEPS:
+                names,_,_,_,weights,outputs=compute(spec["values"])
+                with (dest/(name+".csv")).open("w",newline="",encoding="utf8") as stream:
+                    writer=csv.writer(stream)
+                    writer.writerow(["query",*names,"output"])
+                    for token,row,out in zip(names,weights,outputs):
+                        writer.writerow([token,*row,out])
             if kind in ("activation","wave","spectrum","quadratic","average"):
                 x,y,means=series(spec)
                 columns=[list(x)]
