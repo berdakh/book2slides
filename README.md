@@ -2,6 +2,22 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Video production in 2.3
+
+Book2Slides can produce narrated lectures locally through an existing [SlideStudio Professional](https://github.com/berdakh/slidestudio) installation. This optional integration targets SlideStudio 2.2 on Linux. SlideStudio keeps its own Python and model files. Book2Slides does not install or patch it.
+
+1. Launch SlideStudio once after installation and install **Kokoro** in its model manager. Install **MiniLM** for pointer tracking and zoom. Make sure FFmpeg, ffprobe and LibreOffice Impress are available. Close SlideStudio if you want to free memory.
+2. For one reviewed Agent Studio lecture, select **Create video** and approve the package. For a published course, select **Export → Video production → SlideStudio**. The course queue uses the approved numbered decks.
+3. Choose a voice matching your script language. **Preview first 38 words** creates a local WAV and opens it in your system player. Set speech speed and resolution. Rendered slides preserve PowerPoint layout. Simplified editable import is optional and can change complex diagrams.
+4. Select **Generate selected** or **Generate all**. Production uses the approved speaker notes without redrafting or added introductions. A slide with missing notes fails that lecture. Remaining lectures continue. If you stop, rerun with **Reuse completed work** checked. Completed matching videos are reused, and SlideStudio can reuse unchanged slides on a rebuild. An unfinished lecture restarts. The displayed percentage estimates progress from slide and frame counts.
+5. **Play video**, **Files** and **Open in SlideStudio** work after production. The project's `videos/` folder holds versioned takes. Each includes an H.264 MP4 with AAC audio, selectable captions and chapters, a separate SRT, chapter list, transcript, build report, and the SlideStudio project. Keep the manifest and assets together. Check visual focus, captions, timing and pronunciation before distribution.
+
+**Runtime discovery.** The desktop app checks `BOOK2SLIDES_SLIDESTUDIO_PYTHON`, your saved selection, the SlideStudio 2.2 desktop environment under `$XDG_DATA_HOME/slidestudio/app-2.2.0/bin/python` (normally under `~/.local/share`), and `~/slidestudio/.venv/bin/python`. Use **Locate Python** to choose a trusted SlideStudio environment's `bin/python` if needed. The adapter uses internal SlideStudio interfaces. Check compatibility when upgrading SlideStudio. Video production does not require a cloud account or pass the OpenAI and Anthropic keys to the worker.
+
+**Hardware.** Auto lets SlideStudio probe NVENC, Quick Sync and VA-API before CPU encoding. Local inference uses CUDA only when available in SlideStudio's ONNX runtime. CPU mode requests CPU inference and x264. Start with 720p on a laptop, then try 1080p or 2160p. Pointer placement is estimated from spoken sentences and slide labels. Zoom can crop slide edges.
+
+**Integration test.** With both apps configured, run `B2S_TEST_VIDEO=1 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -v test_video` from Book2Slides. This generates a short real CPU video and checks a second run for reuse. The optional importer test uses `TEST_SLIDESTUDIO=1` and requires SlideStudio to be importable by the test interpreter.
+
 ## Visual teaching in 2.2.3
 
 In **Generate → Agent Studio**, the slide designer uses a passage index of extracted figures and equations to plan the deck. The target is a short title and up to eight words of body text per slide. Keep the full explanation and an intuitive example in speaker notes.
@@ -332,7 +348,7 @@ If you already have a working virtual environment, use that Python and skip crea
 2. Click **Create outline**. Select a lecture to edit its title, objectives and prerequisites. Use the arrows to change order. Click **Approve outline**.
 3. Select **Offline sample** and click **Generate slides**. The example uses prepared scripts. Changing the objectives does not rewrite fixture text.
 4. Choose slides in the left column. **Sources** shows passages and flags. **Edit slide** changes text and narration or locks the slide against regeneration. Offline regeneration restores the original sample slide. Check the rendered preview and duration before export.
-5. Click **Approve & export**. Select a lecture to open its PowerPoint, script or quality report. **Open export folder** shows the numbered SlideStudio queue. Speech and video remain in SlideStudio.
+5. Click **Approve & export**. Select a lecture to open its PowerPoint, script or quality report. **Open export folder** shows the numbered SlideStudio queue. Use **Video production** to run SlideStudio locally.
 
 Each new outline gets its own project folder. Reopen **project.b2s** with **Open project**. Keep the original sources and local assets in place and open only trusted projects. Once generation has created checkpoints, start a new project for a different outline or model. **Stop** interrupts the active worker. Reopen the saved project to resume using completed drafts.
 
@@ -521,7 +537,7 @@ Edit one notes field in examples/storyboard.json, leaving the other entries inta
 
 Each slide needs a title, body and spoken notes. Optionally supply a local figure or a short plain-text equation. The sample equation is editable text. Keep copy short and inspect the layout manually. Read qa.md for layout details.
 
-## SlideStudio handoff
+## Manual SlideStudio handoff
 
 1. Open Home → Lecture Director. Add examples/lecture.pptx as the only deck and select a fresh output folder.
 2. Choose editable import. Preserve existing notes and disable rewriting. Compare all three scripts in order with examples/speaker-notes.md before synthesis. The companion file is only for review.

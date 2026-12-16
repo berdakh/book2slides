@@ -142,7 +142,7 @@ class Studio(QDialog):
         super().__init__(parent)
         self.host=parent
         self.plan=approved
-        self.setWindowTitle("Book2Slides 2.2 · Agent Studio")
+        self.setWindowTitle("Book2Slides 2.3 · Agent Studio")
         self.setObjectName("base")
         self.setStyleSheet(STYLE)
         self.resize(1390,835)
@@ -157,7 +157,7 @@ class Studio(QDialog):
         mark.setPixmap(logo().scaled(34,34,Qt.KeepAspectRatio,Qt.SmoothTransformation))
         head.addWidget(mark)
         head.addWidget(label("Agent Studio","mast"))
-        head.addWidget(label("BOOK2SLIDES   /   2.2","light"),1)
+        head.addWidget(label("BOOK2SLIDES   /   2.3","light"),1)
         self.lesson=QComboBox()
         self.lesson.setMinimumContentsLength(22)
         self.lesson.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -192,11 +192,13 @@ class Studio(QDialog):
         self.stop=button("Stop",self.cancel)
         self.canvas=button("Slide canvas",self.editor)
         self.export=button("Export package",self.publish)
+        self.video=button("Create video",lambda:self.publish(True),"main")
         actions.addWidget(self.run)
         actions.addWidget(self.stop)
         actions.addStretch()
         actions.addWidget(self.canvas)
         actions.addWidget(self.export)
+        actions.addWidget(self.video)
         right=box(main,"card",pad=16,stretch=3)
         self.tag=label("","eyebrow")
         self.title=label("","summary")
@@ -349,6 +351,7 @@ class Studio(QDialog):
         self.scripts.setEnabled(not working and "notes" in results)
         self.canvas.setEnabled(not working and all(k in results for k in ("slides","notes","visuals")))
         self.export.setEnabled(not working and len(results)==6)
+        self.video.setEnabled(self.export.isEnabled())
 
     def configure(self,all_roles):
         model=(claude.PREFIX if self.api.currentIndex() else "")+self.model.text().strip()
@@ -522,7 +525,7 @@ class Studio(QDialog):
             self.notice.setText("Canvas saved. Run the reviewer again if you changed the deck.")
             self.refresh()
 
-    def publish(self):
+    def publish(self,video=False):
         review=self.team.results["review"]
         if QMessageBox.question(self,"Approve learning package",
                 f'{len(review["issues"])} reviewer concerns. Approve this version for export with native PowerPoint notes, study guide, flashcards and Canvas quiz?')!=QMessageBox.Yes:
@@ -543,7 +546,16 @@ class Studio(QDialog):
                 reply=json.loads(bytes(p.readAllStandardOutput()))
                 if "path" in reply:
                     self.notice.setText("Exported to "+reply["path"])
-                    QDesktopServices.openUrl(QUrl.fromLocalFile(reply["path"]))
+                    if video:
+                        from b2s_video import Video
+                        from pathlib import Path
+                        folder=Path(reply["path"])
+                        item=dict(title=self.team.lesson["title"],id=f"agent-{self.team.number:03}",
+                                  path=str(folder/"lecture.pptx"),cover=str(folder/"preview/001.png"),
+                                  slides=len(self.team.board()["slides"]))
+                        Video(self,[item],self.host.root/"videos").exec()
+                    else:
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(reply["path"]))
                 else:
                     self.notice.setText(reply["error"])
             except (ValueError,KeyError):

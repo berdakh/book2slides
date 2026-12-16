@@ -1330,7 +1330,7 @@ class Studio(QMainWindow):
         plan = load(self.root/"approved.json")
         frozen = (self.root/"course/settings.json").exists()
         bar=self.title("Generate slides", "Outline approved")
-        bar.addWidget(button("Agent Studio  ·  2.2",lambda:self.agents(max(0,summary.currentRow())),"main"))
+        bar.addWidget(button("Agent Studio  ·  2.3",lambda:self.agents(max(0,summary.currentRow())),"main"))
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(body,"card",pad=20,stretch=5)
         left.addWidget(label("GENERATION SETTINGS","eyebrow"))
@@ -1854,7 +1854,10 @@ class Studio(QMainWindow):
         actions.addWidget(button("Speaker notes",lambda:reveal(root/selected()["folder"]/"speaker-notes.md")))
         detail.addWidget(button("Open quality report",lambda:reveal(root/selected()["folder"]/"qa.md")))
         actions.addStretch()
-        card.addWidget(label("Import the numbered decks in Lecture Director. Keep existing notes and check one lecture before synthesis.","muted",True))
+        def video():
+            from b2s_video import Video,course_items
+            Video(self,course_items(root,self.course),self.root/"videos",self.decks.currentRow()).exec()
+        card.addWidget(button("Video production  →  SlideStudio",video,"main"))
         self.proceed("Open export folder  →",lambda:reveal((root/entries[0]["deck"]).parent),
                      "Exported locally with native speaker notes.")
 
