@@ -86,3 +86,18 @@ If SlideStudio becomes unresponsive, record the exact action, deck, system detai
 ## Delivery instructions
 
 Implement in small, testable increments. Begin with the PPTX handoff fixture. Supply source code, installation instructions, example commands, a sample chapter and assets, automated tests, a sample deck, and a short guide for importing into SlideStudio. Document how to review and regenerate one slide without disturbing the rest. Report passed, failed and untested checks separately. Do not claim end-to-end readiness until the real lecture has been imported, narrated, exported and reviewed.
+
+### 3.0 textbook production
+
+The Book mode planner segments PDF, TeX, Markdown or plain-text source into
+bounded lecture units without paying for a full-book outline request. It retains
+original block citations and derives chapter membership from the input.
+Course production shows projected cost and progress; its local SQLite spend
+ledger reserves estimates before dispatch and reconciles provider usage.
+Receipts written by the worker support replay on restart if the original
+lecture state still matches. The optional cheaper route keeps the slide, notes,
+visual and review agents on the chosen model. Course-level lexical context,
+citation maps, teaching/visual QA and combined chapter decks support human
+review. Native PowerPoint speaker notes and existing per-lecture Moodle and
+SlideStudio handoffs are retained. No API call is required for the regression
+suite. Limits are estimation guards, not provider-enforced quotas.

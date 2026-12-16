@@ -2,14 +2,27 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
-## Course production in 2.8
+## Book2Slides 3.0 — textbook-scale production
 
-1. Import a PDF, Markdown book, main LaTeX file or chapter folder. Select the full range, plan the lectures, check the reading order and approve the outline. Choose a common slide design.
-2. In **Generate slides → Course production**, use the existing Agent Studio settings or select Claude or OpenAI for unfinished work. Review the estimated total and optional USD limit. Select **Review and run → Preview request data** before approving. New lectures require up to six calls each for curriculum, slides, narration, visuals, assessment and review.
-3. The agents receive the current lecture and a short outline of neighboring lectures, including earlier slide titles. Relevant text, figure descriptions and earlier outputs can cross providers. Source images stay local. Preview data for future calls is approximate because earlier answers are still unknown. The run limit checks estimates before calls and resets on each run. It cannot guarantee the final bill. A stopped or failed request may incur charges.
-4. Reopen the same project and approved outline after interruption to resume from the first unfinished role. Use **Inspect in Agent Studio** to edit individual lectures. Check reviewer feedback and warnings about repeated objectives, similar narration and possible gaps in prior knowledge. These checks compare words and can miss paraphrases or flag valid review material.
-5. Approve **Export course**. Each export gets a new folder under `production/<revision>/course-…`. Unchanged lecture packages with matching file hashes can be reused. **Open materials** shows the instructor files including decks with PowerPoint speaker notes, assessment exports and review reports.
-6. For video, select **Produce videos → Generate all** with a working SlideStudio installation. Keep Book2Slides open. After all renders finish, the queue checks deck, video and caption hashes and assembles the narrated package. SlideStudio requires no code changes.
+For a long textbook, use **Import → Book mode · Segment textbook locally** (automatically suggested for a large reading when the previous method was local headings). Select the page range or entire book. This stage needs no API key and sends no text to a provider.
+
+- The planner preserves source IDs, pages, figures and equations, using chapter headings/file boundaries and bounded lecture units (target: 1,050 words, 20 blocks and 18 KB). It cannot split an indivisible source block; review oversized blocks and OCR warnings before generating. Chapter detection is heuristic; inspect the chapter/lecture sequence before approval.
+- Review and edit the outline, then approve it. In **Generate slides → Course production**, select Claude or OpenAI. The optional lower-cost routing uses Claude Haiku or GPT-4o mini for curriculum and assessment, with your selected model for slides, notes, visuals and review. The actual model IDs are listed in the approval preview. Confirm availability in your account.
+- Set a **Project production budget** in USD. It persists in `production-budget.sqlite3` across sessions and outline revisions within the same project. Estimates are reserved before dispatch, then replaced with the reported usage cost when available. Failed, stopped and interrupted requests remain conservatively estimated if usage is missing. Unpriced calls pause limited runs. This tracks **3.0 Course production calls only**; prior releases, independent Agent Studio/outline/API calls, other projects and provider charges are not included. It is an estimated spend guard, not a hard provider billing cap.
+- Select **Review and run → Preview request data** before approving. Each lecture uses up to six generation calls; each individual slide-generation batch still has 2–10 slides. The job includes bounded context from nearby and relevant earlier lectures. No source image bytes or API keys are sent in the preview. Relevant cited text and previous output are sent to the explicitly approved provider.
+- Reopen the same project after interruption. Completed agent checkpoints and recoverable worker responses are reused. A request interrupted before its response was written cannot be known to have completed and may require a paid retry. Inspect remaining calls and uncertainty before resuming.
+- **Export course** retains lecture PowerPoints and produces combined chapter PowerPoints for Book mode using reviewed slide canvases and their native notes. There is no fixed chapter/course slide-count cap; practical limits include CPU, memory, storage and rendering time. Each lecture still has its own assessments and video workflow.
+- The production dashboard reports chapter/slide totals, citation coverage, completed agents, remaining calls, projected spending, tracked spend and uncertain calls. `batch-quality.json` maps every source block to slide references and contains local teaching/visual/QA checks. `knowledge-index.json` records the lecture sequence, objectives, prerequisites and slide titles. Citation coverage and lexical QA are not proof of factual accuracy: review all outputs before teaching.
+- Use **Produce videos** to send individual lecture decks to SlideStudio and package the narrated course.
+
+CLI for local outline preparation:
+
+```bash
+book2slides plan textbook.pdf outline.json --book --audience "University students"
+book2slides approve textbook.pdf outline.json approved.json
+```
+
+Use the desktop project workflow to generate and review a complete course. Begin with one chapter before approving the entire textbook budget.
 
 ### Sharing and Moodle
 

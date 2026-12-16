@@ -954,13 +954,13 @@ class Studio(QMainWindow):
         left.addWidget(self.audience)
         left.addWidget(label("Outline method"))
         self.planner = QComboBox()
-        self.planner.addItems(["Local   ·   Use chapter headings","OpenAI   ·   Suggest a lecture plan","Ollama   ·   Local AI outline","Claude   ·   Anthropic API"])
+        self.planner.addItems(["Local   ·   Use chapter headings","OpenAI   ·   Suggest a lecture plan","Ollama   ·   Local AI outline","Claude   ·   Anthropic API","Book mode   ·   Segment textbook locally"])
         left.addWidget(self.planner)
         self.outline_model = QLineEdit()
         self.outline_model.setPlaceholderText("Model name for outline generation")
         self.outline_model.hide()
         def outline_provider(index):
-            self.outline_model.setVisible(bool(index))
+            self.outline_model.setVisible(index in (1,2,3))
             self.outline_model.setText(preference() if index==2 else claude.DEFAULT if index==3 else "")
             self.outline_model.setPlaceholderText("Choose a tag in Local models" if index==2 else "Claude model ID" if index==3 else "OpenAI model name")
         self.planner.currentIndexChanged.connect(outline_provider)
@@ -1078,6 +1078,8 @@ class Studio(QMainWindow):
             self.reset()
             self.data.update(outline_index=outline_index,outline_tag=outline_tag)
             self.blocks = json.loads(text)
+            if sum(len(b["text"].split()) for b in self.blocks)>20000 and outline_index==0:
+                self.data["outline_index"]=4
             heading = next((b["title"] for b in self.blocks if b["level"]),path.stem)
             tex = path.suffix.lower()==".tex"
             if tex:
@@ -1093,7 +1095,7 @@ class Studio(QMainWindow):
     def plan(self):
         if not self.audience.text().strip():
             raise ValueError("Enter the intended audience.")
-        if self.planner.currentIndex() and not self.outline_model.text().strip():
+        if self.planner.currentIndex() in (1,2,3) and not self.outline_model.text().strip():
             raise ValueError("Enter a model name for the outline.")
         if self.planner.currentIndex()==3:
             claude.model_id(self.outline_model.text().strip())
@@ -1114,7 +1116,9 @@ class Studio(QMainWindow):
                 shutil.copyfile(sample().parent/name,root/name)
             self.data["source"] = str(root/"course.md")
         args = ["plan",self.data["source"],root/"outline.json","--audience",self.data["audience"]]
-        self.data["ai_outline"] = bool(self.planner.currentIndex())
+        self.data["ai_outline"] = self.planner.currentIndex() in (1,2,3)
+        if self.planner.currentIndex()==4:
+            args += ["--book"]
         self.data.update(outline_index=self.planner.currentIndex(),outline_tag=self.outline_model.text().strip(),
                          local=self.planner.currentIndex()==2,claude=self.planner.currentIndex()==3,model=None)
         if self.data["ai_outline"]:
@@ -1138,6 +1142,11 @@ class Studio(QMainWindow):
         lessons = self.outline["lessons"]
         frozen = (self.root/"course/settings.json").exists()
         total = len(lessons)
+        self.chapter_labels={}
+        if self.outline.get("model")=="offline-book":
+            from b2s_book import hierarchy
+            groups=hierarchy(self.outline)
+            self.chapter_labels={n-1:g["title"] for g in groups for n in g["lectures"]}
         self.title("Plan your lectures",f"{total} lecture{'s' if total!=1 else ''}   ·   {len(self.outline['sources'])} source blocks")
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(body,"card",pad=18,stretch=4)
@@ -1199,7 +1208,7 @@ class Studio(QMainWindow):
         flag = "Check numbers · " if self.issues[i] else ""
         if self.outline["lessons"][i].get("restored_ids"):
             flag += "Check sources · "
-        return f"{i+1:02}     {flag}{self.outline['lessons'][i]['title']}"
+        return f"{i+1:02}     {flag}{self.outline['lessons'][i]['title']}" + ("\n"+self.chapter_labels[i] if i in self.chapter_labels else "")
 
     def show_numbers(self,i):
         issues = self.issues[i]
@@ -1347,7 +1356,7 @@ class Studio(QMainWindow):
         frozen = (self.root/"course/settings.json").exists()
         bar=self.title("Generate slides", "Outline approved")
         bar.addWidget(button("Agent Studio",lambda:self.agents(max(0,summary.currentRow()))))
-        bar.addWidget(button("Course production  ·  2.8",self.produce_course,"main"))
+        bar.addWidget(button("Course production  ·  3.0",self.produce_course,"main"))
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(body,"card",pad=20,stretch=5)
         left.addWidget(label("GENERATION SETTINGS","eyebrow"))

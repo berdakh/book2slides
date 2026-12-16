@@ -72,7 +72,7 @@ class Director(QDialog):
         layout.setSpacing(14)
         top=box(layout,horizontal=True)
         top.addWidget(label("Lecture Director","heading"))
-        top.addWidget(label("BOOK2SLIDES   /   2.8","eyebrow"),1)
+        top.addWidget(label("BOOK2SLIDES   /   3.0","eyebrow"),1)
         top.addWidget(label(style,"badge"))
         main=box(layout,horizontal=True,stretch=1)
         left=box(main,"card",pad=14,stretch=4)
