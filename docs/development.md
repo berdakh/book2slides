@@ -101,3 +101,13 @@ citation maps, teaching/visual QA and combined chapter decks support human
 review. Native PowerPoint speaker notes and existing per-lecture Moodle and
 SlideStudio handoffs are retained. No API call is required for the regression
 suite. Limits are estimation guards, not provider-enforced quotas.
+
+The math-aware PDF preparation boundary is separate from course generation.
+Its Colab notebook uses a source checksum, page range, backend and batch size as
+an immutable job configuration. Drive checkpoints make page batches resumable.
+The returned ZIP has a versioned manifest and is validated for source identity,
+page order, path traversal and expanded size before extraction. The desktop
+review window keeps equations editable while showing the original PDF page.
+Reviewed Markdown and extracted assets re-enter the existing reader, so the
+outline and slide agents do not need direct access to Google Drive.
+

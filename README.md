@@ -24,6 +24,16 @@ book2slides approve textbook.pdf outline.json approved.json
 
 Use the desktop project workflow to generate and review a complete course. Begin with one chapter before approving the entire textbook budget.
 
+### Mathematical PDF preparation with Colab
+
+For a PDF whose equations do not extract cleanly, select the page range and choose **Prepare equations · Colab** before planning the outline. The preparation window creates a notebook and matching job sidecar tied to the PDF SHA-256 checksum. Open Google Colab from the same window, upload the notebook, connect Drive, and run all cells.
+
+The notebook processes 5–100 pages per batch (20 by default), saves a JSON checkpoint after each batch in `MyDrive/Book2Slides`, and reuses completed checkpoints after a Colab disconnect. **Marker** is the math/layout option; **PyMuPDF** is the fast fallback for text, previews, embedded images and tables. The notebook downloads a preparation ZIP when all selected pages are complete.
+
+Import that ZIP in the same Book2Slides window. Book2Slides verifies that it belongs to the selected PDF, rejects unsafe paths and missing or reordered pages, and lists detected equations beside the original page. Correct the LaTeX, then choose **Use reviewed source**. The resulting Markdown and `prepared-assets` folder become the input to the normal Book mode outline and slide workflow.
+
+Equation detection is a review aid, not a mathematical correctness guarantee. Marker may return batch-level Markdown when it cannot recover exact page boundaries, and the window flags this for review. PyMuPDF cannot convert arbitrary equation images into reliable LaTeX; use Marker on Colab for equation-heavy or scanned books.
+
 ### Sharing and Moodle
 
 Share only `study-course.zip` or `narrated-course.zip` with learners. Extract the ZIP and open `index.html` locally, or add it as an IMS content package resource in Moodle. Both include decks, transcripts, flashcards and practice guides with self-checks. The narrated option adds MP4 and SRT files. Review slides and notes before sharing. For graded questions, import `moodle-questions.xml` separately in the question bank using Moodle XML, then add the questions to a quiz. Keep this file private because it contains answer keys. Test in a practice course before distributing.
@@ -660,3 +670,4 @@ The 0.4 CLI smoke test used Python 3.12.16 with preinstalled dependencies on Deb
 ### Course verification
 
 The two-lecture offline walkthrough produced six slides. The SlideStudio 1.7.0 import worker preserved the six approved scripts in order in both editable and rendered modes. The automated course tests cover simulated cloud interruption, interrupted export, order and asset isolation, changed drafts, manual edits and source changes. Cloud responses are simulated. Real model quality, the Lecture Director GUI and a complete narrated course still need a real chapter pilot.
+

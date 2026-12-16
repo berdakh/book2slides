@@ -1,0 +1,80 @@
+"""Offline tests for portable math-aware PDF preparation jobs."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from zipfile import ZipFile
+import json
+
+import b2s_colab as colab
+
+
+class ColabPreparation(TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.pdf = self.root / "textbook.pdf"
+        self.pdf.write_bytes(b"synthetic-pdf-fixture")
+
+    def manifest(self):
+        config = colab.configuration(self.pdf, 2, 3, 20, "marker")
+        return dict(config, pages=[
+            dict(page=2, markdown="Energy is $E$.", equations=[
+                dict(id="p2-eq1", latex="E=mc^2", confidence=.4, review=True)],
+                 figures=[dict(path="batch-0002-0003/figure.png", caption="Energy diagram")],
+                 tables=[], warnings=[]),
+            dict(page=3, markdown="Mass and energy.", equations=[], figures=[],
+                 tables=[dict(id="p3-table1", rows=[["Term","Value"],["mass","m"]])], warnings=[]),
+        ])
+
+    def archive(self, manifest=None):
+        path = self.root / "result.zip"
+        with ZipFile(path, "w") as archive:
+            archive.writestr("manifest.json", json.dumps(manifest or self.manifest()))
+            archive.writestr("batch-0002-0003/figure.png", b"png")
+        return path
+
+    def test_notebook_and_sidecar(self):
+        path, job = colab.export_job(self.pdf, self.root/"job.ipynb", 2, 3, 20, "marker")
+        data = json.loads(path.read_text())
+        self.assertEqual(data["nbformat"], 4)
+        self.assertEqual(data["metadata"]["accelerator"], "GPU")
+        code = "".join(data["cells"][-1]["source"])
+        compile(code, "generated-colab-runner", "exec")
+        config_line = next(line for line in code.splitlines() if line.startswith("CONFIG ="))
+        namespace = {"json": json}
+        exec(config_line, namespace)
+        self.assertEqual(namespace["CONFIG"]["first_page"], 2)
+        self.assertIn("checkpoint.exists()", code)
+        self.assertIn("files.download", code)
+        self.assertIn("marker_single", code)
+        self.assertEqual(json.loads(job.read_text())["source_sha256"], colab.digest(self.pdf))
+
+    def test_archive_identity_and_import(self):
+        path = self.archive()
+        manifest = colab.inspect_archive(path, self.pdf)
+        self.assertEqual([p["page"] for p in manifest["pages"]], [2,3])
+        dest = self.root/"assets"
+        colab.import_archive(path, self.pdf, dest)
+        self.assertTrue((dest/"batch-0002-0003/figure.png").is_file())
+        other = self.root/"other.pdf"; other.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "another PDF"):
+            colab.inspect_archive(path, other)
+
+    def test_reviewed_markdown(self):
+        text = colab.prepared_markdown(self.manifest(), {"p2-eq1": r"E=m c^2"})
+        self.assertIn("## PDF page 2", text)
+        self.assertIn(r"$$E=m c^2$$", text)
+        self.assertIn("prepared-assets/batch-0002-0003/figure.png", text)
+        self.assertIn("| Term | Value |", text)
+
+    def test_rejects_traversal_and_missing_page(self):
+        unsafe = self.root/"unsafe.zip"
+        with ZipFile(unsafe,"w") as archive:
+            archive.writestr("manifest.json",json.dumps(self.manifest()))
+            archive.writestr("../escape",b"x")
+        with self.assertRaisesRegex(ValueError,"Unsafe"):
+            colab.inspect_archive(unsafe,self.pdf)
+        missing = self.manifest(); missing["pages"].pop()
+        with self.assertRaisesRegex(ValueError,"missing or reordered"):
+            colab.inspect_archive(self.archive(missing),self.pdf)

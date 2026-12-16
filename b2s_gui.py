@@ -848,6 +848,12 @@ class Studio(QMainWindow):
             control.setAccessibleName(name+" PDF page")
             row.addWidget(control)
         row.addWidget(label(f"of {count}","muted"))
+        def prepare_math():
+            from b2s_prep_gui import Preparation
+            dialog = Preparation(self,self.data["source"],self.first.value(),self.last.value())
+            if dialog.exec() and dialog.prepared_source:
+                self.inspect(dialog.prepared_source)
+        row.addWidget(button("Prepare equations · Colab",prepare_math,"dark"))
         self.pdf_index = QComboBox()
         self.pdf_index.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         headings = {b["start"]:b["title"] for b in self.blocks if b["level"]}
@@ -1905,3 +1911,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
