@@ -15,12 +15,14 @@ TEMPLATES = {
     "lstm": ("LSTM cell", ["Forget","Input","Candidate","Output"], "The cell state carries memory. The output gate controls what is exposed."),
     "activation": ("Activation curves", ["sigmoid","tanh","ReLU"], "Compare saturation and the response to negative inputs.")
 }
-DIAGRAMS = ("flow","map","blocks")
+DIAGRAMS = ("flow","map","blocks","pipeline")
 LABELS = DIAGRAMS+("lstm","activation")
 from b2s_story import STEPS, EXAMPLE, compute, draw as draw_story
 TEMPLATES.update({k:(name,EXAMPLE,note) for k,(name,note) in STEPS.items()})
 LABELS += tuple(STEPS)
 TEMPLATES.update({k:(name,motion.defaults(k),note) for k,(name,note,_) in motion.SCENES.items()})
+
+TEMPLATES["pipeline"] = ("Illustrated pipeline", ["Input vector","Neural network","Prediction"], "Follow the input through each processing stage.")
 
 
 def template(kind):
@@ -195,6 +197,9 @@ def draw(c,spec,t,ink,accent):
             a.shadow.inherit = False
     if kind=="network":
         dense(c,v,t,ink,accent)
+    elif kind=="pipeline":
+        from b2s_vectors import pipeline
+        pipeline(c,v,t,ink,accent)
     elif kind in motion.SCENES:
         c.picture(motion.poster(kind,v),motion.SIZE,(52,222,856,218))
         if getattr(c,"slide",None) is not None:

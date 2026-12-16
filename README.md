@@ -2,6 +2,21 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Lecture Director in 2.7
+
+Open **Export → Video production → SlideStudio** on a published course, or **Create video** on a reviewed Agent Studio lecture. Select **Lecture Director** to review slide previews, narration, questions, numerical results and consistency across the queue. The course window stays open independently, so you can work elsewhere in Book2Slides during production. Keep the app running until the queue finishes. **Generate all** processes lectures in order with the same voice, speed, resolution and direction settings. A subsequent run can reuse matching results.
+
+1. Use a common course theme and brand when publishing. The Director compares theme, mode, brand and logo metadata across available design files. Resolve any differences by publishing with the same design. It leaves approved decks untouched.
+2. For each worked example, ask students to predict the result. Give each step a separate sentence, naming the operation. For example, use “Which score wins? Start with these logits. Subtract the largest value. Exponentiate each difference. Divide by the total.”
+3. Apply settings to the queue. The optional question pause uses SlideStudio's 0.8-second Storytelling pause after the first supported English question per slide. Explicit pause cues take priority. Automatic questions come from the Agent Studio narration prompt. The Director never rewrites approved notes.
+4. After rendering, reopen **Lecture Director** to see local times in seconds and step or reveal markers for the selected result. Each take contains a director.json timing report with frame indices at 30 fps. Replaced decks do not inherit old timing data.
+
+The Director uses actual sentence boundaries and ordered English keywords for the ten AI scenes. Unmatched steps share the time between anchors. Other simulations retain their slide-length timing. Editable Book2Slides formulas reveal at equals signs. Rendered equation images appear as a unit. Camera focus uses a gentle zoom on the first recognized figure, equation or simulation. Turn off **Direct timing and equation reveals** for the previous playback behavior. Use **Animate simulations and diagrams** to enable moving simulations.
+
+The review flags selected conflicting English numerical claims for backpropagation, 2 × 2 matrix products and softmax. It also checks plain numeric equations in the review dialog. Values displayed above the narration are calculated references. An unflagged claim can still be wrong if its wording or calculation is unsupported. Review before distributing.
+
+**Illustrated pipeline** draws a native vector sequence from two to four labels, with shapes for signals, arrays, networks, predictions and text. Try a cited source line such as “Input vector → Neural network → Prediction”. Select the illustrated option in **Cited visuals** or ask the visual designer to organize the cited concepts. The result is editable in PowerPoint.
+
 ## Animated AI and machine learning explanations in 2.6
 
 On an unlocked slide, open **Visual studio → Visual → Scientific animation**. Select an animation, adjust its inputs and use **Previous step** and **Next step** to examine each calculation. **Play** previews the sequence. **Apply animation** keeps the text, citations and native speaker notes. Undo restores the prior visual.

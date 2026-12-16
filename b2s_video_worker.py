@@ -1,5 +1,6 @@
 """Book2Slides adapter. This standalone file runs inside SlideStudio's Python."""
 import contextlib
+import importlib.util
 import hashlib
 import json
 import os
@@ -10,6 +11,11 @@ import subprocess
 import sys
 import tempfile
 import uuid
+
+
+_module=importlib.util.spec_from_file_location("b2s_director",Path(__file__).with_name("b2s_director.py"))
+director=importlib.util.module_from_spec(_module)
+_module.loader.exec_module(director)
 
 
 def event(kind, **data):
@@ -63,7 +69,7 @@ def digest(path):
         return hashlib.file_digest(stream,"sha256").hexdigest()
 
 
-FILES = ("lecture.mp4","lecture.srt","chapters.txt","transcript.txt","manifest.json","build.json","scripts.txt")
+FILES = ("lecture.mp4","lecture.srt","chapters.txt","transcript.txt","manifest.json","build.json","scripts.txt","director.json")
 
 
 def previous(folder, key):
@@ -193,7 +199,8 @@ def science_movies(path, data, dest, work, enabled):
             continue
         kind,values=motion.parse(shape.name)
         frames=slide["frames"]
-        recipe=[1,kind,values,frames]
+        ticks=slide.get("lecture_ticks",[])
+        recipe=[3,kind,values,frames,ticks]
         layer=next((o for o in previous if o["science_movie"]==recipe),None)
         if not layer:
             event("stage",name=f"Animating {motion.SCENES[kind][0]} · slide {number}")
@@ -204,7 +211,12 @@ def science_movies(path, data, dest, work, enabled):
             with subprocess.Popen(args,stdin=subprocess.PIPE) as proc:
                 for j in range(frames):
                     t=j/max(1,frames-1)
-                    proc.stdin.write(motion.frame(kind,values,min(1,t/.94)).tobytes())
+                    progress=director.phase(j,ticks) if ticks else min(1,t/.94)
+                    if ticks and j<ticks[0] and kind in ("matmul","backprop"):
+                        frame=module.render(kind,values,0,question=True)
+                    else:
+                        frame=motion.frame(kind,values,progress)
+                    proc.stdin.write(frame.tobytes())
                 proc.stdin.close()
                 if proc.wait():
                     raise ValueError("Animation encoding failed. Check FFmpeg and libx264.")
@@ -228,7 +240,8 @@ def build(item, options, output):
         raise ValueError("Invalid lecture identifier.")
     folder = output/item["id"]
     folder.mkdir(parents=True,exist_ok=True)
-    key = hashlib.sha256(json.dumps([6,options,item["title"],digest(path)],sort_keys=True).encode()).hexdigest()
+    deck_hash=digest(path)
+    key = hashlib.sha256(json.dumps([9,options,item["title"],deck_hash],sort_keys=True).encode()).hexdigest()
     prior,done = previous(folder,key) if options["reuse"] else (None,False)
     if done:
         return dict(path=str(prior),reused=len(notes),slides=len(notes),cached=True)
@@ -247,13 +260,15 @@ def build(item, options, output):
         dest = work/"project"
         db.prepare(dest)
         report = course.build(dict(path=str(manifest),data=data),work,dest,prior,
-            voice=options["voice"],speech_settings=dict(speed=options["speed"],frequency="Off",terms=options.get("terms","")),
+            voice=options["voice"],speech_settings=dict(style="Storytelling" if options.get("director") and options.get("think",True) else "Professional",speed=options["speed"],frequency="Off",terms=options.get("terms","")),
             captions="script",focus=options["focus"],zoom=options["zoom"],redraft=False,
             height=options["height"],reuse=options["reuse"],movie=False)
         result = db.read(dest/"manifest.json")
         if [(s["title"],s["notes"]) for s in result["slides"]]!=list(zip(titles,notes)):
             raise ValueError("Production changed slide titles or speaker notes.")
         story_motion(path,result["slides"],options.get("story",True))
+        plan=director.direct(path,result["slides"],options)
+        (dest/"director.json").write_text(json.dumps(plan,indent=2,ensure_ascii=False),encoding="utf8")
         science_movies(path,result,dest,work,options.get("story",True))
         for slide in result["slides"]:
             slide["sealed"] = course.seal(slide)
@@ -286,7 +301,7 @@ def build(item, options, output):
         files = FILES
         if not all((dest/f).stat().st_size for f in files):
             raise ValueError("Empty production output. Check captions and narration.")
-        (dest/"handoff.json").write_text(json.dumps(dict(key=key,files={f:digest(dest/f) for f in files})))
+        (dest/"handoff.json").write_text(json.dumps(dict(key=key,deck_sha256=deck_hash,files={f:digest(dest/f) for f in files})))
         target = folder/("take-"+uuid.uuid4().hex[:10])
         dest.rename(target)
         return dict(path=str(target),slides=len(notes),reused=len(report["reused"]),cached=False)

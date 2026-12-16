@@ -791,6 +791,13 @@ class Studio(QMainWindow):
                 pass
 
     def closeEvent(self,event):
+        queue=getattr(self,"video_queue",None)
+        if queue and queue.proc:
+            queue.showNormal()
+            queue.raise_()
+            queue.status.setText("Stop the video queue or wait for it to finish before closing Book2Slides.")
+            event.ignore()
+            return
         if self.proc:
             self.stop()
             event.ignore()
@@ -1330,7 +1337,7 @@ class Studio(QMainWindow):
         plan = load(self.root/"approved.json")
         frozen = (self.root/"course/settings.json").exists()
         bar=self.title("Generate slides", "Outline approved")
-        bar.addWidget(button("Agent Studio  ·  2.6",lambda:self.agents(max(0,summary.currentRow())),"main"))
+        bar.addWidget(button("Agent Studio  ·  2.7",lambda:self.agents(max(0,summary.currentRow())),"main"))
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         left = box(body,"card",pad=20,stretch=5)
         left.addWidget(label("GENERATION SETTINGS","eyebrow"))
@@ -1855,8 +1862,8 @@ class Studio(QMainWindow):
         detail.addWidget(button("Open quality report",lambda:reveal(root/selected()["folder"]/"qa.md")))
         actions.addStretch()
         def video():
-            from b2s_video import Video,course_items
-            Video(self,course_items(root,self.course),self.root/"videos",self.decks.currentRow()).exec()
+            from b2s_video import open_queue,course_items
+            open_queue(self,course_items(root,self.course),self.root/"videos",self.decks.currentRow())
         card.addWidget(button("Video production  →  SlideStudio",video,"main"))
         self.proceed("Open export folder  →",lambda:reveal((root/entries[0]["deck"]).parent),
                      "Exported locally with native speaker notes.")

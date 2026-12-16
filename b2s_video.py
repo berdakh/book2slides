@@ -87,6 +87,9 @@ class Video(QDialog):
             self.queue.addItem("")
             self.update_row(i)
         left.addWidget(self.queue,2)
+        self.direction=dict(director=True,think=True,cinema=True)
+        self.plan=button("Lecture Director   ·   Review timing and calculations",self.direct,"dark")
+        left.addWidget(self.plan)
         self.cover=Preview()
         left.addWidget(self.cover,4)
         buttons=box(left,horizontal=True,gap=6)
@@ -183,7 +186,7 @@ class Video(QDialog):
     def update_controls(self):
         idle=self.proc is None
         self.browse.setEnabled(self.output.is_dir())
-        for b in (self.voice,self.speed,self.size,self.encoder,self.story,self.reuse,self.editable,self.locate,self.close_btn):
+        for b in (self.plan,self.voice,self.speed,self.size,self.encoder,self.story,self.reuse,self.editable,self.locate,self.close_btn):
             b.setEnabled(idle)
         for b in (self.single,self.all,self.preview):
             b.setEnabled(idle and self.ready)
@@ -194,6 +197,18 @@ class Video(QDialog):
         self.stop_btn.setVisible(not idle)
         for b in (self.play,self.open,self.folder):
             b.setEnabled(idle and self.queue.currentRow() in self.results)
+
+    def direct(self):
+        from b2s_director_gui import Director
+        try:
+            dialog=Director(self)
+        except Exception as exc:
+            self.status.setText("Cannot review this deck · "+str(exc))
+            return
+        if dialog.exec():
+            self.direction=dialog.options()
+            self.plan.setText("Lecture Director   ·   "+("Enabled" if self.direction["director"] else "Disabled"))
+        dialog.deleteLater()
 
     def locate_runtime(self):
         name=QFileDialog.getOpenFileName(self,"Select the trusted SlideStudio environment’s bin/python",
@@ -247,7 +262,7 @@ class Video(QDialog):
             self.timer.start(500)
         options=dict(voice=self.voice.currentData(),speed=self.speed.value(),mode=self.encoder.currentData(),
                      height=self.size.currentData(),focus=self.focus.isChecked(),
-                     story=self.story.isChecked(),
+                     story=self.story.isChecked(),**self.direction,
                      zoom=self.focus.isChecked() and self.zoom.isChecked(),
                      reuse=self.reuse.isChecked(),editable=self.editable.isChecked())
         if options["mode"]=="cpu":
@@ -381,3 +396,18 @@ class Video(QDialog):
             super().reject()
         else:
             self.stop()
+
+
+def open_queue(parent,items,output,selected=0):
+    """Keep one active nonmodal course queue alive while editing other lectures."""
+    current=getattr(parent,"video_queue",None)
+    if current and (current.isVisible() or current.proc):
+        current.showNormal()
+        current.raise_()
+        current.activateWindow()
+        return current
+    if current:
+        current.deleteLater()
+    parent.video_queue=Video(parent,items,output,selected)
+    parent.video_queue.show()
+    return parent.video_queue

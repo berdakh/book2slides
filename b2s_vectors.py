@@ -202,3 +202,40 @@ def export_assets(folder,rows,design):
         manifest.append(entry)
     if manifest:
         (dest/"index.json").write_text(json.dumps(manifest,indent=2,ensure_ascii=False),encoding="utf8")
+
+
+def pipeline(c,labels,t,ink,accent):
+    """Draw editable process illustrations using the concepts in each label."""
+    import math
+    import re
+    width=(856-40*(len(labels)-1))/len(labels)
+    for i,name in enumerate(labels):
+        left=52+i*(width+40)
+        x,y=left+width/2,297
+        if i:
+            arrow(c,left-33,y,left-7,y,accent)
+        c.shape(left,226,width,201,t.tint)
+        color=t.accent
+        if re.search(r"wave|signal|audio|sound|sensor",name,re.I):
+            for j in range(-8,9):
+                h=10+66*abs(math.sin(j*.68))*math.exp(-j*j/70)
+                c.shape(x+8*j-2,y-h/2,5,h,color)
+        elif re.search(r"weight|network|neuron|model|layer",name,re.I):
+            for a in (-22,22):
+                for b in (-36,0,36):
+                    link(c,x-47,y+a,x,y+b,color,2)
+                    link(c,x,y+b,x+47,y+a,color,2)
+            for dx,ys in [(-47,(-22,22)),(0,(-36,0,36)),(47,(-22,22))]:
+                for dy in ys:
+                    c.shape(x+dx-9,y+dy-9,18,18,t.highlight if dx==47 else color,True)
+        elif re.search(r"predict|probabil|score|rank|classif|output",name,re.I):
+            for j,h in enumerate([26,52,84,41,18]):
+                c.shape(x-61+26*j,y+42-h,18,h,t.highlight if j==2 else color)
+        elif re.search(r"matrix|vector|embedding|pixel|image",name,re.I):
+            for j in range(5):
+                for k in range(4):
+                    c.shape(x-54+22*j,y-43+22*k,18,18,color if (j+k)%3 else t.highlight)
+        else:
+            for j,w in enumerate([100,74,92,65]):
+                c.shape(x-50,y-35+21*j,w,9,t.highlight if j==0 else color)
+        c.text("Node "+str(i+1),name,(left+12,355,width-22,63),[21,19,17,15,13],t.ink,True)

@@ -85,7 +85,7 @@ def font(size):
     return ImageFont.truetype("DejaVuSans-Bold.ttf",size)
 
 
-def render(kind,v,t):
+def render(kind,v,t,question=False):
     bg,panel,edge="#0B2035","#142F49","#2D526B"
     white,muted,teal,gold,blue="#F5FAFF","#A8C4DC","#4CE3CE","#FFC364","#ACAFFF"
     im=Image.new("RGB",(1712,436),bg)
@@ -221,17 +221,19 @@ def render(kind,v,t):
             center(x+165,50,name,26,(teal,blue,gold)[j])
             for i in range(2):
                 for k in range(2):
-                    shown=j<2 or 2*i+k<=step
+                    shown=j<2 or (not question and 2*i+k<=step)
                     cell(x+k*172,94+i*109,156,94,M[i][k] if shown else "·",
                          (i==r,k==c,(i,k)==(r,c))[j],(teal,blue,gold)[j],39)
         center(569,194,"×",55,muted)
         center(1136,194,"=",55,muted)
-        center(856,366,f"({A[r][0]} × {B[0][c]})  +  ({A[r][1]} × {B[1][c]})   =   {C[r][c]}",37,gold)
+        center(856,366,"Which products should we add?" if question else f"({A[r][0]} × {B[0][c]})  +  ({A[r][1]} × {B[1][c]})   =   {C[r][c]}",37,gold)
     elif kind=="backprop":
         x,w,eta=v
         y,loss,res,grad,new=backward(x,w,eta)
         text(52,49,"FORWARD    /    TARGET = 1",24,teal)
         for i,s in enumerate([f"x = {x:g}    w = {w:g}",f"ŷ = wx = {y:.2f}",f"L = ½(ŷ − 1)² = {loss:.2f}"]):
+            if question and i:
+                s="Prediction ?" if i==1 else "Loss ?"
             if i: link(537+(i-1)*573,136,624+(i-1)*573,136,step==i-1,teal)
             cell(52+573*i,90,483,92,s,step<=1 and i==step+1,teal)
         text(52,239,"BACKWARD    /    CHAIN RULE",24,blue)

@@ -53,6 +53,8 @@ def inferred(text):
         if spec:
             try:
                 yield validate(spec)
+                if spec["kind"]=="flow":
+                    yield validate(dict(spec,kind="pipeline"))
             except ValueError:
                 continue
     if re.search(r"\b(?:lstm|long short[- ]term memory)\b",text,re.I):

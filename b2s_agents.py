@@ -50,6 +50,8 @@ Return {"slides":[{"title":"up to 38 characters","body":"up to eight words","sou
 "notes": teaching.quality.SPOKEN+"\n"+"""Write a distinct natural spoken script for each slide in order. Teach rather than read the slide.
 Use the per-slide word targets, teaching style and delivery cues in slide order.
 Treat cues as guidance only. Never read them aloud. Keep transitions within the cited evidence.
+For a worked example, ask a brief prediction question before the answer. Name each step in order,
+using separate sentences for the setup, operations and answer. Preserve exact quantities.
 Visuals may be chosen later. Never assume an image, color, position or animation.
 For a relevant simulation in the teaching material, ask students to predict a change and explain why it happens.
 Treat simulation parameters as illustrative and do not claim specific settings unless given by the source.
@@ -88,6 +90,8 @@ When the prose unambiguously defines a mathematical relationship, you may expres
 as a symbolic equation. Use {"slide":2,"kind":"equation","expression":"v=d/t","note":"v is speed, d is distance and t is time."}
 Use a single MathText expression without dollar signs and define the variables in note.
 Do not invent measurements, constants or relationships. Prefer a diagram if unsure.
+Use kind pipeline with two to four short source-grounded labels for an illustrated sequence of signals,
+vectors, models and predictions. Reuse the same vocabulary and visual conventions across related lectures.
 Otherwise use kind flow for sequences, blocks for systems or map for concepts. Each has 3 or 4 short labels
 (up to 32 characters each) and a caption of at most 92 characters. One diagram per chosen slide.
 Bullets do not replace a visual. Skip a slide only if no accurate, useful visual is supported.
@@ -215,7 +219,7 @@ def validate(role,data,source,slides):
             if asset:
                 string(diagram["ref"])
                 continue
-            require(diagram["kind"] in science.DIAGRAMS,"Choose flow, map or blocks.")
+            require(diagram["kind"] in science.DIAGRAMS,"Choose flow, pipeline, map or blocks.")
             science.validate({k:v for k,v in diagram.items() if k!="slide"})
     elif role=="practice":
         fields(data,"guide questions cards")
