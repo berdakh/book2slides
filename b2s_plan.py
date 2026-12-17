@@ -325,6 +325,7 @@ def run(args):
         providers.add_argument("--model", help="Preview a cloud outline request")
         providers.add_argument("--claude",metavar="MODEL",help="Use the Anthropic Claude API")
         providers.add_argument("--ollama", metavar="TAG",help="Use a locally installed Ollama model")
+        providers.add_argument("--book", action="store_true", help="Segment an entire textbook locally into bounded lecture units")
         parser.add_argument("--consent")
     a = parser.parse_args(args[1:])
     try:
@@ -362,7 +363,8 @@ def run(args):
         else:
             if not a.audience.strip() or (a.consent and not a.model):
                 raise ValueError("Supply an audience and use --model or --claude for cloud consent")
-            provider = Cloud(a.model) if a.model else Offline()
+            from b2s_book import Book
+            provider = Book() if a.book else Cloud(a.model) if a.model else Offline()
             result = provider.outline(blocks, a.audience, a.consent)
             if result is None:
                 return

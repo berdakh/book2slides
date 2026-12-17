@@ -86,3 +86,37 @@ If SlideStudio becomes unresponsive, record the exact action, deck, system detai
 ## Delivery instructions
 
 Implement in small, testable increments. Begin with the PPTX handoff fixture. Supply source code, installation instructions, example commands, a sample chapter and assets, automated tests, a sample deck, and a short guide for importing into SlideStudio. Document how to review and regenerate one slide without disturbing the rest. Report passed, failed and untested checks separately. Do not claim end-to-end readiness until the real lecture has been imported, narrated, exported and reviewed.
+
+### 3.0 textbook production
+
+The Book mode planner segments PDF, TeX, Markdown or plain-text source into
+bounded lecture units without paying for a full-book outline request. It retains
+original block citations and derives chapter membership from the input.
+Course production shows projected cost and progress; its local SQLite spend
+ledger reserves estimates before dispatch and reconciles provider usage.
+Receipts written by the worker support replay on restart if the original
+lecture state still matches. The optional cheaper route keeps the slide, notes,
+visual and review agents on the chosen model. Course-level lexical context,
+citation maps, teaching/visual QA and combined chapter decks support human
+review. Native PowerPoint speaker notes and existing per-lecture Moodle and
+SlideStudio handoffs are retained. No API call is required for the regression
+suite. Limits are estimation guards, not provider-enforced quotas.
+
+The math-aware PDF preparation boundary is separate from course generation.
+Its Colab notebook uses a source checksum, page range, backend and batch size as
+an immutable job configuration. Drive checkpoints make page batches resumable.
+The returned ZIP has a versioned manifest and is validated for source identity,
+page order, path traversal and expanded size before extraction. The desktop
+review window keeps equations editable while showing the original PDF page.
+Reviewed Markdown and extracted assets re-enter the existing reader, so the
+outline and slide agents do not need direct access to Google Drive.
+
+The preparation gate renders each edited expression through Matplotlib
+MathText and treats missing pages, blank pages and malformed equations as
+blockers. Low-confidence recognition and uncertain Marker page boundaries are
+warnings, not proof of failure. Equation candidates retain page coordinates and
+optional crop assets. Marker paginated output is accepted only when the number
+of explicit page separators matches the requested batch. The four preparation
+stages are written atomically to the job sidecar. The chapter pilot selects the
+next source heading boundary, capped at 20 pages, and never starts a paid call.
+

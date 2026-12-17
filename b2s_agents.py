@@ -536,7 +536,12 @@ def export_task(info):
 if __name__=="__main__":
     try:
         task=export_task if sys.argv[1:]==["export"] else call
-        print(encode(task(json.load(sys.stdin))))
+        job=json.load(sys.stdin)
+        reply=task(job)
+        if "recovery" in job:
+            info=job["recovery"]
+            atomic(Path(info["path"]),encode(dict(job=job,lecture=info["lecture"],state=info["state"],reply=reply)))
+        print(encode(reply))
     except Exception as exc:
         if sys.argv[1:]==["export"]:
             print(encode(dict(error=str(exc)[:250])))

@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 
 import b2s_agents as agents
 import b2s_price as price
+import b2s_book as book
+from b2s_budget import Ledger
 from b2s_course import atomic,checksum,inventory
 from b2s_plan import digest,encode
 from b2s_theme import Design
@@ -70,7 +72,15 @@ class Course:
             agents.provider(model)
         self.base=self.root/"production"/plan["revision"]
         self.base.mkdir(exist_ok=True,parents=True)
-        self.spent=0
+        self.ledger=Ledger(self.root)
+        self.smart=False
+        self.receipts=self.base/"responses"
+        self.receipts.mkdir(exist_ok=True)
+        self.recover()
+
+    @property
+    def spent(self):
+        return self.ledger.summary()["spent"]
 
     def pending(self):
         return [(team,role) for team in self.teams for role in agents.ROLES if role not in team.results]
@@ -83,7 +93,10 @@ class Course:
         routes=team.state["routes"]
         saved=deepcopy(routes)
         if self.model:
-            routes[role]=dict(team.route(role),model=self.model)
+            model=self.model
+            if self.smart and role in ("practice","curriculum"):
+                model=("anthropic/claude-haiku-4-5" if agents.claude.active(model) else "gpt-4o-mini")
+            routes[role]=dict(team.route(role),model=model)
         try:
             job=team.job(role,preview)
         finally:
@@ -97,8 +110,8 @@ class Course:
                                 objectives=other.lesson["objectives"][:4],
                                 taught=[row["title"] for row in other.state.get("edited",
                                      other.results.get("slides",{}).get("slides",[]))] if other.number<team.number else []))
-        job["payload"]["course_sequence"]=dict(current=team.number,total=len(self.teams),neighbors=context)
-        job["prompt"]+="\nUse course_sequence for continuity only. Teach this lecture's cited material. Avoid reteaching prior examples, connect to the preceding lesson, and leave future objectives for later. Flag unsupported prerequisites during review."
+        job["payload"]["course_sequence"]=dict(current=team.number,total=len(self.teams),neighbors=context,prior_knowledge=book.knowledge(self.teams,team))
+        job["prompt"]+="\nUse course_sequence and prior_knowledge for continuity only. Teach this lecture's cited material. Avoid reteaching prior examples, connect to the preceding lesson, and leave future objectives for later. Flag unsupported prerequisites during review."
         _,job["consent"]=agents.plan.Cloud(job["model"]).request(job["prompt"],job["payload"])
         return job
 
@@ -110,38 +123,75 @@ class Course:
         if not queue:
             return None
         team,role=queue[0]
+        if self.plan.get("model")=="offline-book":
+            text=" ".join(team.source.values())
+            if len(text.encode("utf8"))>book.MAX_BYTES*2:
+                raise ValueError("A lecture contains an oversized indivisible passage. Split the source before paid generation.")
+            if any(w.startswith("No text detected") for b in team.blocks.values() for w in b["warnings"]):
+                raise ValueError("OCR is needed for this lecture. Correct the source before paid generation.")
         job=self.job(team,role)
         amount=agents.estimate(job).amount
-        if limit and (amount is None or self.spent+amount>limit):
-            raise ValueError("Paused before the next call. Check the updated estimate and run limit.")
+        self.ledger.check(self.ledger.summary(),amount,limit or self.ledger.limit)
         if team.file.exists() and agents.draft.load(team.file)!=team.state:
             raise ValueError("Agent Studio changed this lecture. Reopen course production.")
         return team,job
 
+    def recover(self):
+        """Replay completed worker replies after an interrupted UI session."""
+        for file in sorted(self.receipts.glob("*.json")):
+            try:
+                saved=agents.draft.load(file)
+                job=saved["job"]
+                if file.stem!=job.get("reservation"):
+                    continue
+                team=self.teams[saved["lecture"]-1]
+                if digest(team.state)==saved["state"] and job["role"] not in team.results:
+                    self.record(team,job,saved["reply"])
+                else:
+                    self.ledger.finish(job["reservation"],job["model"],saved["reply"].get("tokens"))
+            except (ValueError,KeyError,OSError,TypeError,IndexError):
+                # Preserve the worker reply for instructor diagnosis.
+                continue
+            file.unlink(missing_ok=True)
+
+    def reserve(self,team,job,limit=0):
+        job["reservation"]=self.ledger.reserve(self.plan["revision"],team.number,job,agents.estimate(job).amount,limit or self.ledger.limit)
+        job["recovery"]=dict(path=str(self.receipts/(job["reservation"]+".json")),lecture=team.number,state=digest(team.state))
+        return job["reservation"]
+
+    def abandon(self,job):
+        if job.get("reservation"):
+            self.ledger.finish(job["reservation"],job["model"],None)
+
     def record(self,team,job,reply):
         role=job["role"]
+        if not job.get("reservation"):
+            self.reserve(team,job)
+        self.ledger.finish(job["reservation"],job["model"],reply.get("tokens") if isinstance(reply,dict) else None)
         if team.file.exists() and agents.draft.load(team.file)!=team.state:
             raise ValueError("Another session edited the lecture. Reopen course production.")
         agents.require(isinstance(reply,dict),"Invalid provider response.")
         tokens=reply.get("tokens")
         if tokens is not None:
             team.state["history"].append(dict(role=role,model=job["model"],tokens=tokens))
-        actual=price.cost(job["model"],*tokens) if tokens and any(tokens) else None
-        self.spent+=actual if actual is not None else (agents.estimate(job).amount or 0)
         team.state["routes"][role]=dict(team.route(role),model=job["model"])
         try:
             if "error" in reply:
                 raise ValueError(reply["error"])
             team.store(role,reply["result"])
+            if job.get("recovery"):
+                Path(job["recovery"]["path"]).unlink(missing_ok=True)
         except (KeyError,IndexError,TypeError,ValueError) as exc:
             team.state["failed_"+role]=dict(reason=str(exc)[:240],result=reply.get("result"))
             team.save()
+            if job.get("recovery"):
+                Path(job["recovery"]["path"]).unlink(missing_ok=True)
             raise
 
     def release(self,chapter,design,progress=lambda n:None):
         agents.require(not self.pending(),"Finish all six agents for every lecture.")
         agents.require(agents.draft.approved(chapter,self.root/"approved.json")==self.plan,"Outline changed.")
-        payload=dict(revision=self.plan["revision"],teams=self.snapshot(),design=design.metadata,version=1)
+        payload=dict(revision=self.plan["revision"],teams=self.snapshot(),design=design.metadata,version=2)
         cache=self.base/"cache"
         cache.mkdir(exist_ok=True)
         with TemporaryDirectory(dir=self.base) as tmp:
@@ -171,7 +221,33 @@ class Course:
             agents.require(agents.draft.approved(chapter,self.root/"approved.json")==self.plan,"Outline changed.")
             if Course(self.root,self.plan).snapshot()!=payload["teams"]:
                 raise ValueError("Agent results changed during export. Review the course again.")
-            manifest=dict(payload,lectures=entries,status="Published",audit=audit(self.teams))
+            report=book.quality_report(self.plan,self.teams)
+            atomic(bundle/"batch-quality.json",encode(report))
+            atomic(bundle/"knowledge-index.json",encode(book.knowledge_index(self.teams)))
+            chapters=[]
+            if self.plan.get("model")=="offline-book":
+                for i,group in enumerate(report["chapters"],1):
+                    units=[self.teams[n-1] for n in group["lectures"]]
+                    key=f"chapter-{i:03}"
+                    # Recompose from reviewed canvases, retaining original assets and native notes.
+                    rows=[]
+                    blocks={}
+                    visuals={}
+                    target=0
+                    for t in units:
+                        board=t.board()
+                        target+=board["target_words"]
+                        blocks.update(t.blocks)
+                        visuals.update(t.visuals)
+                        for row in board["slides"]:
+                            rows.append(dict(row,id=f"s{len(rows)+1}"))
+                    combined=dict(status="draft",slides=rows,glossary={},target_words=target)
+                    lesson=dict(title=group["title"],warnings=[],review=[],objectives=[])
+                    agents.draft.render(chapter,combined,self.plan,lesson,blocks,visuals,
+                                        bundle/key,True,quiet=True,design=design)
+                    agents.verify(bundle/key/"lecture.pptx",[r["notes"] for r in rows])
+                    chapters.append(dict(**group,deck=key+"/lecture.pptx",slides=len(rows)))
+            manifest=dict(payload,lectures=entries,chapters=chapters,status="Published",audit=audit(self.teams))
             atomic(bundle/"course.json",encode(manifest))
             quiz_xml(bundle/"moodle-questions.xml",self.teams)
             student_pack(bundle,entries)
@@ -187,7 +263,7 @@ class Course:
             if (data["teams"]==self.snapshot() and data["design"]==design.metadata and
                     re.fullmatch(r"course-[a-f0-9]{10}",data["path"])):
                 folder=self.base/data["path"]
-                if (folder/"course.json").is_file():
+                if (folder/"course.json").is_file() and (folder/"batch-quality.json").is_file():
                     return folder
 
 

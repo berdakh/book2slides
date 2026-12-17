@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QProcess,QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QComboBox,QDoubleSpinBox,QLineEdit,QListWidget,
-                               QPlainTextEdit,QProgressBar,QMessageBox)
+                               QPlainTextEdit,QProgressBar,QMessageBox,QCheckBox)
 from b2s_gui import label,box,button,cloud_environment
 import b2s_agents as a
 import b2s_batch as batch
@@ -29,11 +29,11 @@ class Production(QDialog):
         layout.setSpacing(14)
         top=box(layout,horizontal=True)
         top.addWidget(label("Course production","heading"))
-        top.addWidget(label("BOOK2SLIDES    /    2.8","eyebrow"),1)
+        top.addWidget(label("BOOK2SLIDES    /    3.0","eyebrow"),1)
         top.addWidget(label(host.design_text(),"badge"))
         metrics=box(layout,horizontal=True)
         self.metrics=[]
-        for name in ("LECTURES","AGENTS COMPLETED","CALLS REMAINING","ESTIMATED REMAINING"):
+        for name in ("LECTURES","AGENTS COMPLETED","CALLS REMAINING","ESTIMATED REMAINING","PRODUCTION SPEND"):
             card=box(metrics,"card",pad=14,gap=5,stretch=1)
             card.addWidget(label(name,"eyebrow"))
             value=label("","section")
@@ -52,14 +52,19 @@ class Production(QDialog):
         self.model.setPlaceholderText("Model ID")
         left.addWidget(self.provider)
         left.addWidget(self.model)
+        self.smart=QCheckBox("Use lower-cost models for planning and assessment")
+        left.addWidget(self.smart)
+        self.smart.toggled.connect(self.refresh)
         row=box(left,horizontal=True)
-        row.addWidget(label("Run limit · USD","muted"),1)
+        row.addWidget(label("Project production budget · USD","muted"),1)
         self.limit=QDoubleSpinBox()
         self.limit.setDecimals(3)
         self.limit.setRange(0,10000)
         self.limit.setSpecialValueText("No limit")
+        self.limit.setValue(self.course.ledger.limit)
+        self.limit.valueChanged.connect(self.course.ledger.set_limit)
         row.addWidget(self.limit)
-        left.addWidget(label("The limit checks estimated costs before each call. Actual charges can differ.","muted",True))
+        left.addWidget(label("Budget persists across restarts; production only. Estimates and interrupted reservations may differ from provider bills.","muted",True))
         right=box(main,"card",stretch=8,pad=16)
         bar=box(right,horizontal=True)
         self.heading=label("","section",True)
@@ -115,6 +120,7 @@ class Production(QDialog):
             return
         i=self.provider.currentIndex()
         self.course.model=None if not i else (claude.PREFIX if i==2 else "")+self.model.text().strip()
+        self.course.smart=self.smart.isChecked() and bool(i)
         self.estimates=None
         try:
             if i:
@@ -129,14 +135,19 @@ class Production(QDialog):
 
     def update_view(self):
         teams=self.course.teams
+        chapters=batch.book.hierarchy(self.course.plan)
+        chapter_by_lecture={n:g["title"] for g in chapters for n in g["lectures"]}
+        slide_count=sum(len(t.state.get("edited",t.results.get("slides",{}).get("slides",[]))) for t in teams)
         self.flags=batch.audit(teams)
-        self.findings.setText(f"{sum(map(len,self.flags.values()))} review items across the course. Overlap and prerequisite checks use shared words. Verify flagged items in Agent Studio.")
+        coverage=batch.book.coverage(self.course.plan,teams)
+        ledger=self.course.ledger.summary()
+        self.findings.setText(f'{len(chapters)} chapters · {slide_count} slides · {coverage["covered"]}/{coverage["total"]} passages cited · {sum(map(len,self.flags.values()))} review items · {ledger["uncertain"]} estimated/uncertain calls · {ledger["unknown"]} unpriced calls. Citations are not proof of teaching accuracy.')
         idx=max(0,self.list.currentRow())
         self.list.blockSignals(True)
         self.list.clear()
         for t in teams:
             flag="   • Review" if self.flags.get(t.number) else ""
-            self.list.addItem(f'{t.number:02}    {t.lesson["title"][:35]}     {len(t.results)}/6{flag}')
+            self.list.addItem(f'{t.number:02}    {t.lesson["title"][:35]}     {len(t.results)}/6{flag}' + ("\n"+chapter_by_lecture[t.number][:48] if self.course.plan.get("model")=="offline-book" else ""))
         self.list.setCurrentRow(idx)
         self.list.blockSignals(False)
         self.select(idx)
@@ -145,13 +156,13 @@ class Production(QDialog):
         self.progress.setRange(0,total)
         self.progress.setValue(total-left)
         remaining=[e for n,r,e in self.estimates or [] if r not in teams[n-1].results]
-        for widget,value in zip(self.metrics,[len(teams),f"{total-left} / {total}",left,price.total(remaining) if self.estimates is not None else "Check model"]):
+        for widget,value in zip(self.metrics,[len(teams),f"{total-left} / {total}",left,price.total(remaining) if self.estimates is not None else "Check model",price.dollars(self.course.spent)]):
             widget.setText(str(value))
         self.controls()
 
     def controls(self):
         idle=self.proc is None
-        for b in (self.close_btn,self.studio,self.provider,self.model,self.limit):
+        for b in (self.close_btn,self.studio,self.provider,self.model,self.limit,self.smart):
             b.setEnabled(idle)
         self.run.setEnabled(idle and bool(self.estimates) and bool(self.course.pending()))
         self.publish.setEnabled(idle and not self.course.pending())
@@ -193,7 +204,7 @@ class Production(QDialog):
         if not self.estimates:
             return
         estimates=[e for _,_,e in self.estimates]
-        if self.limit.value() and (any(e.amount is None for e in estimates) or sum(e.amount for e in estimates)>self.limit.value()):
+        if self.limit.value() and (any(e.amount is None for e in estimates) or self.course.spent+sum(e.amount for e in estimates)>self.limit.value()):
             self.status.setText("Estimate unknown or over your limit. Review models and budget.")
             return
         d=QDialog(self)
@@ -218,7 +229,6 @@ class Production(QDialog):
         for key in dict.fromkeys(a.provider(e.model) for e in estimates):
             if not self.host.ensure_key(key):
                 return
-        self.course.spent=0
         self.advance()
 
     def advance(self):
@@ -230,13 +240,15 @@ class Production(QDialog):
                 return
             t,job=pending
             self.list.setCurrentRow(t.number-1)
-            self.status.setText(f'Lecture {t.number}   ·   {a.NAMES[job["role"]]}   ·   {job["model"]}   ·   {price.dollars(self.course.spent)} this run')
+            self.status.setText(f'Lecture {t.number}   ·   {a.NAMES[job["role"]]}   ·   {job["model"]}   ·   {price.dollars(self.course.spent)} project total')
+            self.course.reserve(t,job,self.limit.value())
             self.start(job,(t,job))
         except (ValueError,KeyError,OSError) as exc:
             self.status.setText(str(exc))
             self.refresh()
 
     def start(self,data,task=None):
+        self.task=task
         p=self.proc=QProcess(self)
         self.controls()
         cloud_environment(p,self.host,a.provider(task[1]["model"]) if task else None)
@@ -272,8 +284,10 @@ class Production(QDialog):
                     if "error" in reply:
                         raise ValueError(reply["error"])
                     self.refresh()
-                    self.status.setText("Exported slides, study materials, Moodle XML and IMS course. Choose Produce videos for narration.")
+                    self.status.setText("Exported slides, batch QA, knowledge index, study materials, Moodle XML and IMS course. Choose Produce videos for narration.")
             except (ValueError,OSError,KeyError,TypeError,IndexError) as exc:
+                if task:
+                    self.course.abandon(task[1])
                 self.refresh()
                 self.status.setText("Paused · "+str(exc)[:240]+" · Completed work is saved.")
         p.finished.connect(finish)
@@ -285,10 +299,12 @@ class Production(QDialog):
     def stop(self):
         if self.proc:
             p,self.proc=self.proc,None
+            if self.task:
+                self.course.abandon(self.task[1])
             p.kill()
             p.finished.connect(p.deleteLater)
             self.refresh()
-            self.status.setText("Stopped. Resume from the first unfinished step. An in-flight request may be billed.")
+            self.status.setText("Stopped. Resume from the first unfinished step. An in-flight request may be billed; its estimate remains reserved.")
 
     def reject(self):
         if not self.proc:
