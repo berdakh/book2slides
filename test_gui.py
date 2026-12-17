@@ -399,6 +399,41 @@ class DesktopTests(unittest.TestCase):
         self.w.back.click()
         self.assertEqual(self.w.first.value(),2)
 
+    @unittest.skipUnless(importlib.util.find_spec("pymupdf"), "Install PDF dependencies")
+    def test_start_screen_imports_colab_zip_without_inspecting_pdf(self):
+        import json
+        from zipfile import ZipFile
+        import pymupdf
+        from b2s_colab import configuration
+        from b2s_prep_gui import Preparation
+
+        pdf = self.w.parent_dir / "source.pdf"
+        archive = pdf.with_suffix(".zip")
+        with pymupdf.open() as document:
+            document.new_page()
+            document.new_page()
+            document.save(pdf)
+        manifest = dict(configuration(pdf, 2, 2, 5, "pymupdf"),
+                        pages=[dict(page=2, markdown="Reviewed text", equations=[])])
+        with ZipFile(archive, "w") as bundle:
+            bundle.writestr("manifest.json", json.dumps(manifest))
+
+        def review(dialog):
+            self.assertEqual(dialog.selected_range(), (2, 2))
+            self.assertEqual(dialog.batch.value(), 5)
+            self.assertEqual(dialog.backend.currentData(), "pymupdf")
+            self.assertTrue(dialog.save.isEnabled())
+            self.assertEqual(dialog.page_text.toPlainText(), "Reviewed text")
+            dialog.prepared_source = pdf.with_suffix(".md")
+            return True
+
+        with patch.object(gui.QFileDialog, "getOpenFileName",
+                          side_effect=[(str(archive), ""), (str(pdf), "")]), \
+                patch.object(Preparation, "exec", new=review), \
+                patch.object(self.w, "inspect") as inspect:
+            self.w.import_colab_results()
+            inspect.assert_called_once_with(pdf.with_suffix(".md"))
+
     def test_claude_preview_and_restore(self):
         from b2s_claude import DEFAULT,KEY
         from PySide6.QtWidgets import QLineEdit

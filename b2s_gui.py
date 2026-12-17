@@ -958,6 +958,7 @@ class Studio(QMainWindow):
         choose = box(left,horizontal=True)
         choose.addWidget(button("Browse files",self.browse))
         choose.addWidget(button("Chapter folder",self.browse_folder))
+        left.addWidget(button("Import Colab results", self.import_colab_results))
         examples = box(left,horizontal=True,gap=8)
         examples.addWidget(button("Markdown sample",lambda:self.inspect(sample(),True)))
         examples.addWidget(button("LaTeX sample",lambda:self.inspect(textbook(),True)))
@@ -1080,6 +1081,24 @@ class Studio(QMainWindow):
         name = QFileDialog.getOpenFileName(self,"Import a book or chapter",str(Path.home()),"Textbook (*.pdf *.txt *.tex *.md *.markdown)")[0]
         if name:
             self.inspect(Path(name))
+
+    def import_colab_results(self):
+        from b2s_prep_gui import Preparation
+        archive, _ = QFileDialog.getOpenFileName(
+            self, "Open downloaded Colab results", str(Path.home()), "Colab results (*.zip)")
+        if not archive:
+            return
+        pdf, _ = QFileDialog.getOpenFileName(
+            self, "Choose the original PDF", str(Path(archive).parent), "PDF (*.pdf)")
+        if not pdf:
+            return
+        try:
+            dialog = Preparation(self, pdf)
+        except (OSError, ValueError) as exc:
+            self.problem(str(exc))
+            return
+        if dialog.load_archive(archive, use_archive_range=True) and dialog.exec() and dialog.prepared_source:
+            self.inspect(dialog.prepared_source)
 
     def inspect(self,path,demo=False):
         path = path.resolve()

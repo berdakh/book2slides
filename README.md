@@ -26,6 +26,8 @@ Use the desktop project workflow to generate and review a complete course. Begin
 
 ### Mathematical PDF preparation with Colab
 
+To reopen a downloaded results ZIP, choose **Import Colab results** on the Import screen. Select the ZIP and its original PDF. Book2Slides verifies the PDF checksum and opens review using the range saved in the ZIP.
+
 With 3.0.1, export a fresh notebook for corrected page-level equation mapping and converter-specific checkpoints. To reopen a preparation session, select the same PDF and choose **Resume saved job** with its `.book2slides.json` file. The results ZIP must match the selected pages. Reviewed exports use separate asset folders beside their Markdown files.
 
 For a PDF whose equations do not extract cleanly, select the page range and choose **Prepare equations · Colab** before planning the outline. The preparation window creates a notebook and matching job sidecar tied to the PDF SHA-256 checksum. Upload the notebook to Colab and run its five numbered cells one at a time. If the upload fails verification, retry step 3 with the exact original PDF.

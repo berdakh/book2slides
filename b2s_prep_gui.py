@@ -118,7 +118,7 @@ class Preparation(QDialog):
 
         self.generate.clicked.connect(self.export_notebook)
         self.open_colab.clicked.connect(self.launch_colab)
-        self.import_result.clicked.connect(self.load_archive)
+        self.import_result.clicked.connect(lambda: self.load_archive())
         self.resume.clicked.connect(self.resume_job)
         self.list.currentRowChanged.connect(self.show_equation)
         self.latex.textChanged.connect(self.remember_equation)
@@ -147,13 +147,23 @@ class Preparation(QDialog):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Book2Slides", str(exc))
 
-    def load_archive(self):
-        path = QFileDialog.getOpenFileName(self, "Import Colab results", str(self.pdf.parent), "ZIP archive (*.zip)")[0]
+    def load_archive(self, path=None, *, use_archive_range=False):
+        if path is None:
+            path = QFileDialog.getOpenFileName(self, "Import Colab results", str(self.pdf.parent), "ZIP archive (*.zip)")[0]
         if not path:
-            return
+            return False
         try:
             job = self.saved_job()
-            self.manifest = colab.inspect_archive(Path(path), self.pdf, self.selected_range(), job)
+            manifest = colab.inspect_archive(
+                Path(path), self.pdf, None if use_archive_range else self.selected_range(), job)
+            if manifest["last_page"] > self.page_count:
+                raise ValueError("The results ZIP includes pages outside the PDF.")
+            if use_archive_range:
+                self.first.setValue(manifest["first_page"])
+                self.last.setValue(manifest["last_page"])
+                self.batch.setValue(manifest["batch_pages"])
+                self.backend.setCurrentIndex(self.backend.findData(manifest["backend"]))
+            self.manifest = manifest
             self.archive = Path(path)
             if self.job_file and self.job_file.exists():
                 colab.update_job(self.job_file,"results_imported",results=path)
@@ -174,8 +184,10 @@ class Preparation(QDialog):
                 self.list.setCurrentRow(0)
             else:
                 self.show_page(self.manifest["pages"][0]["page"])
+            return True
         except (OSError, ValueError, KeyError, BadZipFile) as exc:
             QMessageBox.warning(self, "Book2Slides", str(exc))
+            return False
 
     def selected_range(self):
         return self.first.value(), self.last.value()
