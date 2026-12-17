@@ -1,7 +1,7 @@
 """Math-aware PDF preparation, Colab export and equation review window."""
 from pathlib import Path
 import json
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
@@ -61,7 +61,8 @@ class Preparation(QDialog):
         self.generate.setObjectName("main")
         self.open_colab = QPushButton("Open Google Colab")
         self.import_result = QPushButton("Import Colab results")
-        for button in (self.generate, self.open_colab, self.import_result):
+        self.resume = QPushButton("Resume saved job")
+        for button in (self.generate, self.open_colab, self.import_result, self.resume):
             actions.addWidget(button)
         actions.addStretch()
         self.save = QPushButton("Use reviewed source")
@@ -113,6 +114,7 @@ class Preparation(QDialog):
         self.generate.clicked.connect(self.export_notebook)
         self.open_colab.clicked.connect(self.launch_colab)
         self.import_result.clicked.connect(self.load_archive)
+        self.resume.clicked.connect(self.resume_job)
         self.list.currentRowChanged.connect(self.show_equation)
         self.latex.textChanged.connect(self.remember_equation)
         self.save.clicked.connect(self.finish)
@@ -143,7 +145,8 @@ class Preparation(QDialog):
         if not path:
             return
         try:
-            self.manifest = colab.inspect_archive(Path(path), self.pdf)
+            job = self.saved_job()
+            self.manifest = colab.inspect_archive(Path(path), self.pdf, self.selected_range(), job)
             self.archive = Path(path)
             if self.job_file and self.job_file.exists():
                 colab.update_job(self.job_file,"results_imported",results=path)
@@ -164,7 +167,51 @@ class Preparation(QDialog):
                 self.list.setCurrentRow(0)
             else:
                 self.show_page(self.manifest["pages"][0]["page"])
-        except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, KeyError, BadZipFile) as exc:
+            QMessageBox.warning(self, "Book2Slides", str(exc))
+
+    def selected_range(self):
+        return self.first.value(), self.last.value()
+
+    def saved_job(self):
+        if self.job_file is None:
+            return None
+        job = json.loads(self.job_file.read_text(encoding="utf8"))
+        colab.validate_config(job)
+        if (job["source_sha256"] != colab.digest(self.pdf)
+                or (job["first_page"], job["last_page"]) != self.selected_range()
+                or job["backend"] != self.backend.currentData()
+                or job["batch_pages"] != self.batch.value()):
+            raise ValueError("The selected PDF or settings differ from the saved job. Resume it or export a new notebook.")
+        return job
+
+    def resume_job(self):
+        path = QFileDialog.getOpenFileName(self, "Resume preparation job",
+            str(self.pdf.parent), "Book2Slides job (*.book2slides.json)")[0]
+        if not path:
+            return
+        try:
+            job_file = Path(path)
+            job = json.loads(job_file.read_text(encoding="utf8"))
+            colab.validate_config(job)
+            if (job["source_sha256"] != colab.digest(self.pdf)
+                    or not 1 <= job["first_page"] <= job["last_page"] <= self.page_count):
+                raise ValueError("This saved job does not match the PDF.")
+            self.first.setValue(job["first_page"])
+            self.last.setValue(job["last_page"])
+            self.batch.setValue(job["batch_pages"])
+            self.backend.setCurrentIndex(self.backend.findData(job["backend"]))
+            self.job_file = job_file
+            self.manifest = None
+            self.archive = None
+            self.equation_rows.clear()
+            self.list.clear()
+            self.save.setEnabled(False)
+            self.update_stages()
+            result = job.get("results")
+            self.status.setText(f"Restored job. Import the saved results ZIP again: {result}" if result else
+                                "Restored job. Continue in Colab, then import the results ZIP.")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             QMessageBox.warning(self, "Book2Slides", str(exc))
 
     def show_page(self, number):
@@ -266,13 +313,12 @@ class Preparation(QDialog):
         try:
             values = {r["id"]: r["value"] for r in self.equation_rows}
             target = Path(path)
-            assets = target.parent / "prepared-assets"
-            colab.import_archive(self.archive, self.pdf, assets)
-            target.write_text(colab.prepared_markdown(self.manifest, values), encoding="utf8")
+            colab.export_reviewed(self.archive, self.pdf, target, values,
+                                  self.selected_range(), self.saved_job())
             self.prepared_source = target
             if self.job_file and self.job_file.exists():
                 colab.update_job(self.job_file,"equations_approved",reviewed_source=target)
             self.update_stages()
             self.accept()
-        except (OSError,ValueError) as exc:
+        except (OSError,ValueError,BadZipFile) as exc:
             QMessageBox.warning(self, "Book2Slides", str(exc))

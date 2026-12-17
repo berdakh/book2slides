@@ -26,6 +26,8 @@ Use the desktop project workflow to generate and review a complete course. Begin
 
 ### Mathematical PDF preparation with Colab
 
+With 3.0.1, export a fresh notebook for corrected page-level equation mapping and converter-specific checkpoints. To reopen a preparation session, select the same PDF and choose **Resume saved job** with its `.book2slides.json` file. The results ZIP must match the selected pages. Reviewed exports use separate asset folders beside their Markdown files.
+
 For a PDF whose equations do not extract cleanly, select the page range and choose **Prepare equations · Colab** before planning the outline. The preparation window creates a notebook and matching job sidecar tied to the PDF SHA-256 checksum. Open Google Colab from the same window, upload the notebook, connect Drive, and run all cells.
 
 The notebook processes 5–100 pages per batch (20 by default), saves a JSON checkpoint after each batch in `MyDrive/Book2Slides`, and reuses completed checkpoints after a Colab disconnect. **Marker** is the math/layout option; **PyMuPDF** is the fast fallback for text, previews, embedded images and tables. The notebook downloads a preparation ZIP when all selected pages are complete.
