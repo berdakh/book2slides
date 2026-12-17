@@ -45,6 +45,9 @@ class ColabPreparation(TestCase):
         self.assertEqual(data["metadata"]["accelerator"], "GPU")
         self.assertEqual([cell["cell_type"] for cell in data["cells"]], ["markdown"] + ["markdown", "code"] * 5)
         code = processing_code(data)
+        self.assertIn("from google.colab import files", "".join(data["cells"][2]["source"]))
+        self.assertIn("Path('/content/Book2Slides')", code)
+        self.assertNotIn("drive.mount", json.dumps(data))
         compile(code, "generated-colab-runner", "exec")
         config_line = next(line for line in code.splitlines() if line.startswith("CONFIG ="))
         namespace = {"json": json}
@@ -114,7 +117,7 @@ class ColabPreparation(TestCase):
         def run(backend):
             config = colab.configuration(self.pdf, 1, 2, 5, backend)
             code = processing_code(colab.notebook(config))
-            code = code.replace("Path('/content/drive/MyDrive/Book2Slides')", f"Path({str(self.root)!r})")
+            code = code.replace("Path('/content/Book2Slides')", f"Path({str(self.root)!r})")
             exec(compile(code, "synthetic-colab", "exec"), {"files": files})
 
         def marker(args, **kwargs):
@@ -166,7 +169,7 @@ class ColabPreparation(TestCase):
             doc.save(self.pdf)
         config = colab.configuration(self.pdf, 1, 10, 5, "pymupdf")
         code = processing_code(colab.notebook(config))
-        code = code.replace("Path('/content/drive/MyDrive/Book2Slides')", f"Path({str(self.root)!r})")
+        code = code.replace("Path('/content/Book2Slides')", f"Path({str(self.root)!r})")
         outputs = []
         files = SimpleNamespace(upload=lambda: {self.pdf.name: self.pdf.read_bytes()},
                                 download=lambda path: outputs.append(Path(path)))
@@ -192,7 +195,7 @@ class ColabPreparation(TestCase):
         config = colab.configuration(self.pdf, 1, 1, 5, "pymupdf")
         cells = colab.notebook(config)["cells"]
         upload = "".join(cells[6]["source"]).replace(
-            "Path('/content/drive/MyDrive/Book2Slides')", f"Path({str(self.root)!r})")
+            "Path('/content/Book2Slides')", f"Path({str(self.root)!r})")
         files = SimpleNamespace(upload=lambda: {self.pdf.name: b"wrong PDF"})
         namespace = {"files": files}
         with self.assertRaisesRegex(RuntimeError, "No upload matches"):

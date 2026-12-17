@@ -30,7 +30,7 @@ With 3.0.1, export a fresh notebook for corrected page-level equation mapping an
 
 For a PDF whose equations do not extract cleanly, select the page range and choose **Prepare equations · Colab** before planning the outline. The preparation window creates a notebook and matching job sidecar tied to the PDF SHA-256 checksum. Upload the notebook to Colab and run its five numbered cells one at a time. If the upload fails verification, retry step 3 with the exact original PDF.
 
-The notebook processes 5–100 pages per batch (20 by default), saves a JSON checkpoint after each batch in `MyDrive/Book2Slides`, and reuses completed checkpoints after a Colab disconnect. **Marker** is the math/layout option; **PyMuPDF** is the fast fallback for text, previews, embedded images and tables. The notebook downloads a preparation ZIP when all selected pages are complete.
+Upload the PDF directly from your laptop in step 3. The notebook processes 5–100 pages per batch (20 by default) and stores checkpoints in temporary Colab storage. You can resume completed batches within the same runtime. A runtime reset clears these files. **Marker** handles math and layout, with **PyMuPDF** as the fast fallback for text, previews, embedded images and tables. Download the results ZIP before closing or resetting the runtime.
 
 Import that ZIP in the same Book2Slides window. Book2Slides verifies that it belongs to the selected PDF, rejects unsafe paths and missing or reordered pages, and lists detected equations beside the original page. Correct the LaTeX, then choose **Use reviewed source**. The resulting Markdown and `prepared-assets` folder become the input to the normal Book mode outline and slide workflow.
 

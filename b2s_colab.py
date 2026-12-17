@@ -36,7 +36,7 @@ def configuration(pdf: Path, first: int, last: int, batch: int = 20,
 
 def notebook(config: dict) -> dict:
     validate_config(config)
-    drive_setup = "from google.colab import drive, files\ndrive.mount('/content/drive')"
+    runtime_setup = "from google.colab import files\nprint('Ready to use temporary Colab storage.')"
     setup = "%pip -q install 'pymupdf>=1.26.6,<2' pillow"
     if config["backend"] == "marker":
         setup += "\n%pip -q install marker-pdf"
@@ -45,7 +45,7 @@ from pathlib import Path
 
 CONFIG = json.loads(__CONFIG__)
 manifest = None
-ROOT = Path('/content/drive/MyDrive/Book2Slides')
+ROOT = Path('/content/Book2Slides')
 ROOT.mkdir(parents=True, exist_ok=True)
 SOURCE = ROOT / CONFIG['source_sha256'] / CONFIG['source_name']
 SOURCE.parent.mkdir(exist_ok=True)
@@ -215,11 +215,11 @@ files.download(str(archive))
     upload, processing = runner.split("\nimport fitz\n", 1)
     processing, download = processing.split("\nif globals().get('manifest') is None:", 1)
     steps = [
-        ("## 1. Connect Google Drive\nFor Marker, select a GPU under **Runtime → Change runtime type**. Then run this cell and authorize Drive. Completed batches will be saved there.", drive_setup),
+        ("## 1. Set up the Colab runtime\nFor Marker, select a GPU under **Runtime → Change runtime type**. Run this cell to enable upload and download. Files and checkpoints are stored in this runtime's temporary storage.", runtime_setup),
         ("## 2. Install the PDF tools\nRun the cell below and wait for it to finish.", setup),
-        ("## 3. Upload and verify your PDF\nRun the cell below. If it prompts for a file, choose the same PDF you selected in Book2Slides. Wait for **PDF verified**. If it reports a mismatch, choose the original copy or export a fresh notebook from your current PDF.", upload),
-        ("## 4. Convert the selected pages\nRun the cell below and watch the batch progress. After a disconnect, repeat steps 1–3 in the new runtime, then rerun this step to reuse completed batches.", "import fitz\n" + processing),
-        ("## 5. Download the results ZIP\nRun the cell below. In Book2Slides, choose **Import Colab results** and select the downloaded ZIP.", "if globals().get('manifest') is None:" + download),
+        ("## 3. Upload and verify your PDF\nRun this cell and choose the original PDF from your laptop when prompted. Wait for **PDF verified**. If verification fails, retry this cell with the exact PDF selected in Book2Slides.", upload),
+        ("## 4. Convert the selected pages\nRun this cell and watch the batch progress. Rerun it to reuse completed batches in the same runtime. If Colab replaces or resets the runtime, start again at step 1 and upload the PDF again.", "import fitz\n" + processing),
+        ("## 5. Download the results ZIP\nRun this cell and save the ZIP to your laptop before closing or resetting the runtime. In Book2Slides, choose **Import Colab results** and select that ZIP.", "if globals().get('manifest') is None:" + download),
     ]
     return {"nbformat": 4, "nbformat_minor": 5,
             "metadata": {"colab": {"name": "Book2Slides-PDF-Preparation.ipynb",
