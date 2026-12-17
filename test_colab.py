@@ -49,6 +49,11 @@ class ColabPreparation(TestCase):
         self.assertIn("files.download", code)
         self.assertIn("marker_single", code)
         self.assertEqual(json.loads(job.read_text())["source_sha256"], colab.digest(self.pdf))
+        state=json.loads(job.read_text())
+        self.assertTrue(state["stages"]["notebook_generated"])
+        self.assertFalse(state["stages"]["colab_opened"])
+        updated=colab.update_job(job,"colab_opened")
+        self.assertTrue(updated["stages"]["colab_opened"])
 
     def test_archive_identity_and_import(self):
         path = self.archive()
@@ -78,3 +83,23 @@ class ColabPreparation(TestCase):
         missing = self.manifest(); missing["pages"].pop()
         with self.assertRaisesRegex(ValueError,"missing or reordered"):
             colab.inspect_archive(self.archive(missing),self.pdf)
+
+    def test_marker_pages_and_pilot(self):
+        text="\n\n0\n"+"-"*48+"\n\nFirst page\n\n1\n"+"-"*48+"\n\nSecond page"
+        self.assertEqual(colab.marker_pages(text,2),["First page","Second page"])
+        self.assertEqual(colab.marker_pages("No boundaries",2),[])
+        self.assertEqual(colab.pilot_range(1,100,[1,18,40],20),(1,17))
+        self.assertEqual(colab.pilot_range(7,100,[],20),(7,26))
+
+    def test_latex_render_and_quality_gate(self):
+        self.assertTrue(colab.latex_check(r"E=m c^2")["valid"])
+        self.assertGreater(len(colab.render_latex(r"E=m c^2")),100)
+        self.assertFalse(colab.latex_check(r"\frac{")["valid"])
+        good=colab.quality(self.manifest(),{"p2-eq1":r"E=m c^2"})
+        self.assertTrue(good["ready"])
+        self.assertEqual(good["review"],1)
+        bad=self.manifest()
+        bad["pages"][0]["markdown"]=""
+        blocked=colab.quality(bad,{"p2-eq1":r"\frac{"})
+        self.assertFalse(blocked["ready"])
+        self.assertEqual(blocked["blockers"],2)

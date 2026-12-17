@@ -6,6 +6,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 import json
 import re
+import uuid
 
 SCHEMA = "book2slides-prep-1"
 COLAB_URL = "https://colab.research.google.com/"
@@ -70,10 +71,21 @@ def simple_batch(a, b, folder):
         text = page.get_text('text', sort=True).strip()
         equations, figures, tables = [], [], []
         drawings = page.get_drawings()
-        for i, line in enumerate(text.splitlines(), 1):
-            if len(line) <= 180 and re.search(r'[=≈∑∫≤≥√]|\\frac|\\sum', line):
-                equations.append({'id': f'p{number}-eq{i}', 'latex': line,
-                                  'confidence': 0.35, 'review': True})
+        info = page.get_text('dict', sort=True)
+        candidate = 0
+        for block in info.get('blocks', []):
+            for line in block.get('lines', []):
+                value = ''.join(span.get('text', '') for span in line.get('spans', [])).strip()
+                if len(value) <= 180 and re.search(r'[=≈∑∫≤≥√]|\\frac|\\sum', value):
+                    candidate += 1
+                    bbox = list(line.get('bbox', []))
+                    crop_name = f'page-{number:04}-equation-{candidate:02}.png'
+                    if len(bbox) == 4:
+                        clip = fitz.Rect(bbox) + (-8, -6, 8, 6)
+                        page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5), clip=clip, annots=False).save(folder / crop_name)
+                    equations.append({'id': f'p{number}-eq{candidate}', 'latex': value,
+                                      'confidence': 0.35, 'review': True, 'bbox': bbox,
+                                      'crop': f'{folder.name}/{crop_name}' if len(bbox) == 4 else ''})
         image = folder / f'page-{number:04}.png'
         page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), annots=False).save(image)
         for index, info in enumerate(page.get_images(full=True), 1):
@@ -100,6 +112,16 @@ def simple_batch(a, b, folder):
     doc.close()
     return pages
 
+def marker_pages(text, count):
+    matches = list(re.finditer(r'(?:^|\n\n)(\d+)\n-{20,}\n\n', text))
+    if len(matches) != count:
+        return []
+    pages = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        pages.append(text[match.end():end].strip())
+    return pages if all(pages) else []
+
 def marker_batch(a, b, folder):
     # Marker CLI names have changed across releases. Export the batch PDF and
     # try the supported command; fall back to PyMuPDF while retaining warnings.
@@ -123,17 +145,23 @@ def marker_batch(a, b, folder):
                 md = next(target.rglob('*.md'), None)
                 if md:
                     text = md.read_text(errors='replace')
+                    prefix = md.parent.relative_to(WORK).as_posix()
+                    text = re.sub(r'\]\((?!https?://|data:|/)([^)]+)\)',
+                                  lambda match: '](prepared-assets/' + prefix + '/' + match.group(1) + ')', text)
                     pages = simple_batch(a, b, folder)
-                    # Marker provides batch Markdown. Keep page previews and a
-                    # reviewable source instead of guessing page boundaries.
-                    pages[0]['markdown'] = text
+                    sections = marker_pages(text, b - a + 1)
+                    if sections:
+                        for offset, section in enumerate(sections):
+                            pages[offset]['markdown'] = section
+                    else:
+                        pages[0]['markdown'] = text
+                        pages[0]['warnings'].append('Marker batch Markdown begins here; verify page boundaries.')
                     found = re.findall(r'\$\$(.+?)\$\$|\\\[(.+?)\\\]', text, re.S)
                     pages[0]['equations'] = [
                         {'id': f'p{a}-marker-eq{i}', 'latex': next(v for v in pair if v).strip(),
                          'confidence': 0.75, 'review': True}
                         for i, pair in enumerate(found, 1)
                     ] or pages[0]['equations']
-                    pages[0]['warnings'].append('Marker batch Markdown begins here; verify page boundaries.')
                     return pages
             error = (run.stderr or run.stdout)[-500:]
         except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
@@ -197,14 +225,118 @@ def validate_config(value: dict) -> None:
         raise ValueError("Unsafe or unsupported preparation configuration.")
 
 
+def marker_pages(text: str, count: int) -> list[str]:
+    """Parse Marker's paginated Markdown without guessing absent boundaries."""
+    if not isinstance(text, str) or count < 1:
+        return []
+    matches = list(re.finditer(r"(?:^|\n\n)(\d+)\n-{20,}\n\n", text))
+    if len(matches) != count:
+        return []
+    pages = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        pages.append(text[match.end():end].strip())
+    return pages if all(pages) else []
+
+
+def latex_check(expression: str) -> dict:
+    """Syntax/render check only; mathematical correctness remains instructor work."""
+    value = expression.strip() if isinstance(expression, str) else ""
+    if not value:
+        return dict(valid=False, error="Empty equation")
+    if len(value) > 1200 or re.search(r"\\(?:input|include|write|openout|read|usepackage)\b", value):
+        return dict(valid=False, error="Unsupported or unsafe LaTeX command")
+    try:
+        from matplotlib.mathtext import MathTextParser
+        MathTextParser("agg").parse("$" + value + "$", dpi=144)
+        return dict(valid=True, error="")
+    except Exception as exc:
+        return dict(valid=False, error=str(exc).splitlines()[-1][:180])
+
+
+def render_latex(expression: str) -> bytes:
+    """Render the same MathText expression that passed the local syntax gate."""
+    result = latex_check(expression)
+    if not result["valid"]:
+        raise ValueError(result["error"])
+    from io import BytesIO
+    from matplotlib.mathtext import math_to_image
+    stream = BytesIO()
+    math_to_image("$" + expression.strip() + "$", stream, format="png", dpi=180,
+                  color="#182e43")
+    return stream.getvalue()
+
+
+def quality(manifest: dict, equation_values: dict[str, str] | None = None) -> dict:
+    """Conservative preparation gate. A high score never proves correctness."""
+    validate_config(manifest)
+    pages = manifest.get("pages", [])
+    expected = set(range(manifest["first_page"], manifest["last_page"] + 1))
+    actual = {p.get("page") for p in pages if isinstance(p, dict)}
+    missing = sorted(expected - actual)
+    blank = sorted(p.get("page") for p in pages if not str(p.get("markdown", "")).strip())
+    equations = [e for p in pages for e in p.get("equations", [])]
+    values = equation_values or {}
+    invalid = []
+    low = []
+    for equation in equations:
+        key = equation.get("id", "")
+        result = latex_check(values.get(key, equation.get("latex", "")))
+        if not result["valid"]:
+            invalid.append(dict(id=key, page=next((p["page"] for p in pages if equation in p.get("equations", [])), None), error=result["error"]))
+        if equation.get("review") or equation.get("confidence", 1) < .8:
+            low.append(key)
+    boundary = [p.get("page") for p in pages for warning in p.get("warnings", [])
+                if "page boundaries" in warning]
+    blockers = len(missing) + len(blank) + len(invalid)
+    penalty = blockers * 20 + len(set(boundary)) * 5 + len(low) * 2
+    return dict(score=max(0, 100 - min(100, penalty)), ready=blockers == 0,
+                pages=len(actual), expected=len(expected), missing=missing, blank=blank,
+                equations=len(equations), invalid=invalid, review=len(set(low)),
+                boundary_warnings=sorted(set(boundary)), blockers=blockers)
+
+
+def pilot_range(first: int, last: int, headings: list[int] | None = None,
+                maximum: int = 20) -> tuple[int, int]:
+    """Choose one bounded chapter-like range without triggering generation."""
+    if not 1 <= first <= last or maximum < 5:
+        raise ValueError("Invalid pilot range.")
+    anchors = sorted(n for n in (headings or []) if first <= n <= last)
+    start = anchors[0] if anchors else first
+    following = next((n for n in anchors[1:] if n > start), last + 1)
+    return start, min(last, following - 1, start + maximum - 1)
+
+
 def export_job(pdf: Path, notebook_path: Path, first: int, last: int,
                batch: int = 20, backend: str = "marker") -> tuple[Path, Path]:
     config = configuration(pdf, first, last, batch, backend)
     notebook_path.parent.mkdir(parents=True, exist_ok=True)
     notebook_path.write_text(json.dumps(notebook(config), ensure_ascii=False, indent=2) + "\n")
     job = notebook_path.with_suffix(".book2slides.json")
-    job.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
+    state = dict(config, job_id=uuid.uuid4().hex,
+                 stages=dict(notebook_generated=True, colab_opened=False,
+                             results_imported=False, equations_approved=False),
+                 notebook=str(notebook_path), results="", reviewed_source="")
+    job.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
     return notebook_path, job
+
+
+def update_job(path: Path, stage: str, value=True, **fields) -> dict:
+    allowed = {"notebook_generated", "colab_opened", "results_imported", "equations_approved"}
+    if stage not in allowed or not path.is_file():
+        raise ValueError("Invalid or missing preparation job.")
+    state = json.loads(path.read_text(encoding="utf8"))
+    validate_config(state)
+    if not isinstance(state.get("stages"), dict) or not allowed <= state["stages"].keys():
+        raise ValueError("Invalid preparation stage record.")
+    state["stages"][stage] = bool(value)
+    for key, item in fields.items():
+        if key in {"results", "reviewed_source"}:
+            state[key] = str(item)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+    temporary.replace(path)
+    return state
 
 
 def inspect_archive(path: Path, pdf: Path) -> dict:

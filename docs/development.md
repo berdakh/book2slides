@@ -111,3 +111,12 @@ review window keeps equations editable while showing the original PDF page.
 Reviewed Markdown and extracted assets re-enter the existing reader, so the
 outline and slide agents do not need direct access to Google Drive.
 
+The preparation gate renders each edited expression through Matplotlib
+MathText and treats missing pages, blank pages and malformed equations as
+blockers. Low-confidence recognition and uncertain Marker page boundaries are
+warnings, not proof of failure. Equation candidates retain page coordinates and
+optional crop assets. Marker paginated output is accepted only when the number
+of explicit page separators matches the requested batch. The four preparation
+stages are written atomically to the job sidecar. The chapter pilot selects the
+next source heading boundary, capped at 20 pages, and never starts a paid call.
+

@@ -32,6 +32,10 @@ The notebook processes 5–100 pages per batch (20 by default), saves a JSON che
 
 Import that ZIP in the same Book2Slides window. Book2Slides verifies that it belongs to the selected PDF, rejects unsafe paths and missing or reordered pages, and lists detected equations beside the original page. Correct the LaTeX, then choose **Use reviewed source**. The resulting Markdown and `prepared-assets` folder become the input to the normal Book mode outline and slide workflow.
 
+The preparation window tracks **Notebook → Colab → Results → Equations** in its job sidecar. Its quality gate blocks the handoff when pages are missing or blank or when an equation cannot be rendered locally. A score also accounts for uncertain page boundaries and low-confidence equations, but the score is only a triage aid: rendered LaTeX can still express the wrong mathematics. Equation review opens the detected PDF crop when available, with the full page as fallback.
+
+Choose **Test one chapter first** to limit the first preparation run to the next chapter boundary or at most 20 pages. This prepares a safe pilot range; it does not authorize or launch paid generation. After reviewing the prepared source, continue through Book mode and approve the normal model-request preview.
+
 Equation detection is a review aid, not a mathematical correctness guarantee. Marker may return batch-level Markdown when it cannot recover exact page boundaries, and the window flags this for review. PyMuPDF cannot convert arbitrary equation images into reliable LaTeX; use Marker on Colab for equation-heavy or scanned books.
 
 ### Sharing and Moodle

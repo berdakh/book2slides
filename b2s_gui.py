@@ -848,12 +848,20 @@ class Studio(QMainWindow):
             control.setAccessibleName(name+" PDF page")
             row.addWidget(control)
         row.addWidget(label(f"of {count}","muted"))
-        def prepare_math():
+        def prepare_math(first=None,last=None,pilot=False):
             from b2s_prep_gui import Preparation
-            dialog = Preparation(self,self.data["source"],self.first.value(),self.last.value())
+            dialog = Preparation(self,self.data["source"],first or self.first.value(),last or self.last.value())
             if dialog.exec() and dialog.prepared_source:
+                self.data["pilot"] = bool(pilot)
                 self.inspect(dialog.prepared_source)
         row.addWidget(button("Prepare equations · Colab",prepare_math,"dark"))
+        def pilot():
+            from b2s_colab import pilot_range
+            anchors=sorted({b["start"] for b in self.blocks if b["level"]})
+            first,last=pilot_range(self.first.value(),self.last.value(),anchors,20)
+            self.first.setValue(first); self.last.setValue(last)
+            prepare_math(first,last,True)
+        row.addWidget(button("Test one chapter first",pilot))
         self.pdf_index = QComboBox()
         self.pdf_index.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         headings = {b["start"]:b["title"] for b in self.blocks if b["level"]}
