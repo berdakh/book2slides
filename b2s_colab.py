@@ -11,6 +11,7 @@ import uuid
 SCHEMA = "book2slides-prep-1"
 COLAB_URL = "https://colab.research.google.com/"
 BACKENDS = ("pymupdf", "marker")
+DISPLAY_MATH = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]", re.S)
 
 
 def digest(path: Path) -> str:
@@ -35,34 +36,38 @@ def configuration(pdf: Path, first: int, last: int, batch: int = 20,
 
 def notebook(config: dict) -> dict:
     validate_config(config)
-    setup = """# Book2Slides math-aware PDF preparation
-# Run this cell, authorize Google Drive, then run all remaining cells.
-from google.colab import drive, files
-drive.mount('/content/drive')
-!pip -q install pymupdf pillow
-"""
+    drive_setup = "from google.colab import drive, files\ndrive.mount('/content/drive')"
+    setup = "%pip -q install 'pymupdf>=1.26.6,<2' pillow"
     if config["backend"] == "marker":
-        setup += "# Marker is optional and may take several minutes to install.\n!pip -q install marker-pdf\n"
-    runner = r'''import hashlib, json, os, re, shutil, subprocess, zipfile
+        setup += "\n%pip -q install marker-pdf"
+    runner = r'''import hashlib, json, os, re, subprocess, tempfile, zipfile
 from pathlib import Path
-import fitz
 
 CONFIG = json.loads(__CONFIG__)
+manifest = None
 ROOT = Path('/content/drive/MyDrive/Book2Slides')
 ROOT.mkdir(parents=True, exist_ok=True)
-SOURCE = ROOT / CONFIG['source_name']
-WORK = ROOT / ('prep-' + CONFIG['source_sha256'][:12])
+SOURCE = ROOT / CONFIG['source_sha256'] / CONFIG['source_name']
+SOURCE.parent.mkdir(exist_ok=True)
+identity = hashlib.sha256(json.dumps(CONFIG, sort_keys=True).encode()).hexdigest()
+WORK = ROOT / ('prep-v2-' + identity)
 WORK.mkdir(exist_ok=True)
 
-if not SOURCE.exists():
+print(f"Expected PDF: {CONFIG['source_name']} | Pages {CONFIG['first_page']}–{CONFIG['last_page']}")
+if not SOURCE.is_file() or hashlib.sha256(SOURCE.read_bytes()).hexdigest() != CONFIG['source_sha256']:
     uploaded = files.upload()
-    if CONFIG['source_name'] not in uploaded:
-        raise RuntimeError('Upload the PDF selected in Book2Slides.')
-    SOURCE.write_bytes(uploaded[CONFIG['source_name']])
-actual = hashlib.sha256(SOURCE.read_bytes()).hexdigest()
-if actual != CONFIG['source_sha256']:
-    raise RuntimeError('The uploaded PDF is not the file selected in Book2Slides.')
+    matching = next((data for data in uploaded.values()
+                     if hashlib.sha256(data).hexdigest() == CONFIG['source_sha256']), None)
+    if matching is None:
+        raise RuntimeError(f"No upload matches the PDF used to export this notebook: {CONFIG['source_name']}. "
+                           "Upload that exact copy, or export a fresh notebook from your current PDF.")
+    with tempfile.NamedTemporaryFile(dir=SOURCE.parent, delete=False) as staged:
+        staged.write(matching)
+    os.replace(staged.name, SOURCE)
+print('PDF verified. Continue to step 4.')
 
+import fitz
+manifest = None
 def simple_batch(a, b, folder):
     doc = fitz.open(SOURCE)
     pages = []
@@ -114,7 +119,8 @@ def simple_batch(a, b, folder):
 
 def marker_pages(text, count):
     matches = list(re.finditer(r'(?:^|\n\n)(\d+)\n-{20,}\n\n', text))
-    if len(matches) != count:
+    labels = [int(match.group(1)) for match in matches]
+    if not labels or labels not in (list(range(count)), list(range(1, count + 1))):
         return []
     pages = []
     for index, match in enumerate(matches):
@@ -150,18 +156,17 @@ def marker_batch(a, b, folder):
                                   lambda match: '](prepared-assets/' + prefix + '/' + match.group(1) + ')', text)
                     pages = simple_batch(a, b, folder)
                     sections = marker_pages(text, b - a + 1)
-                    if sections:
-                        for offset, section in enumerate(sections):
-                            pages[offset]['markdown'] = section
-                    else:
-                        pages[0]['markdown'] = text
-                        pages[0]['warnings'].append('Marker batch Markdown begins here; verify page boundaries.')
-                    found = re.findall(r'\$\$(.+?)\$\$|\\\[(.+?)\\\]', text, re.S)
-                    pages[0]['equations'] = [
-                        {'id': f'p{a}-marker-eq{i}', 'latex': next(v for v in pair if v).strip(),
-                         'confidence': 0.75, 'review': True}
-                        for i, pair in enumerate(found, 1)
-                    ] or pages[0]['equations']
+                    if not sections:
+                        error = 'Marker did not return verified page boundaries.'
+                        continue
+                    for page, section in zip(pages, sections):
+                        page['markdown'] = section
+                        page['equations'] = [
+                            {'id': f"p{page['page']}-marker-eq{i}",
+                             'latex': next(v for v in pair if v).strip(),
+                             'confidence': 0.75, 'review': True, 'math_index': i-1}
+                            for i, pair in enumerate(DISPLAY_MATH.findall(section), 1)
+                        ]
                     return pages
             error = (run.stderr or run.stdout)[-500:]
         except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
@@ -181,30 +186,50 @@ for first in range(CONFIG['first_page'], CONFIG['last_page'] + 1, CONFIG['batch_
         print(f'Reused pages {first}–{last}')
     else:
         batch = (marker_batch if CONFIG['backend'] == 'marker' else simple_batch)(first, last, folder)
-        checkpoint.write_text(json.dumps(batch, ensure_ascii=False, indent=2))
+        fallback = any(warning.startswith('Marker unavailable;') for page in batch for warning in page['warnings'])
+        if not fallback:
+            with tempfile.NamedTemporaryFile(mode='w', dir=WORK, delete=False, encoding='utf8') as staged:
+                json.dump(batch, staged, ensure_ascii=False)
+            os.replace(staged.name, checkpoint)
         print(f'Completed pages {first}–{last}')
     all_pages.extend(batch)
 
 manifest = dict(CONFIG, pages=all_pages, generated_by='Book2Slides Colab preparation')
+print(f"Prepared {len(all_pages)} pages. Continue to step 5.")
+
+if globals().get('manifest') is None:
+    raise RuntimeError('Complete step 4 before downloading results.')
 (WORK / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
 archive = WORK.with_suffix('.zip')
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
     z.write(WORK / 'manifest.json', 'manifest.json')
-    for file in sorted(WORK.rglob('*')):
-        if file.is_file() and file.name != 'manifest.json':
-            z.write(file, file.relative_to(WORK))
+    for first in range(CONFIG['first_page'], CONFIG['last_page'] + 1, CONFIG['batch_pages']):
+        last = min(CONFIG['last_page'], first + CONFIG['batch_pages'] - 1)
+        for file in sorted((WORK / f'batch-{first:04}-{last:04}').rglob('*')):
+            if file.is_file() and file.suffix.lower() in {'.png', '.jpg', '.jpeg', '.webp'}:
+                z.write(file, file.relative_to(WORK))
 print('Ready:', archive)
 files.download(str(archive))
-'''.replace("__CONFIG__", repr(json.dumps(config)))
+'''.replace("__CONFIG__", repr(json.dumps(config))).replace(
+        "all_pages = []", f"DISPLAY_MATH = re.compile({DISPLAY_MATH.pattern!r}, re.S)\nall_pages = []")
+    upload, processing = runner.split("\nimport fitz\n", 1)
+    processing, download = processing.split("\nif globals().get('manifest') is None:", 1)
+    steps = [
+        ("## 1. Connect Google Drive\nFor Marker, select a GPU under **Runtime → Change runtime type**. Then run this cell and authorize Drive. Completed batches will be saved there.", drive_setup),
+        ("## 2. Install the PDF tools\nRun the cell below and wait for it to finish.", setup),
+        ("## 3. Upload and verify your PDF\nRun the cell below. If it prompts for a file, choose the same PDF you selected in Book2Slides. Wait for **PDF verified**. If it reports a mismatch, choose the original copy or export a fresh notebook from your current PDF.", upload),
+        ("## 4. Convert the selected pages\nRun the cell below and watch the batch progress. After a disconnect, repeat steps 1–3 in the new runtime, then rerun this step to reuse completed batches.", "import fitz\n" + processing),
+        ("## 5. Download the results ZIP\nRun the cell below. In Book2Slides, choose **Import Colab results** and select the downloaded ZIP.", "if globals().get('manifest') is None:" + download),
+    ]
     return {"nbformat": 4, "nbformat_minor": 5,
             "metadata": {"colab": {"name": "Book2Slides-PDF-Preparation.ipynb",
                                     "provenance": []},
                          "kernelspec": {"name": "python3", "display_name": "Python 3"},
                          "accelerator": "GPU"},
             "cells": [cell("markdown", "# Book2Slides PDF Preparation\n\n"
-                            "This notebook processes the selected textbook in resumable Drive checkpoints. "
-                            "The final ZIP returns to the Book2Slides equation-review window."),
-                      cell("code", setup), cell("code", runner)]}
+                            "Run the numbered cells one at a time, from top to bottom.")]+[
+                item for instructions, code in steps
+                for item in (cell("markdown", instructions), cell("code", code))]}
 
 
 def cell(kind: str, source: str) -> dict:
@@ -219,9 +244,15 @@ def validate_config(value: dict) -> None:
                 "batch_pages", "backend"}
     if not isinstance(value, dict) or not required <= value.keys() or value["schema"] != SCHEMA:
         raise ValueError("Invalid Book2Slides preparation configuration.")
-    if (not re.fullmatch(r"[0-9a-f]{64}", value["source_sha256"])
+    if (not isinstance(value["source_sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", value["source_sha256"])
+            or not isinstance(value["source_name"], str)
+            or not value["source_name"].lower().endswith(".pdf")
             or Path(value["source_name"]).name != value["source_name"]
-            or value["backend"] not in BACKENDS):
+            or value["backend"] not in BACKENDS
+            or any(type(value[key]) is not int for key in ("first_page", "last_page", "batch_pages"))
+            or not 1 <= value["first_page"] <= value["last_page"]
+            or not 5 <= value["batch_pages"] <= 100):
         raise ValueError("Unsafe or unsupported preparation configuration.")
 
 
@@ -230,7 +261,8 @@ def marker_pages(text: str, count: int) -> list[str]:
     if not isinstance(text, str) or count < 1:
         return []
     matches = list(re.finditer(r"(?:^|\n\n)(\d+)\n-{20,}\n\n", text))
-    if len(matches) != count:
+    labels = [int(match.group(1)) for match in matches]
+    if labels not in (list(range(count)), list(range(1, count + 1))):
         return []
     pages = []
     for index, match in enumerate(matches):
@@ -339,7 +371,7 @@ def update_job(path: Path, stage: str, value=True, **fields) -> dict:
     return state
 
 
-def inspect_archive(path: Path, pdf: Path) -> dict:
+def inspect_archive(path: Path, pdf: Path, expected_range=None, job=None) -> dict:
     if not path.is_file() or path.suffix.lower() != ".zip":
         raise ValueError("Choose the ZIP downloaded from the Book2Slides notebook.")
     with ZipFile(path) as archive:
@@ -353,6 +385,10 @@ def inspect_archive(path: Path, pdf: Path) -> dict:
     validate_config(manifest)
     if manifest["source_sha256"] != digest(pdf):
         raise ValueError("Colab results belong to another PDF.")
+    if expected_range is not None and (manifest["first_page"], manifest["last_page"]) != expected_range:
+        raise ValueError("Colab results do not match the selected page range.")
+    if job is not None and any(manifest[key] != job[key] for key in ("backend", "batch_pages")):
+        raise ValueError("Colab results do not match the saved converter and batch settings.")
     pages = manifest.get("pages")
     expected = list(range(manifest["first_page"], manifest["last_page"] + 1))
     if (not isinstance(pages, list) or [p.get("page") for p in pages] != expected or
@@ -369,7 +405,23 @@ def import_archive(path: Path, pdf: Path, destination: Path) -> dict:
     return manifest
 
 
-def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None) -> str:
+def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expected_range, job=None):
+    """Write a new asset directory for each export, including exports to the same target."""
+    from tempfile import TemporaryDirectory
+    manifest = inspect_archive(path, pdf, expected_range, job)
+    assets = target.parent / ("prepared-assets-" + uuid.uuid4().hex)
+    markdown = prepared_markdown(manifest, equations, asset_dir=assets.name)
+    with TemporaryDirectory(dir=target.parent) as temporary:
+        stage = Path(temporary)
+        import_archive(path, pdf, stage / "assets")
+        reviewed = stage / "reviewed.md"
+        reviewed.write_text(markdown, encoding="utf8")
+        (stage / "assets").rename(assets)
+        reviewed.replace(target)
+
+
+def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None,
+                      asset_dir: str = "prepared-assets") -> str:
     """Create the reviewed, page-addressable source used by course planning."""
     validate_config(manifest)
     equations = equations or {}
@@ -377,19 +429,34 @@ def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None) -
     for page in manifest.get("pages", []):
         number = page["page"]
         text = page["markdown"].strip()
+        blocks = list(DISPLAY_MATH.finditer(text))
+        replacements = {}
+        plain_edits = []
         for equation in page.get("equations", []):
             key = equation.get("id", "")
             original = equation.get("latex", "")
             replacement = equations.get(key, original).strip()
-            if original and replacement and f"$${original}$$" in text:
-                text = text.replace(f"$${original}$$", f"$${replacement}$$", 1)
-            elif original and replacement and f"\\[{original}\\]" in text:
-                text = text.replace(f"\\[{original}\\]", f"$${replacement}$$", 1)
-            elif original and replacement and original in text:
-                text = text.replace(original, f"$${replacement}$$", 1)
-            elif replacement:
+            math_index = equation.get("math_index")
+            for index, block in enumerate(blocks):
+                if (index not in replacements and (math_index is None or math_index == index)
+                        and next(value for value in block.groups() if value is not None).strip() == original.strip()):
+                    replacements[index] = f"$${replacement}$$"
+                    break
+            else:
+                if "-marker-eq" in key or math_index is not None:
+                    raise ValueError(f"Equation {key} cannot be matched on page {number}. Regenerate the notebook results.")
+                if original and replacement:
+                    plain_edits.append((original, replacement))
+        for index, block in reversed(list(enumerate(blocks))):
+            if index in replacements:
+                text = text[:block.start()] + replacements[index] + text[block.end():]
+        for original, replacement in plain_edits:
+            pattern = re.compile(r"^[ \t]*" + re.escape(original) + r"[ \t]*$", re.M)
+            text, count = pattern.subn(lambda _: f"$${replacement}$$", text, count=1)
+            if not count:
                 text += f"\n\n$${replacement}$$"
-        figures = [f"![{item.get('caption', 'Extracted figure')}](prepared-assets/{item['path']})"
+        text = text.replace("](prepared-assets/", f"]({asset_dir}/")
+        figures = [f"![{item.get('caption', 'Extracted figure')}]({asset_dir}/{item['path']})"
                    for item in page.get("figures", []) if item.get("path")]
         tables = []
         for table in page.get("tables", []):
