@@ -34,6 +34,9 @@ def safe_error(error):
     match = re.search(r"HTTP (\d{3})\b",error)
     if match:
         return "HTTP "+match[1]
+    narration = re.search(r"(?:Lecture \d+: )?(?:Duplicate|Non-spoken) narration on slide \d+(?: \(matches slide \d+\))?", error)
+    if narration:
+        return narration[0]
     for phrase in ("Choose a local Ollama model tag","Invalid Ollama model list","Ollama response too large",
                    "Select a text generation model","Incomplete local slide draft","Invalid local slide fields",
                    "Worker could not start","Worker terminated","Cannot reach Ollama","Ollama timed out","Model is not installed locally",

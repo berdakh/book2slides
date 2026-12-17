@@ -176,10 +176,21 @@ def fit_generated(row,position):
     emit("fit",position,shortened)
 
 
+def normalize_generated_notes(notes):
+    """Remove inline Markdown formatting while preserving the spoken words."""
+    if not isinstance(notes, str):
+        return notes
+    for delimiter in ("**", "__", "*", "`"):
+        marker = re.escape(delimiter)
+        notes = re.sub(r"(?<!\w)" + marker + r"([^\n`*_]+)" + marker + r"(?!\w)",
+                       lambda match: match[1], notes)
+    return notes.strip()
+
+
 def check(rows, blocks, visuals, *, allow_overflow=False):
     if not isinstance(rows, list) or len(rows) < 2:
         raise ValueError("Expected an opening and a closing slide")
-    seen, scripts = set(), set()
+    seen, scripts = set(), {}
     for i, row in enumerate(rows, 1):
         if not isinstance(row, dict) or set(row) - {"layout", "figure_view","equation_edit","science"} != (FIELDS | META):
             raise ValueError(f"Unexpected or missing fields on slide {i}")
@@ -215,10 +226,12 @@ def check(rows, blocks, visuals, *, allow_overflow=False):
         if not allow_overflow and not fits_slide(title,body):
             raise ValueError(f"Shorten the title or body on slide {i}")
         normalized = " ".join(notes.casefold().split())
-        if (notes != notes.strip() or not any(c.isalpha() for c in notes) or normalized in scripts or
+        if normalized in scripts:
+            raise ValueError(f"Duplicate narration on slide {i} (matches slide {scripts[normalized]})")
+        if (notes != notes.strip() or not any(c.isalpha() for c in notes) or
                 re.search(r"[\\$`*#_{}\[\]=<>]|b-[a-f0-9]{12}-|@(?:eq|fig):|https?://|^\s*[-•>]\s", notes, re.M)):
-            raise ValueError(f"Duplicate or non-spoken notes on slide {i}")
-        scripts.add(normalized)
+            raise ValueError(f"Non-spoken narration on slide {i}")
+        scripts[normalized] = i
         numbers = r"(?<![\w.])[-+]?\d+(?:\.\d+)?%?"
         source = " ".join(blocks[k]["text"] for k in ids)
         if set(re.findall(numbers, " ".join([title, body, notes]))) - set(re.findall(numbers, source)):
@@ -292,6 +305,8 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
     if target is not None and len(rows) != 1:
         raise ValueError("Expected one replacement")
     for i, row in enumerate(rows):
+        if a.model:
+            row["notes"] = normalize_generated_notes(row["notes"])
         if board.get("teaching") and a.model:
             quality.prepare(row,board["teaching"],i if target is None else target,
                             len(rows) if target is None else len(board["slides"]))

@@ -160,13 +160,15 @@ class Drafting(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.call(*args, "--consent", code)
             self.assertFalse(dest.exists())
-        respond({"slides": rows})
+        spoken = rows[0]["notes"]
+        respond({"slides": [dict(rows[0], notes="  **" + spoken + "**  "), *rows[1:]]})
         self.call(*args, "--consent", code)
         body = post.call_args.args[0]
         self.assertNotIn(b"dummy", body)
         self.assertNotIn(b"PNG", body)
         self.assertIn(b"Undergraduates", body)
         self.assertEqual(draft.load(dest)["slides"][0]["model"], "test")
+        self.assertEqual(draft.load(dest)["slides"][0]["notes"], spoken)
         new = self.root / "revised.json"
         args = ["regenerate", dest, new, "--model", "test", "--slide", "s2"]
         code = self.call(*args).split()[-1]

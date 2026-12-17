@@ -206,7 +206,10 @@ def execute(a, plan):
         else:
             print(f"Drafting lecture {i}/{len(jobs)}", flush=True)
             args = SimpleNamespace(model=a.model, consent=job["code"])
-            generate(args, job["board"], plan, *job["data"])
+            try:
+                generate(args, job["board"], plan, *job["data"])
+            except ValueError as exc:
+                raise ValueError(f"Lecture {i}: {exc}") from exc
             save(path, job["board"])
         progress(root, "Drafting", i, len(jobs))
     token = digest([scope, design.metadata, [digest(j["board"]) for j in jobs]])
