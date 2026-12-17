@@ -103,7 +103,7 @@ class ColabPreparation(TestCase):
                 doc.new_page().insert_text((72, 72), f"Page {number}")
             doc.save(self.pdf)
         outputs = []
-        files = SimpleNamespace(upload=lambda: {self.pdf.name: self.pdf.read_bytes()},
+        files = SimpleNamespace(upload=lambda: {self.pdf.stem + " (1).pdf": self.pdf.read_bytes()},
                                 download=lambda path: outputs.append(Path(path)))
 
         def run(backend):

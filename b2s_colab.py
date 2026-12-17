@@ -59,9 +59,12 @@ WORK.mkdir(exist_ok=True)
 
 if not SOURCE.exists():
     uploaded = files.upload()
-    if CONFIG['source_name'] not in uploaded:
-        raise RuntimeError('Upload the PDF selected in Book2Slides.')
-    SOURCE.write_bytes(uploaded[CONFIG['source_name']])
+    matching = next((data for data in uploaded.values()
+                     if hashlib.sha256(data).hexdigest() == CONFIG['source_sha256']), None)
+    if matching is None:
+        raise RuntimeError(f"No upload matches the PDF used to export this notebook: {CONFIG['source_name']}. "
+                           "Upload that exact copy, or export a fresh notebook from your current PDF.")
+    SOURCE.write_bytes(matching)
 actual = hashlib.sha256(SOURCE.read_bytes()).hexdigest()
 if actual != CONFIG['source_sha256']:
     raise RuntimeError('The uploaded PDF is not the file selected in Book2Slides.')
