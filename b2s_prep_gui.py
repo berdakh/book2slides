@@ -5,7 +5,7 @@ from zipfile import BadZipFile, ZipFile
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
-from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSpinBox, QSplitter,
                                QVBoxLayout, QWidget)
@@ -88,6 +88,8 @@ class Preparation(QDialog):
         split = QSplitter()
         left = QWidget(); left_layout = QVBoxLayout(left); left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.addWidget(QLabel("EQUATIONS TO REVIEW"))
+        self.invalid_only = QCheckBox("Invalid only")
+        left_layout.addWidget(self.invalid_only)
         self.list = QListWidget(); left_layout.addWidget(self.list)
         split.addWidget(left)
         center = QWidget(); center_layout = QVBoxLayout(center); center_layout.setContentsMargins(0, 0, 0, 0)
@@ -99,6 +101,9 @@ class Preparation(QDialog):
         split.addWidget(center)
         right = QWidget(); right_layout = QVBoxLayout(right); right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.addWidget(QLabel("RECOGNIZED LATEX"))
+        self.dismiss_equation = QCheckBox("Not an equation · keep original text")
+        self.dismiss_equation.setEnabled(False)
+        right_layout.addWidget(self.dismiss_equation)
         self.latex = QPlainTextEdit(); self.latex.setPlaceholderText("Correct the LaTeX here.")
         right_layout.addWidget(self.latex, 1)
         self.rendered = QLabel("Rendered equation preview")
@@ -117,6 +122,8 @@ class Preparation(QDialog):
         self.resume.clicked.connect(self.resume_job)
         self.list.currentRowChanged.connect(self.show_equation)
         self.latex.textChanged.connect(self.remember_equation)
+        self.dismiss_equation.toggled.connect(self.set_equation_dismissed)
+        self.invalid_only.toggled.connect(self.refresh_gate)
         self.save.clicked.connect(self.finish)
 
     def config(self):
@@ -226,8 +233,15 @@ class Preparation(QDialog):
 
     def show_equation(self, index):
         if not 0 <= index < len(self.equation_rows):
+            self.dismiss_equation.setEnabled(False)
+            self.latex.setReadOnly(True)
             return
         row = self.equation_rows[index]
+        self.dismiss_equation.blockSignals(True)
+        self.dismiss_equation.setChecked(row.get("dismissed", False))
+        self.dismiss_equation.blockSignals(False)
+        self.dismiss_equation.setEnabled(True)
+        self.latex.setReadOnly(self.dismiss_equation.isChecked())
         self.latex.blockSignals(True); self.latex.setPlainText(row["value"]); self.latex.blockSignals(False)
         crop = row.get("crop")
         if crop and self.archive:
@@ -241,7 +255,17 @@ class Preparation(QDialog):
                 self.show_page(row["page"])
         else:
             self.show_page(row["page"])
-        self.render_equation(row["value"])
+        if self.dismiss_equation.isChecked():
+            self.rendered.setText("Original text will be preserved.")
+        else:
+            self.render_equation(row["value"])
+
+    def set_equation_dismissed(self, dismissed):
+        index = self.list.currentRow()
+        if 0 <= index < len(self.equation_rows):
+            self.equation_rows[index]["dismissed"] = dismissed
+            self.show_equation(index)
+            self.refresh_gate()
 
     def remember_equation(self):
         index = self.list.currentRow()
@@ -261,20 +285,32 @@ class Preparation(QDialog):
             self.rendered.setText("Cannot render · "+str(exc))
 
     def equation_values(self):
-        return {r["id"]:r["value"] for r in self.equation_rows}
+        return {r["id"]: None if r.get("dismissed") else r["value"] for r in self.equation_rows}
 
     def refresh_gate(self):
         if not self.manifest:
             return
         report=colab.quality(self.manifest,self.equation_values())
+        invalid = {entry["id"] for entry in report["invalid"]}
+        for index, row in enumerate(self.equation_rows):
+            item = self.list.item(index)
+            marker = "Invalid · " if row["id"] in invalid else "Text · " if row.get("dismissed") else ""
+            item.setText(f"{marker}Page {row['page']} · {row['value'][:42] or 'Empty equation'}")
+            item.setHidden(self.invalid_only.isChecked() and row["id"] not in invalid)
         self.save.setEnabled(report["ready"])
         state="READY" if report["ready"] else "BLOCKED"
         self.gate.setText(f'Quality gate · {state} · score {report["score"]}/100 · '
                           f'{report["pages"]}/{report["expected"]} pages · '
                           f'{report["equations"]} equations · {len(report["invalid"])} invalid · '
                           f'{report["review"]} requiring review · {len(report["boundary_warnings"])} boundary warnings')
-        self.status.setText("Review the flagged equations, then use the prepared source." if report["ready"] else
-                            "Paid generation is blocked until missing pages, blank pages and malformed LaTeX are resolved.")
+        blockers = []
+        if report["missing"]:
+            blockers.append("Missing pages: " + ", ".join(map(str, report["missing"])))
+        if report["blank"]:
+            blockers.append("Blank pages: " + ", ".join(map(str, report["blank"])))
+        if invalid:
+            blockers.append("Fix invalid LaTeX or mark false detections as Not an equation.")
+        self.status.setText(" ".join(blockers) or "Review the flagged equations, then use the prepared source.")
 
     def launch_colab(self):
         QDesktopServices.openUrl(QUrl(colab.COLAB_URL))
@@ -311,7 +347,7 @@ class Preparation(QDialog):
         if not path:
             return
         try:
-            values = {r["id"]: r["value"] for r in self.equation_rows}
+            values = self.equation_values()
             target = Path(path)
             colab.export_reviewed(self.archive, self.pdf, target, values,
                                   self.selected_range(), self.saved_job())

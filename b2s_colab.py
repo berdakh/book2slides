@@ -313,7 +313,10 @@ def quality(manifest: dict, equation_values: dict[str, str] | None = None) -> di
     low = []
     for equation in equations:
         key = equation.get("id", "")
-        result = latex_check(values.get(key, equation.get("latex", "")))
+        value = values.get(key, equation.get("latex", ""))
+        if value is None:
+            continue
+        result = latex_check(value)
         if not result["valid"]:
             invalid.append(dict(id=key, page=next((p["page"] for p in pages if equation in p.get("equations", [])), None), error=result["error"]))
         if equation.get("review") or equation.get("confidence", 1) < .8:
@@ -435,7 +438,10 @@ def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None,
         for equation in page.get("equations", []):
             key = equation.get("id", "")
             original = equation.get("latex", "")
-            replacement = equations.get(key, original).strip()
+            replacement = equations.get(key, original)
+            if replacement is None:
+                continue
+            replacement = replacement.strip()
             math_index = equation.get("math_index")
             for index, block in enumerate(blocks):
                 if (index not in replacements and (math_index is None or math_index == index)

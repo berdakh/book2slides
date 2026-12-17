@@ -81,6 +81,18 @@ class ColabPreparation(TestCase):
         self.assertIn("prepared-assets/batch-0002-0003/figure.png", text)
         self.assertIn("| Term | Value |", text)
 
+    def test_dismissed_candidate_preserves_text_and_clears_blocker(self):
+        manifest = self.manifest()
+        original = "See https://example.org/?isbn=123 for details."
+        manifest["pages"][0]["markdown"] = original
+        manifest["pages"][0]["equations"][0]["latex"] = r"\frac{"
+        self.assertFalse(colab.quality(manifest)["ready"])
+        values = {"p2-eq1": None}
+        self.assertTrue(colab.quality(manifest, values)["ready"])
+        text = colab.prepared_markdown(manifest, values)
+        self.assertIn(original, text)
+        self.assertNotIn("$$", text)
+
     def test_rejects_traversal_and_missing_page(self):
         unsafe = self.root/"unsafe.zip"
         with ZipFile(unsafe,"w") as archive:
