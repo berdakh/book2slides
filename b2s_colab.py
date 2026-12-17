@@ -36,19 +36,15 @@ def configuration(pdf: Path, first: int, last: int, batch: int = 20,
 
 def notebook(config: dict) -> dict:
     validate_config(config)
-    setup = """# Book2Slides math-aware PDF preparation
-# Run this cell, authorize Google Drive, then run all remaining cells.
-from google.colab import drive, files
-drive.mount('/content/drive')
-!pip -q install pymupdf pillow
-"""
+    drive_setup = "from google.colab import drive, files\ndrive.mount('/content/drive')"
+    setup = "%pip -q install 'pymupdf>=1.26.6,<2' pillow"
     if config["backend"] == "marker":
-        setup += "# Marker is optional and may take several minutes to install.\n!pip -q install marker-pdf\n"
-    runner = r'''import hashlib, json, os, re, shutil, subprocess, tempfile, zipfile
+        setup += "\n%pip -q install marker-pdf"
+    runner = r'''import hashlib, json, os, re, subprocess, tempfile, zipfile
 from pathlib import Path
-import fitz
 
 CONFIG = json.loads(__CONFIG__)
+manifest = None
 ROOT = Path('/content/drive/MyDrive/Book2Slides')
 ROOT.mkdir(parents=True, exist_ok=True)
 SOURCE = ROOT / CONFIG['source_sha256'] / CONFIG['source_name']
@@ -57,18 +53,21 @@ identity = hashlib.sha256(json.dumps(CONFIG, sort_keys=True).encode()).hexdigest
 WORK = ROOT / ('prep-v2-' + identity)
 WORK.mkdir(exist_ok=True)
 
-if not SOURCE.exists():
+print(f"Expected PDF: {CONFIG['source_name']} | Pages {CONFIG['first_page']}–{CONFIG['last_page']}")
+if not SOURCE.is_file() or hashlib.sha256(SOURCE.read_bytes()).hexdigest() != CONFIG['source_sha256']:
     uploaded = files.upload()
     matching = next((data for data in uploaded.values()
                      if hashlib.sha256(data).hexdigest() == CONFIG['source_sha256']), None)
     if matching is None:
         raise RuntimeError(f"No upload matches the PDF used to export this notebook: {CONFIG['source_name']}. "
                            "Upload that exact copy, or export a fresh notebook from your current PDF.")
-    SOURCE.write_bytes(matching)
-actual = hashlib.sha256(SOURCE.read_bytes()).hexdigest()
-if actual != CONFIG['source_sha256']:
-    raise RuntimeError('The uploaded PDF is not the file selected in Book2Slides.')
+    with tempfile.NamedTemporaryFile(dir=SOURCE.parent, delete=False) as staged:
+        staged.write(matching)
+    os.replace(staged.name, SOURCE)
+print('PDF verified. Continue to step 4.')
 
+import fitz
+manifest = None
 def simple_batch(a, b, folder):
     doc = fitz.open(SOURCE)
     pages = []
@@ -196,6 +195,10 @@ for first in range(CONFIG['first_page'], CONFIG['last_page'] + 1, CONFIG['batch_
     all_pages.extend(batch)
 
 manifest = dict(CONFIG, pages=all_pages, generated_by='Book2Slides Colab preparation')
+print(f"Prepared {len(all_pages)} pages. Continue to step 5.")
+
+if globals().get('manifest') is None:
+    raise RuntimeError('Complete step 4 before downloading results.')
 (WORK / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
 archive = WORK.with_suffix('.zip')
 with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
@@ -209,15 +212,24 @@ print('Ready:', archive)
 files.download(str(archive))
 '''.replace("__CONFIG__", repr(json.dumps(config))).replace(
         "all_pages = []", f"DISPLAY_MATH = re.compile({DISPLAY_MATH.pattern!r}, re.S)\nall_pages = []")
+    upload, processing = runner.split("\nimport fitz\n", 1)
+    processing, download = processing.split("\nif globals().get('manifest') is None:", 1)
+    steps = [
+        ("## 1. Connect Google Drive\nFor Marker, select a GPU under **Runtime → Change runtime type**. Then run this cell and authorize Drive. Completed batches will be saved there.", drive_setup),
+        ("## 2. Install the PDF tools\nRun the cell below and wait for it to finish.", setup),
+        ("## 3. Upload and verify your PDF\nRun the cell below. If it prompts for a file, choose the same PDF you selected in Book2Slides. Wait for **PDF verified**. If it reports a mismatch, choose the original copy or export a fresh notebook from your current PDF.", upload),
+        ("## 4. Convert the selected pages\nRun the cell below and watch the batch progress. After a disconnect, repeat steps 1–3 in the new runtime, then rerun this step to reuse completed batches.", "import fitz\n" + processing),
+        ("## 5. Download the results ZIP\nRun the cell below. In Book2Slides, choose **Import Colab results** and select the downloaded ZIP.", "if globals().get('manifest') is None:" + download),
+    ]
     return {"nbformat": 4, "nbformat_minor": 5,
             "metadata": {"colab": {"name": "Book2Slides-PDF-Preparation.ipynb",
                                     "provenance": []},
                          "kernelspec": {"name": "python3", "display_name": "Python 3"},
                          "accelerator": "GPU"},
             "cells": [cell("markdown", "# Book2Slides PDF Preparation\n\n"
-                            "This notebook processes the selected textbook in resumable Drive checkpoints. "
-                            "The final ZIP returns to the Book2Slides equation-review window."),
-                      cell("code", setup), cell("code", runner)]}
+                            "Run the numbered cells one at a time, from top to bottom.")]+[
+                item for instructions, code in steps
+                for item in (cell("markdown", instructions), cell("code", code))]}
 
 
 def cell(kind: str, source: str) -> dict:

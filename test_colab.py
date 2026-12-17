@@ -8,6 +8,10 @@ import json
 import b2s_colab as colab
 
 
+def processing_code(notebook):
+    return "\n".join("".join(cell["source"]) for cell in notebook["cells"][6::2])
+
+
 class ColabPreparation(TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -39,7 +43,8 @@ class ColabPreparation(TestCase):
         data = json.loads(path.read_text())
         self.assertEqual(data["nbformat"], 4)
         self.assertEqual(data["metadata"]["accelerator"], "GPU")
-        code = "".join(data["cells"][-1]["source"])
+        self.assertEqual([cell["cell_type"] for cell in data["cells"]], ["markdown"] + ["markdown", "code"] * 5)
+        code = processing_code(data)
         compile(code, "generated-colab-runner", "exec")
         config_line = next(line for line in code.splitlines() if line.startswith("CONFIG ="))
         namespace = {"json": json}
@@ -108,7 +113,7 @@ class ColabPreparation(TestCase):
 
         def run(backend):
             config = colab.configuration(self.pdf, 1, 2, 5, backend)
-            code = "".join(colab.notebook(config)["cells"][-1]["source"])
+            code = processing_code(colab.notebook(config))
             code = code.replace("Path('/content/drive/MyDrive/Book2Slides')", f"Path({str(self.root)!r})")
             exec(compile(code, "synthetic-colab", "exec"), {"files": files})
 
@@ -160,7 +165,7 @@ class ColabPreparation(TestCase):
                 doc.new_page().insert_text((72, 72), f"Chapter example, page {number}")
             doc.save(self.pdf)
         config = colab.configuration(self.pdf, 1, 10, 5, "pymupdf")
-        code = "".join(colab.notebook(config)["cells"][-1]["source"])
+        code = processing_code(colab.notebook(config))
         code = code.replace("Path('/content/drive/MyDrive/Book2Slides')", f"Path({str(self.root)!r})")
         outputs = []
         files = SimpleNamespace(upload=lambda: {self.pdf.name: self.pdf.read_bytes()},
@@ -181,6 +186,23 @@ class ColabPreparation(TestCase):
         self.assertEqual(checkpoint.stat().st_mtime_ns, before)
         result = colab.inspect_archive(outputs[0], self.pdf, (1, 10))
         self.assertEqual([page["page"] for page in result["pages"]], list(range(1, 11)))
+
+    def test_upload_cell_can_retry_and_download_requires_completed_conversion(self):
+        from types import SimpleNamespace
+        config = colab.configuration(self.pdf, 1, 1, 5, "pymupdf")
+        cells = colab.notebook(config)["cells"]
+        upload = "".join(cells[6]["source"]).replace(
+            "Path('/content/drive/MyDrive/Book2Slides')", f"Path({str(self.root)!r})")
+        files = SimpleNamespace(upload=lambda: {self.pdf.name: b"wrong PDF"})
+        namespace = {"files": files}
+        with self.assertRaisesRegex(RuntimeError, "No upload matches"):
+            exec(upload, namespace)
+        self.assertFalse(namespace["SOURCE"].exists())
+        files.upload = lambda: {"renamed (1).pdf": self.pdf.read_bytes()}
+        exec(upload, namespace)
+        self.assertEqual(namespace["SOURCE"].read_bytes(), self.pdf.read_bytes())
+        with self.assertRaisesRegex(RuntimeError, "Complete step 4"):
+            exec("".join(cells[10]["source"]), namespace)
 
     def test_latex_render_and_quality_gate(self):
         self.assertTrue(colab.latex_check(r"E=m c^2")["valid"])

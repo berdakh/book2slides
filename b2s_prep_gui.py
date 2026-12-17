@@ -75,7 +75,7 @@ class Preparation(QDialog):
         self.progress.setRange(0, self.last_page - self.first_page + 1)
         self.progress.setValue(0)
         layout.addWidget(self.progress)
-        self.status = QLabel("Generate the notebook, upload it in Colab, run all cells, then import the downloaded ZIP.")
+        self.status = QLabel("Upload the generated notebook to Colab and run the numbered cells one at a time. Then import the results ZIP.")
         self.status.setWordWrap(True); self.status.setObjectName("muted")
         layout.addWidget(self.status)
         self.stages = QLabel("1  Notebook  ○     2  Colab  ○     3  Results  ○     4  Equations  ○")
@@ -136,7 +136,7 @@ class Preparation(QDialog):
                                               config["last_page"], config["batch_pages"], config["backend"])
             self.job_file = job
             self.update_stages()
-            self.status.setText(f"Saved {notebook.name} and {job.name}. Open Colab, upload the notebook, and run all cells.")
+            self.status.setText(f"Saved {notebook.name} and {job.name}. Upload the notebook to Colab and follow its five numbered steps.")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Book2Slides", str(exc))
 
