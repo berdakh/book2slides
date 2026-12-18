@@ -40,6 +40,21 @@ class CourseTests(unittest.TestCase):
     def manifest(self):
         return draft.load(self.out / "course.json")
 
+    def test_chapter_export_preserves_slide_order_and_native_notes(self):
+        token = self.cli("--fixture")
+        self.cli("--fixture", "--approve", token)
+        manifest = self.manifest()
+        out = self.root / "chapters"
+        result = course.export_chapters(self.chapter, self.plan, self.out, out, course.Design())
+        self.assertEqual([n for group in result for n in group["lectures"]], [1, 2])
+        for group in result:
+            notes = [row["notes"] for n in group["lectures"]
+                     for row in draft.load(self.out/manifest["lectures"][n-1]["draft"])["slides"]]
+            self.assertEqual(group["slides"], len(notes))
+            verify(out/group["deck"], notes)
+        with self.assertRaisesRegex(ValueError, "new folder"):
+            course.export_chapters(self.chapter, self.plan, self.out, out, course.Design())
+
     @patch.dict("os.environ", OPENAI_API_KEY="test")
     @patch("b2s_plan.post")
     def test_repair_rejected_response_without_provider_call(self, post):

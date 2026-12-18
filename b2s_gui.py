@@ -2016,6 +2016,7 @@ class Studio(QMainWindow):
         actions = box(card,horizontal=True)
         actions.addWidget(button("Open PowerPoint",open_deck))
         actions.addWidget(button("Speaker notes",lambda:reveal(root/selected()["folder"]/"speaker-notes.md")))
+        card.addWidget(button("Export chapter PowerPoints", self.export_chapter_decks))
         detail.addWidget(button("Open quality report",lambda:reveal(root/selected()["folder"]/"qa.md")))
         actions.addStretch()
         def video():
@@ -2024,6 +2025,24 @@ class Studio(QMainWindow):
         card.addWidget(button("Video production  →  SlideStudio",video,"main"))
         self.proceed("Open export folder  →",lambda:reveal((root/entries[0]["deck"]).parent),
                      "Exported locally with native speaker notes.")
+
+    def export_chapter_decks(self):
+        root = self.root / "course"
+        target = root / ("chapters-" + uuid.uuid4().hex[:10])
+        design = self.design()
+        args = ["chapters", self.data["source"], self.root/"approved.json", root, target,
+                "--theme", design.theme, "--mode", design.mode, "--brand="+design.brand]
+        if design.logo:
+            args.extend(["--logo", self.root/(self.data["logo"]+".png")])
+
+        def ready(_):
+            self.status.setText(f"Exported {len(load(target/'chapters.json'))} chapter PowerPoints.")
+            try:
+                reveal(target)
+            except OSError as exc:
+                self.problem(str(exc))
+
+        self.command(args, ready, "Combining published slides by chapter…")
 
 
 def main():

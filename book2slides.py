@@ -97,6 +97,9 @@ def main():
     if sys.argv[1:2] == ["course"]:
         from b2s_course import run
         return run(sys.argv[2:])
+    if sys.argv[1:2] == ["chapters"]:
+        from b2s_course import run_chapters
+        return run_chapters(sys.argv[2:])
     if sys.argv[1:2] and sys.argv[1] in ("draft", "regenerate", "review", "publish"):
         from b2s_draft import run
         return run(sys.argv[1:])
