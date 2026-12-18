@@ -371,7 +371,7 @@ def render_latex(expression: str) -> bytes:
 
 
 def quality(manifest: dict, equation_values: dict[str, str | None] | None = None,
-            *, accepted_blank=()) -> dict:
+            *, accepted_blank=(), approved_equations=()) -> dict:
     """Conservative preparation gate. A high score never proves correctness."""
     validate_config(manifest)
     pages = manifest.get("pages", [])
@@ -395,11 +395,13 @@ def quality(manifest: dict, equation_values: dict[str, str | None] | None = None
             low.append(key)
     boundary = [p.get("page") for p in pages for warning in p.get("warnings", [])
                 if "page boundaries" in warning]
+    pending = set(low) - set(approved_equations)
     blockers = len(missing) + len(blank) + len(invalid)
-    penalty = blockers * 20 + len(set(boundary)) * 5 + len(low) * 2
+    penalty = blockers * 20 + len(set(boundary)) * 5 + len(pending) * 2
     return dict(score=max(0, 100 - min(100, penalty)), ready=blockers == 0,
                 pages=len(actual), expected=len(expected), missing=missing, blank=blank,
-                equations=len(equations), invalid=invalid, review=len(set(low)),
+                equations=len(equations), invalid=invalid, review=len(pending),
+                review_ids=sorted(pending),
                 boundary_warnings=sorted(set(boundary)), blockers=blockers)
 
 
@@ -484,6 +486,38 @@ def import_archive(path: Path, pdf: Path, destination: Path, *, allow_missing=Fa
     with ZipFile(path) as archive:
         archive.extractall(destination)
     return manifest
+
+
+def suggest_page_repairs(pdf, pages, progress=None):
+    """Recover the text layer or identify a PDF page with no visible objects."""
+    from b2s_pdf import document
+
+    reviews = {}
+    if not pages:
+        return reviews
+    with document(pdf) as source:
+        for index, number in enumerate(pages):
+            if progress and not progress(index):
+                return None
+            page = source[number - 1]
+            text = page.get_text(sort=True).strip()
+            if text and any(character.isalnum() for character in text) and not re.search(
+                    r"\ufffd|\(cid:\d+\)", text):
+                reviews[number] = text
+            elif (not text and not page.first_annot and not page.first_widget
+                  and not page.get_bboxlog()):
+                reviews[number] = None
+    return reviews
+
+
+def obvious_code(expression):
+    """Identify strong syntax markers without treating naked assignments as code."""
+    value = expression.strip()
+    return bool(
+        re.fullmatch(r"<(?:button|input|script|div|span|a|img|form|select|option)\s+[\w:-]+=[^<>]+>(?:[^<>]*</[a-z]+>)?", value, re.I)
+        or re.match(r"^>>>\s+\S", value)
+        or re.match(r"^(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(.*", value)
+    )
 
 
 def apply_page_reviews(manifest, reviews):
