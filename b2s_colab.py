@@ -370,14 +370,15 @@ def render_latex(expression: str) -> bytes:
     return stream.getvalue()
 
 
-def quality(manifest: dict, equation_values: dict[str, str] | None = None) -> dict:
+def quality(manifest: dict, equation_values: dict[str, str | None] | None = None,
+            *, accepted_blank=()) -> dict:
     """Conservative preparation gate. A high score never proves correctness."""
     validate_config(manifest)
     pages = manifest.get("pages", [])
     expected = set(range(manifest["first_page"], manifest["last_page"] + 1))
     actual = {p.get("page") for p in pages if isinstance(p, dict)}
     missing = sorted(expected - actual)
-    blank = sorted(p.get("page") for p in pages if not str(p.get("markdown", "")).strip())
+    blank = sorted(p.get("page") for p in pages if not p["markdown"].strip() and p["page"] not in accepted_blank)
     equations = [e for p in pages for e in p.get("equations", [])]
     values = equation_values or {}
     invalid = []
@@ -445,7 +446,7 @@ def update_job(path: Path, stage: str, value=True, **fields) -> dict:
     return state
 
 
-def inspect_archive(path: Path, pdf: Path, expected_range=None, job=None) -> dict:
+def inspect_archive(path: Path, pdf: Path, expected_range=None, job=None, *, allow_missing=False) -> dict:
     if not path.is_file() or path.suffix.lower() != ".zip":
         raise ValueError("Choose the ZIP downloaded from the Book2Slides notebook.")
     with ZipFile(path) as archive:
@@ -465,29 +466,54 @@ def inspect_archive(path: Path, pdf: Path, expected_range=None, job=None) -> dic
         raise ValueError("Colab results do not match the saved converter and batch settings.")
     pages = manifest.get("pages")
     expected = list(range(manifest["first_page"], manifest["last_page"] + 1))
-    if (not isinstance(pages, list) or [p.get("page") for p in pages] != expected or
-            any(not isinstance(p.get("markdown"), str) for p in pages)):
+    if not isinstance(pages, list) or any(
+            not isinstance(p, dict) or type(p.get("page")) is not int
+            or not isinstance(p.get("markdown"), str) for p in pages):
+        raise ValueError("Preparation ZIP has invalid page records.")
+    numbers = [p["page"] for p in pages]
+    present = set(numbers)
+    required = [number for number in expected if not allow_missing or number in present]
+    if numbers != required:
         raise ValueError("Preparation ZIP has missing or reordered pages.")
     return manifest
 
 
-def import_archive(path: Path, pdf: Path, destination: Path) -> dict:
-    manifest = inspect_archive(path, pdf)
+def import_archive(path: Path, pdf: Path, destination: Path, *, allow_missing=False) -> dict:
+    manifest = inspect_archive(path, pdf, allow_missing=allow_missing)
     destination.mkdir(parents=True, exist_ok=True)
     with ZipFile(path) as archive:
         archive.extractall(destination)
     return manifest
 
 
-def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expected_range, job=None):
+def apply_page_reviews(manifest, reviews):
+    """Apply recovered text or an explicit blank decision to unresolved pages."""
+    pages = {page["page"]: page for page in manifest["pages"]}
+    accepted = set()
+    for number, value in reviews.items():
+        page = pages.get(number, {"page": number, "markdown": ""})
+        if not manifest["first_page"] <= number <= manifest["last_page"] or page["markdown"].strip():
+            raise ValueError(f"PDF page {number} does not need text recovery.")
+        if value is None:
+            accepted.add(number)
+        elif not value.strip():
+            raise ValueError(f"Enter recovered text or explicitly accept PDF page {number} as blank.")
+        pages[number] = dict(page, markdown=value or "")
+    return dict(manifest, pages=[pages[n] for n in sorted(pages)]), accepted
+
+
+def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expected_range, job=None, *, page_reviews=None):
     """Write a new asset directory for each export, including exports to the same target."""
     from tempfile import TemporaryDirectory
-    manifest = inspect_archive(path, pdf, expected_range, job)
+    manifest = inspect_archive(path, pdf, expected_range, job, allow_missing=True)
+    manifest, accepted = apply_page_reviews(manifest, page_reviews or {})
+    if not quality(manifest, equations, accepted_blank=accepted)["ready"]:
+        raise ValueError("Resolve missing pages, blank pages and invalid LaTeX before exporting.")
     assets = target.parent / ("prepared-assets-" + uuid.uuid4().hex)
-    markdown = prepared_markdown(manifest, equations, asset_dir=assets.name)
+    markdown = prepared_markdown(manifest, equations, asset_dir=assets.name, accepted_blank=accepted)
     with TemporaryDirectory(dir=target.parent) as temporary:
         stage = Path(temporary)
-        import_archive(path, pdf, stage / "assets")
+        import_archive(path, pdf, stage / "assets", allow_missing=True)
         reviewed = stage / "reviewed.md"
         reviewed.write_text(markdown, encoding="utf8")
         (stage / "assets").rename(assets)
@@ -495,7 +521,7 @@ def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expect
 
 
 def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None,
-                      asset_dir: str = "prepared-assets") -> str:
+                      asset_dir: str = "prepared-assets", *, accepted_blank=()) -> str:
     """Create the reviewed, page-addressable source used by course planning."""
     validate_config(manifest)
     equations = equations or {}
@@ -510,16 +536,17 @@ def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None,
             key = equation.get("id", "")
             original = equation.get("latex", "")
             replacement = equations.get(key, original)
-            if replacement is None:
-                continue
-            replacement = replacement.strip()
+            if replacement is not None:
+                replacement = replacement.strip()
             math_index = equation.get("math_index")
             for index, block in enumerate(blocks):
                 if (index not in replacements and (math_index is None or math_index == index)
                         and next(value for value in block.groups() if value is not None).strip() == original.strip()):
-                    replacements[index] = f"$${replacement}$$"
+                    replacements[index] = original if replacement is None else f"$${replacement}$$"
                     break
             else:
+                if replacement is None:
+                    continue
                 if "-marker-eq" in key or math_index is not None:
                     raise ValueError(f"Equation {key} cannot be matched on page {number}. Regenerate the notebook results.")
                 if original and replacement:
@@ -544,6 +571,7 @@ def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None,
                 tables.extend(["| " + " | ".join(clean[0]) + " |",
                                "| " + " | ".join(["---"] * width) + " |"] +
                               ["| " + " | ".join(r) + " |" for r in clean[1:]])
-        parts.extend([f"\n## PDF page {number}\n", text or "*No reviewed text extracted.*",
+        empty_label = "*Accepted as blank.*" if number in accepted_blank else "*No reviewed text extracted.*"
+        parts.extend([f"\n## PDF page {number}\n", text or empty_label,
                       *figures, *tables])
     return "\n".join(parts).strip() + "\n"
