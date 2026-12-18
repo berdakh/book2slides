@@ -460,6 +460,8 @@ class Studio(QMainWindow):
         head.addWidget(label("Book2Slides","brand"))
         self.caption = label("","project")
         head.addWidget(self.caption,1)
+        self.source_pdf_btn = button("Open PDF", self.open_source_pdf, "dark")
+        head.addWidget(self.source_pdf_btn)
         self.new_btn = button("New project", self.reset, "dark")
         self.open_btn = button("Open project", self.open_project, "dark")
         self.models_btn = button("Local models",self.manage_models,"dark")
@@ -588,6 +590,7 @@ class Studio(QMainWindow):
             w.hide()
             w.deleteLater()
         self.caption.setText("    /    " + self.data.get("name","New course")[:55])
+        self.source_pdf_btn.setVisible(self.source_pdf() is not None)
         for i,b in enumerate(self.tabs):
             b.setText(("✓" if i < stage else str(i+1))+"   "+self.steps[i])
             b.setChecked(i==stage)
@@ -596,6 +599,21 @@ class Studio(QMainWindow):
         self.next.setEnabled(True)
         self.status.setText("")
         [self.import_page,self.plan_page,self.generate_page,self.review_page,self.export_page][stage]()
+
+    def source_pdf(self):
+        source = self.data.get("original_pdf") or self.data.get("source")
+        path = Path(source) if source else None
+        return path if path and path.suffix.lower() == ".pdf" else None
+
+    def open_source_pdf(self):
+        path = self.source_pdf()
+        if path is None or not path.is_file():
+            self.problem("The original PDF could not be found. Restore it to its original location.")
+            return
+        try:
+            reveal(path)
+        except OSError as exc:
+            self.problem(str(exc))
 
     def title(self, text, info):
         bar = box(self.center,horizontal=True)
@@ -853,7 +871,7 @@ class Studio(QMainWindow):
             dialog = Preparation(self,self.data["source"],first or self.first.value(),last or self.last.value())
             if dialog.exec() and dialog.prepared_source:
                 self.data["pilot"] = bool(pilot)
-                self.inspect(dialog.prepared_source)
+                self.inspect(dialog.prepared_source, original_pdf=Path(dialog.pdf))
         row.addWidget(button("Prepare equations · Colab",prepare_math,"dark"))
         def pilot():
             from b2s_colab import pilot_range
@@ -1098,9 +1116,9 @@ class Studio(QMainWindow):
             self.problem(str(exc))
             return
         if dialog.load_archive(archive, use_archive_range=True) and dialog.exec() and dialog.prepared_source:
-            self.inspect(dialog.prepared_source)
+            self.inspect(dialog.prepared_source, original_pdf=Path(pdf))
 
-    def inspect(self,path,demo=False):
+    def inspect(self,path,demo=False,*,original_pdf=None):
         path = path.resolve()
         if not path.is_dir() and (path.suffix.lower() not in (".txt",".md",".markdown",".tex",".pdf") or not path.is_file()):
             raise ValueError("Choose a PDF, text, Markdown or LaTeX file.")
@@ -1122,6 +1140,8 @@ class Studio(QMainWindow):
             pdf = path.suffix.lower()==".pdf"
             self.data.update(source=str(path),pdf=pdf,name=path.name if path.is_dir() or pdf else heading,
                              demo=demo,tex=tex,audience=audience)
+            if original_pdf is not None:
+                self.data["original_pdf"] = str(original_pdf.resolve())
             self.page(0)
         self.command(["inspect",path,"--json"],ready,"Reading chapter and checking figures…")
 
