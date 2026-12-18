@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QSpinBox, QSplitter,
+                               QProgressBar, QProgressDialog, QPushButton, QSpinBox, QSplitter,
                                QVBoxLayout, QWidget)
 
 import b2s_colab as colab
@@ -85,10 +85,21 @@ class Preparation(QDialog):
         self.gate = QLabel("Quality gate · waiting for preparation results")
         self.gate.setWordWrap(True); self.gate.setObjectName("muted")
         layout.addWidget(self.gate)
+        review_actions = QHBoxLayout()
+        self.auto_repair = QPushButton("Auto-repair results")
+        self.auto_repair.setEnabled(False)
+        self.auto_repair.clicked.connect(self.repair_results)
+        review_actions.addWidget(self.auto_repair)
+        self.approve_all = QPushButton("Approve all valid equations")
+        self.approve_all.setEnabled(False)
+        self.approve_all.clicked.connect(self.approve_valid_equations)
+        review_actions.addWidget(self.approve_all)
         self.review_pages = QPushButton("Review blank or missing pages")
         self.review_pages.setEnabled(False)
         self.review_pages.clicked.connect(self.review_page_text)
-        layout.addWidget(self.review_pages, alignment=Qt.AlignLeft)
+        review_actions.addWidget(self.review_pages)
+        review_actions.addStretch()
+        layout.addLayout(review_actions)
 
         split = QSplitter()
         left = QWidget(); left_layout = QVBoxLayout(left); left_layout.setContentsMargins(0, 0, 0, 0)
@@ -230,6 +241,8 @@ class Preparation(QDialog):
             self.manifest = None
             self.page_reviews.clear()
             self.review_pages.setEnabled(False)
+            self.auto_repair.setEnabled(False)
+            self.approve_all.setEnabled(False)
             self.archive = None
             self.equation_rows.clear()
             self.list.clear()
@@ -250,6 +263,59 @@ class Preparation(QDialog):
             self.preview.setText("Page preview unavailable.")
         page = next((p for p in self.manifest["pages"] if p["page"] == number), {})
         self.page_text.setPlainText(self.page_reviews.get(number, page.get("markdown")) or "")
+
+    def repair_results(self):
+        if not self.manifest:
+            return
+        report = self.review_report()
+        unresolved = sorted(report["missing"] + report["blank"])
+        dialog = QProgressDialog("Checking the original PDF locally…", "Cancel", 0, len(unresolved), self)
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setMinimumDuration(250)
+
+        def advance(index):
+            dialog.setValue(index)
+            return not dialog.wasCanceled()
+
+        try:
+            repairs = colab.suggest_page_repairs(self.pdf, unresolved, advance)
+        except (OSError, RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "Book2Slides", f"Automatic repair failed. {exc}")
+            return
+        finally:
+            dialog.close()
+        if repairs is None:
+            return
+        self.page_reviews.update(repairs)
+        code = 0
+        for row in self.equation_rows:
+            if (not row.get("edited") and not row.get("dismissed") and not row.get("approved")
+                    and colab.obvious_code(row["value"])):
+                row["dismissed"] = True
+                code += 1
+        recovered = sum(value is not None for value in repairs.values())
+        self.show_equation(self.list.currentRow())
+        self.refresh_gate()
+        summary = (f"Auto-repair · {recovered} pages recovered · {len(repairs) - recovered} "
+                   f"empty pages accepted · {code} code entries kept as text.")
+        self.status.setText(summary + " " + self.status.text())
+
+    def approvable_ids(self, report):
+        invalid = {entry["id"] for entry in report["invalid"]}
+        return set(report["review_ids"]) - invalid
+
+    def approve_valid_equations(self):
+        if not self.manifest:
+            return
+        available = self.approvable_ids(self.review_report())
+        if not available or QMessageBox.question(self, "Approve valid equations",
+                f"Approve {len(available)} flagged equations that pass syntax checks? "
+                "Review the original PDF if you need to verify their mathematical meaning.") != QMessageBox.Yes:
+            return
+        for row in self.equation_rows:
+            if row["id"] in available:
+                row["approved"] = True
+        self.refresh_gate()
 
     def review_page_text(self):
         report = colab.quality(self.manifest, self.equation_values())
@@ -374,6 +440,8 @@ class Preparation(QDialog):
         index = self.list.currentRow()
         if 0 <= index < len(self.equation_rows):
             self.equation_rows[index]["dismissed"] = dismissed
+            self.equation_rows[index]["edited"] = True
+            self.equation_rows[index]["approved"] = False
             self.show_equation(index)
             self.refresh_gate()
 
@@ -381,6 +449,8 @@ class Preparation(QDialog):
         index = self.list.currentRow()
         if 0 <= index < len(self.equation_rows):
             self.equation_rows[index]["value"] = self.latex.toPlainText().strip()
+            self.equation_rows[index]["edited"] = True
+            self.equation_rows[index]["approved"] = False
             self.list.item(index).setText(f"Page {self.equation_rows[index]['page']} · {self.equation_rows[index]['value'][:42] or 'Empty equation'}")
             self.render_equation(self.equation_rows[index]["value"])
             self.refresh_gate()
@@ -399,7 +469,9 @@ class Preparation(QDialog):
 
     def review_report(self):
         manifest, accepted = colab.apply_page_reviews(self.manifest, self.page_reviews)
-        return colab.quality(manifest, self.equation_values(), accepted_blank=accepted)
+        approved = {row["id"] for row in self.equation_rows if row.get("approved")}
+        return colab.quality(manifest, self.equation_values(), accepted_blank=accepted,
+                             approved_equations=approved)
 
     def refresh_gate(self):
         if not self.manifest:
@@ -409,9 +481,13 @@ class Preparation(QDialog):
         for index, row in enumerate(self.equation_rows):
             item = self.list.item(index)
             marker = "Invalid · " if row["id"] in invalid else "Text · " if row.get("dismissed") else ""
+            if row.get("approved") and not marker:
+                marker = "Approved · "
             item.setText(f"{marker}Page {row['page']} · {row['value'][:42] or 'Empty equation'}")
             item.setHidden(self.invalid_only.isChecked() and row["id"] not in invalid)
         self.save.setEnabled(report["ready"])
+        self.auto_repair.setEnabled(True)
+        self.approve_all.setEnabled(bool(self.approvable_ids(report)))
         self.review_pages.setEnabled(bool(report["blank"] or report["missing"] or self.page_reviews))
         state="READY" if report["ready"] else "BLOCKED"
         self.gate.setText(f'Quality gate · {state} · score {report["score"]}/100 · '

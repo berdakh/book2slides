@@ -45,6 +45,50 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.w.stage,stage)
         self.assertTrue(self.w.next.isEnabled())
 
+    def test_colab_auto_repair_and_bulk_approval_keep_unresolved_blockers(self):
+        import json
+        import pymupdf
+        from zipfile import ZipFile
+        from b2s_colab import configuration
+        from b2s_prep_gui import Preparation
+
+        pdf = self.w.parent_dir / "repair.pdf"
+        archive = pdf.with_suffix(".zip")
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((20, 50), "Recovered original text")
+            doc.new_page()
+            doc.new_page().draw_rect(pymupdf.Rect(20, 40, 90, 120))
+            doc.new_page().insert_text((20, 50), "Code and equations")
+            doc.save(pdf)
+        equations = [
+            dict(id="code", latex='<button id="sort">Sort</button>', review=True),
+            dict(id="valid", latex="x = y", review=True),
+            dict(id="invalid", latex=r"\frac{", review=True),
+        ]
+        manifest = dict(configuration(pdf, 1, 4), pages=[
+            dict(page=2, markdown=""),
+            dict(page=3, markdown=""),
+            dict(page=4, markdown="Code and equations", equations=equations),
+        ])
+        with ZipFile(archive, "w") as bundle:
+            bundle.writestr("manifest.json", json.dumps(manifest))
+        original = archive.read_bytes()
+        dialog = Preparation(self.w, pdf)
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.load_archive(archive))
+        dialog.auto_repair.click()
+        self.assertEqual(dialog.page_reviews, {1: "Recovered original text", 2: None})
+        self.assertIsNone(dialog.equation_values()["code"])
+        self.assertEqual(dialog.equation_values()["valid"], "x = y")
+        with patch.object(gui.QMessageBox, "question", return_value=gui.QMessageBox.Yes):
+            dialog.approve_all.click()
+        report = dialog.review_report()
+        self.assertEqual(report["blank"], [3])
+        self.assertEqual(report["review_ids"], ["invalid"])
+        self.assertEqual([row["id"] for row in report["invalid"]], ["invalid"])
+        self.assertFalse(dialog.save.isEnabled())
+        self.assertEqual(archive.read_bytes(), original)
+
     def test_developer_workspace_streams_saved_zip_check(self):
         import json
         import pymupdf
