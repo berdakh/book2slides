@@ -55,6 +55,11 @@ def safe_error(error):
                    "Invalid cloud response","Claude reached the output token limit","Claude returned incomplete or invalid JSON","Cloud request failed",
                    "Set ANTHROPIC_API_KEY","Set OPENAI_API_KEY","Course settings changed",
                    "Permission denied","No space left on device","No such file or directory",
+                   "Standalone narration requires Kokoro. Run ./install.sh --with-video.",
+                   "Kokoro models are missing. Run ./install.sh --with-video.",
+                   "Install FFmpeg for standalone video.",
+                   "Install LibreOffice Impress and poppler-utils to render PowerPoints.",
+                   "Every slide needs PowerPoint speaker notes before video export.",
                    "timed out","Connection refused","ModuleNotFoundError","ImportError"):
         if phrase in error:
             return prefix + phrase

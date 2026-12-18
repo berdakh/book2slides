@@ -2002,8 +2002,49 @@ class Studio(QMainWindow):
             from b2s_video import open_queue,course_items
             open_queue(self,course_items(root,self.course),self.root/"videos",self.decks.currentRow())
         card.addWidget(button("Video production  →  SlideStudio",video,"main"))
+        card.addWidget(button("Generate selected video in Book2Slides",
+                              lambda: self.native_video(root / selected()["deck"],
+                                                        root / selected()["folder"] / "preview")))
         self.proceed("Open export folder  →",lambda:reveal((root/entries[0]["deck"]).parent),
                      "Exported locally with native speaker notes.")
+
+
+    def native_video(self, deck, previews):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Book2Slides video")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("Narrate the published speaker notes in English.", "muted", True))
+        voice = QComboBox()
+        voice.addItem("Kokoro Heart", "af_heart")
+        voice.addItem("Kokoro Adam", "am_adam")
+        size = QComboBox()
+        size.addItems(["720p", "1080p"])
+        speed = QDoubleSpinBox()
+        speed.setRange(0.75, 1.25)
+        speed.setSingleStep(0.05)
+        speed.setValue(1)
+        for title, control in (("Voice", voice), ("Resolution", size), ("Speech speed", speed)):
+            row = box(layout, horizontal=True)
+            row.addWidget(label(title), 1)
+            row.addWidget(control)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if not dialog.exec():
+            return
+        target = self.root / "book2slides-videos" / (deck.stem + "-" + uuid.uuid4().hex[:8])
+
+        def ready(_):
+            self.status.setText("Video, captions and transcript exported.")
+            try:
+                reveal(target)
+            except OSError as exc:
+                self.problem(str(exc))
+
+        self.command(["video", deck, target, "--previews", previews, "--voice", voice.currentData(),
+                      "--height", size.currentText()[:-1], "--speed", speed.value()],
+                     ready, "Rendering and narrating slides locally…")
 
 
 def main():
