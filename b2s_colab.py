@@ -480,11 +480,11 @@ def inspect_archive(path: Path, pdf: Path, expected_range=None, job=None, *, all
     return manifest
 
 
-def import_archive(path: Path, pdf: Path, destination: Path, *, allow_missing=False) -> dict:
+def import_archive(path: Path, pdf: Path, destination: Path, *, allow_missing=False, members=None) -> dict:
     manifest = inspect_archive(path, pdf, allow_missing=allow_missing)
     destination.mkdir(parents=True, exist_ok=True)
     with ZipFile(path) as archive:
-        archive.extractall(destination)
+        archive.extractall(destination, members=members)
     return manifest
 
 
@@ -536,18 +536,52 @@ def apply_page_reviews(manifest, reviews):
     return dict(manifest, pages=[pages[n] for n in sorted(pages)]), accepted
 
 
-def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expected_range, job=None, *, page_reviews=None):
+def chapter_ranges(bookmarks, first, last, page_count):
+    """Return complete top-level bookmark ranges covered by this result."""
+    usable = [(level, title.strip(), number) for level, title, number in bookmarks
+              if title.strip() and 1 <= number <= page_count]
+    if not usable:
+        return []
+    top = min(level for level, _, _ in usable)
+    chapters = {}
+    for level, title, number in usable:
+        if level == top:
+            chapters.setdefault(number, title)
+    starts = sorted(chapters)
+    return [(chapters[start], start, after - 1)
+            for start, after in zip(starts, starts[1:] + [page_count + 1])
+            if first <= start and after - 1 <= last]
+
+
+def restrict_pages(manifest, page_range):
+    if page_range is None:
+        return manifest
+    first, last = page_range
+    if not manifest["first_page"] <= first <= last <= manifest["last_page"]:
+        raise ValueError("Choose a page range covered by the Colab results.")
+    return dict(manifest, first_page=first, last_page=last,
+                pages=[page for page in manifest["pages"] if first <= page["page"] <= last])
+
+
+def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expected_range, job=None, *, page_reviews=None, page_range=None, title=None):
     """Write a new asset directory for each export, including exports to the same target."""
     from tempfile import TemporaryDirectory
     manifest = inspect_archive(path, pdf, expected_range, job, allow_missing=True)
     manifest, accepted = apply_page_reviews(manifest, page_reviews or {})
+    subset = page_range is not None and page_range != (manifest["first_page"], manifest["last_page"])
+    manifest = restrict_pages(manifest, page_range)
     if not quality(manifest, equations, accepted_blank=accepted)["ready"]:
         raise ValueError("Resolve missing pages, blank pages and invalid LaTeX before exporting.")
     assets = target.parent / ("prepared-assets-" + uuid.uuid4().hex)
-    markdown = prepared_markdown(manifest, equations, asset_dir=assets.name, accepted_blank=accepted)
+    markdown = prepared_markdown(manifest, equations, asset_dir=assets.name, accepted_blank=accepted, title=title)
+    members = None
+    if subset:
+        referenced = set(re.findall(r"\]\(" + re.escape(assets.name) + r"/([^)]*)\)", markdown))
+        with ZipFile(path) as archive:
+            members = sorted(referenced.intersection(archive.namelist()))
     with TemporaryDirectory(dir=target.parent) as temporary:
         stage = Path(temporary)
-        import_archive(path, pdf, stage / "assets", allow_missing=True)
+        import_archive(path, pdf, stage / "assets", allow_missing=True, members=members)
         reviewed = stage / "reviewed.md"
         reviewed.write_text(markdown, encoding="utf8")
         (stage / "assets").rename(assets)
@@ -555,11 +589,11 @@ def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expect
 
 
 def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None,
-                      asset_dir: str = "prepared-assets", *, accepted_blank=()) -> str:
+                      asset_dir: str = "prepared-assets", *, accepted_blank=(), title=None) -> str:
     """Create the reviewed, page-addressable source used by course planning."""
     validate_config(manifest)
     equations = equations or {}
-    parts = [f"# Prepared source · {manifest['source_name']}"]
+    parts = ["# " + (" ".join(title.split()) if title else f"Prepared source · {manifest['source_name']}")]
     for page in manifest.get("pages", []):
         number = page["page"]
         text = page["markdown"].strip()
