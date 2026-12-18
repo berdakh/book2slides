@@ -45,6 +45,41 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.w.stage,stage)
         self.assertTrue(self.w.next.isEnabled())
 
+    def test_developer_workspace_streams_saved_zip_check(self):
+        import json
+        import pymupdf
+        from zipfile import ZipFile
+        from b2s_colab import configuration
+        from b2s_developer import DeveloperWorkspace
+
+        pdf = self.w.parent_dir / "source.pdf"
+        archive = pdf.with_suffix(".zip")
+        with pymupdf.open() as doc:
+            doc.new_page()
+            doc.new_page()
+            doc.save(pdf)
+        manifest = dict(configuration(pdf, 1, 2), pages=[dict(page=1, markdown="")])
+        with ZipFile(archive, "w") as bundle:
+            bundle.writestr("manifest.json", json.dumps(manifest))
+        self.w.last_colab_archive, self.w.last_colab_pdf = archive, pdf
+        self.w.open_developer_workspace()
+        workspace = self.w.findChild(DeveloperWorkspace)
+        self.addCleanup(workspace.close)
+        self.assertTrue(any("Executable" in pane.toPlainText()
+                            for pane in workspace.findChildren(QPlainTextEdit)))
+        workspace.run_button.click()
+        end = time.monotonic() + 15
+        while not workspace.run_button.isEnabled() and time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(.02)
+        self.assertEqual(workspace.process.state(), gui.QProcess.NotRunning)
+        output = workspace.console.toPlainText()
+        self.assertIn("PDF matched", output)
+        self.assertIn("Missing pages  2", output)
+        self.assertIn("Pages with empty extracted text  1", output)
+        self.assertIn("Review needed · exit 1", output)
+        self.assertTrue(workspace.run_button.isEnabled())
+
     def test_recent_projects_and_directories_survive_reopening(self):
         w = self.w
         location = w.parent_dir / "courses"

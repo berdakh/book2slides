@@ -507,6 +507,7 @@ class Studio(QMainWindow):
         self.log_button = button("Run log",self.show_log)
         self.log_button.setEnabled(False)
         bottom.addWidget(self.log_button)
+        bottom.addWidget(button("Developer Workspace", self.open_developer_workspace))
         self.cancel = button("Stop",self.stop)
         self.cancel.hide()
         bottom.addWidget(self.cancel)
@@ -1133,19 +1134,31 @@ class Studio(QMainWindow):
             self.remember_directory("source", Path(name).parent)
             self.inspect(Path(name))
 
+    def open_developer_workspace(self):
+        from b2s_developer import DeveloperWorkspace
+        for window in self.findChildren(DeveloperWorkspace):
+            if window.isVisible():
+                window.showNormal()
+                window.raise_()
+                window.activateWindow()
+                return
+        DeveloperWorkspace(self).show()
+
     def import_colab_results(self):
         from b2s_prep_gui import Preparation
         archive, _ = QFileDialog.getOpenFileName(
             self, "Open downloaded Colab results", str(self.last_directory("colab_results")), "Colab results (*.zip)")
         if not archive:
             return
-        self.remember_directory("colab_results", Path(archive).parent)
+        self.last_colab_archive = Path(archive)
+        self.remember_directory("colab_results", self.last_colab_archive.parent)
         pdf, _ = QFileDialog.getOpenFileName(
             self, "Choose the original PDF",
             str(self.last_directory("source", Path(archive).parent)), "PDF (*.pdf)")
         if not pdf:
             return
-        self.remember_directory("source", Path(pdf).parent)
+        self.last_colab_pdf = Path(pdf)
+        self.remember_directory("source", self.last_colab_pdf.parent)
         try:
             dialog = Preparation(self, pdf)
         except (OSError, ValueError) as exc:
