@@ -11,6 +11,7 @@ import uuid
 SCHEMA = "book2slides-prep-1"
 COLAB_URL = "https://colab.research.google.com/"
 BACKENDS = ("pymupdf", "marker")
+LECTURE_MODEL = "qwen2.5:3b-instruct-q4_K_M"
 DISPLAY_MATH = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]", re.S)
 
 
@@ -36,7 +37,7 @@ def configuration(pdf: Path, first: int, last: int, batch: int = 20,
 
 def notebook(config: dict) -> dict:
     validate_config(config)
-    drive_setup = "from google.colab import drive, files\ndrive.mount('/content/drive')"
+    runtime_setup = "from google.colab import files\nprint('Ready to use temporary Colab storage.')"
     setup = "%pip -q install 'pymupdf>=1.26.6,<2' pillow"
     if config["backend"] == "marker":
         setup += "\n%pip -q install marker-pdf"
@@ -45,7 +46,7 @@ from pathlib import Path
 
 CONFIG = json.loads(__CONFIG__)
 manifest = None
-ROOT = Path('/content/drive/MyDrive/Book2Slides')
+ROOT = Path('/content/Book2Slides')
 ROOT.mkdir(parents=True, exist_ok=True)
 SOURCE = ROOT / CONFIG['source_sha256'] / CONFIG['source_name']
 SOURCE.parent.mkdir(exist_ok=True)
@@ -215,11 +216,11 @@ files.download(str(archive))
     upload, processing = runner.split("\nimport fitz\n", 1)
     processing, download = processing.split("\nif globals().get('manifest') is None:", 1)
     steps = [
-        ("## 1. Connect Google Drive\nFor Marker, select a GPU under **Runtime → Change runtime type**. Then run this cell and authorize Drive. Completed batches will be saved there.", drive_setup),
+        ("## 1. Set up the Colab runtime\nFor Marker, select a GPU under **Runtime → Change runtime type**. Run this cell to enable upload and download. Files and checkpoints are stored in this runtime's temporary storage.", runtime_setup),
         ("## 2. Install the PDF tools\nRun the cell below and wait for it to finish.", setup),
-        ("## 3. Upload and verify your PDF\nRun the cell below. If it prompts for a file, choose the same PDF you selected in Book2Slides. Wait for **PDF verified**. If it reports a mismatch, choose the original copy or export a fresh notebook from your current PDF.", upload),
-        ("## 4. Convert the selected pages\nRun the cell below and watch the batch progress. After a disconnect, repeat steps 1–3 in the new runtime, then rerun this step to reuse completed batches.", "import fitz\n" + processing),
-        ("## 5. Download the results ZIP\nRun the cell below. In Book2Slides, choose **Import Colab results** and select the downloaded ZIP.", "if globals().get('manifest') is None:" + download),
+        ("## 3. Upload and verify your PDF\nRun this cell and choose the original PDF from your laptop when prompted. Wait for **PDF verified**. If verification fails, retry this cell with the exact PDF selected in Book2Slides.", upload),
+        ("## 4. Convert the selected pages\nRun this cell and watch the batch progress. Rerun it to reuse completed batches in the same runtime. If Colab replaces or resets the runtime, start again at step 1 and upload the PDF again.", "import fitz\n" + processing),
+        ("## 5. Download the results ZIP\nRun this cell and save the ZIP to your laptop before closing or resetting the runtime. In Book2Slides, choose **Import Colab results** and select that ZIP.", "if globals().get('manifest') is None:" + download),
     ]
     return {"nbformat": 4, "nbformat_minor": 5,
             "metadata": {"colab": {"name": "Book2Slides-PDF-Preparation.ipynb",
@@ -230,6 +231,76 @@ files.download(str(archive))
                             "Run the numbered cells one at a time, from top to bottom.")]+[
                 item for instructions, code in steps
                 for item in (cell("markdown", instructions), cell("code", code))]}
+
+
+def lecture_notebook(selection, identity, number):
+    """Build a single-lecture notebook using the same structured Qwen request as local Ollama."""
+    from b2s_ollama import brief_request
+    if len(json.dumps(selection, ensure_ascii=False, separators=(",", ":")).encode()) > 18000:
+        raise ValueError("This lecture exceeds the local Qwen request limit. Split the source into smaller lessons.")
+    prompt, content, schema, _, _ = brief_request(selection)
+    request = dict(model=LECTURE_MODEL, stream=False, format=schema,
+                   messages=[dict(role="system", content=prompt), dict(role="user", content=content)],
+                   options=dict(temperature=0, num_ctx=8192, num_predict=3200))
+    setup = """import os, shutil, subprocess, time, urllib.request
+from pathlib import Path
+from google.colab import files
+subprocess.run(['nvidia-smi', '-L'], check=True)
+if not shutil.which('ollama'):
+    installer = Path('/tmp/book2slides-install-ollama.sh')
+    urllib.request.urlretrieve('https://ollama.com/install.sh', installer)
+    subprocess.run(['sh', str(installer)], check=True)
+env = dict(os.environ, OLLAMA_NO_CLOUD='1', OLLAMA_HOST='127.0.0.1:11434')
+base = 'http://127.0.0.1:11434'
+try:
+    urllib.request.urlopen(base + '/api/version', timeout=2).close()
+except OSError:
+    with open('/tmp/book2slides-ollama.log', 'w') as log:
+        service = subprocess.Popen(['ollama', 'serve'], env=env, stdout=log, stderr=log)
+    for attempt in range(30):
+        try:
+            urllib.request.urlopen(base + '/api/version', timeout=2).close()
+            break
+        except OSError:
+            if service.poll() is not None or attempt == 29:
+                raise RuntimeError('Ollama did not start. See /tmp/book2slides-ollama.log.')
+            time.sleep(1)
+subprocess.run(['ollama', 'pull', MODEL], env=env, check=True)
+print('Model ready. Run step 2.')
+"""
+    run = """import json
+draft_result = None
+request = urllib.request.Request(base + '/api/chat', data=json.dumps(PAYLOAD).encode(),
+                                 headers={'Content-Type': 'application/json'})
+print('Generating slides and speaker notes…')
+with urllib.request.urlopen(request, timeout=600) as response:
+    reply = json.load(response)
+if reply.get('done') is not True or reply.get('done_reason') == 'length':
+    raise RuntimeError('The model did not complete the lecture.')
+draft_result = json.loads(reply['message']['content'])
+if not isinstance(draft_result, dict) or set(draft_result) != set(PAYLOAD['format']['properties']):
+    draft_result = None
+    raise RuntimeError('The model did not return every requested slide.')
+print(f'Generated {len(draft_result)} slides. Run step 3.')
+"""
+    download = """if globals().get('draft_result') is None:
+    raise RuntimeError('Finish step 2 first.')
+output = Path(FILENAME)
+output.write_text(json.dumps({'schema': 'book2slides-lecture-1', 'job': JOB,
+                              'result': draft_result}, ensure_ascii=False), encoding='utf8')
+files.download(str(output))
+"""
+    steps = [
+        ("## 1. Start the GPU and install Qwen\nSelect a GPU in **Runtime → Change runtime type**, then run this cell.",
+         f"MODEL = {LECTURE_MODEL!r}\n" + setup),
+        ("## 2. Generate one lecture\nRun this cell. The approved passages for this lecture are embedded in this notebook.",
+         f"PAYLOAD = {request!r}\n" + run),
+        ("## 3. Download the draft\nSave the JSON file and import it into the same lecture in Book2Slides.",
+         f"JOB = {identity!r}\nFILENAME = {'lecture-%03d-colab.json' % number!r}\n" + download),
+    ]
+    return dict(nbformat=4, nbformat_minor=5, metadata={"accelerator": "GPU"},
+                cells=[item for title, code in steps
+                       for item in (cell("markdown", title), cell("code", code))])
 
 
 def cell(kind: str, source: str) -> dict:
@@ -313,7 +384,10 @@ def quality(manifest: dict, equation_values: dict[str, str] | None = None) -> di
     low = []
     for equation in equations:
         key = equation.get("id", "")
-        result = latex_check(values.get(key, equation.get("latex", "")))
+        value = values.get(key, equation.get("latex", ""))
+        if value is None:
+            continue
+        result = latex_check(value)
         if not result["valid"]:
             invalid.append(dict(id=key, page=next((p["page"] for p in pages if equation in p.get("equations", [])), None), error=result["error"]))
         if equation.get("review") or equation.get("confidence", 1) < .8:
@@ -435,7 +509,10 @@ def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None,
         for equation in page.get("equations", []):
             key = equation.get("id", "")
             original = equation.get("latex", "")
-            replacement = equations.get(key, original).strip()
+            replacement = equations.get(key, original)
+            if replacement is None:
+                continue
+            replacement = replacement.strip()
             math_index = equation.get("math_index")
             for index, block in enumerate(blocks):
                 if (index not in replacements and (math_index is None or math_index == index)

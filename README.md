@@ -4,6 +4,8 @@ Book2Slides turns an approved chapter outline into an ordered set of lectures wi
 
 ## Book2Slides 3.0 — textbook-scale production
 
+On **Generate slides**, select an unfinished lecture in an existing course run and choose **Repair or move lecture to Colab**. If Book2Slides saved a rejected response, you can edit and validate its JSON locally. To generate the lecture with Qwen on a Colab GPU, export its notebook, upload it to Colab, and run the three cells. The notebook contains the selected lecture’s source passages. It uses temporary runtime storage and uploads no files automatically. Download its draft JSON and import it into the same lecture. Resume the course using its existing provider settings after importing as many individual lecture drafts as you want to use. Valid saved drafts are reused.
+
 For a long textbook, use **Import → Book mode · Segment textbook locally** (automatically suggested for a large reading when the previous method was local headings). Select the page range or entire book. This stage needs no API key and sends no text to a provider.
 
 - The planner preserves source IDs, pages, figures and equations, using chapter headings/file boundaries and bounded lecture units (target: 1,050 words, 20 blocks and 18 KB). It cannot split an indivisible source block; review oversized blocks and OCR warnings before generating. Chapter detection is heuristic; inspect the chapter/lecture sequence before approval.
@@ -26,11 +28,13 @@ Use the desktop project workflow to generate and review a complete course. Begin
 
 ### Mathematical PDF preparation with Colab
 
+To reopen a downloaded results ZIP, choose **Import Colab results** on the Import screen. Select the ZIP and its original PDF. Book2Slides verifies the PDF checksum and opens review using the range saved in the ZIP.
+
 With 3.0.1, export a fresh notebook for corrected page-level equation mapping and converter-specific checkpoints. To reopen a preparation session, select the same PDF and choose **Resume saved job** with its `.book2slides.json` file. The results ZIP must match the selected pages. Reviewed exports use separate asset folders beside their Markdown files.
 
 For a PDF whose equations do not extract cleanly, select the page range and choose **Prepare equations · Colab** before planning the outline. The preparation window creates a notebook and matching job sidecar tied to the PDF SHA-256 checksum. Upload the notebook to Colab and run its five numbered cells one at a time. If the upload fails verification, retry step 3 with the exact original PDF.
 
-The notebook processes 5–100 pages per batch (20 by default), saves a JSON checkpoint after each batch in `MyDrive/Book2Slides`, and reuses completed checkpoints after a Colab disconnect. **Marker** is the math/layout option; **PyMuPDF** is the fast fallback for text, previews, embedded images and tables. The notebook downloads a preparation ZIP when all selected pages are complete.
+Upload the PDF directly from your laptop in step 3. The notebook processes 5–100 pages per batch (20 by default) and stores checkpoints in temporary Colab storage. You can resume completed batches within the same runtime. A runtime reset clears these files. **Marker** handles math and layout, with **PyMuPDF** as the fast fallback for text, previews, embedded images and tables. Download the results ZIP before closing or resetting the runtime.
 
 Import that ZIP in the same Book2Slides window. Book2Slides verifies that it belongs to the selected PDF, rejects unsafe paths and missing or reordered pages, and lists detected equations beside the original page. Correct the LaTeX, then choose **Use reviewed source**. The resulting Markdown and `prepared-assets` folder become the input to the normal Book mode outline and slide workflow.
 

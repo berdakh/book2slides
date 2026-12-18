@@ -138,6 +138,66 @@ h2{margin:0}a{color:#00645f;font-weight:600;margin-right:1em}small{color:#356173
         print("After reviewing all lectures, repeat with --approve", token)
 
 
+def lecture_board(plan, number, minutes, glossary, preferences):
+    lesson = plan["lessons"][number - 1]
+    duration = minutes or lesson["estimated_seconds"] / 60
+    return dict(**preferences, status="draft", lesson=number, plan_revision=plan["revision"],
+                glossary=glossary, target_words=ceil(duration * plan["wpm"]))
+
+
+def transfer_context(chapter, outline, root, number):
+    plan = approved(chapter, outline)
+    settings = load(root / "settings.json")
+    if settings["plan"] != plan["revision"] or not 1 <= number <= len(plan["lessons"]):
+        raise ValueError("The selected lecture does not match the saved course.")
+    if settings["glossary"] != digest({}):
+        raise ValueError("Lecture transfer currently requires a course without a custom glossary.")
+    preferences = {"teaching": settings["teaching"]} if "teaching" in settings else {}
+    board = lecture_board(plan, number, settings["minutes"], {}, preferences)
+    data = lesson_data(plan, number)
+    identity = digest([settings, number])
+    return plan, board, data, identity
+
+
+def accept_lecture(chapter, outline, root, number, result, kind):
+    """Validate and save a missing course draft without contacting a provider."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        plan, board, data, identity = transfer_context(chapter, outline, root, number)
+        if not isinstance(result, dict):
+            raise ValueError("Expected a JSON object for this lecture.")
+        if kind == "colab":
+            if result.get("job") != identity or result.get("schema") != "book2slides-lecture-1":
+                raise ValueError("This Colab result belongs to another lecture or course.")
+            from b2s_colab import LECTURE_MODEL
+            _, _, _, groups, _ = ollama.brief_request(selection(board, plan, *data))
+            response = ollama.brief_response(result.get("result"), groups)
+            model = ollama.PREFIX + LECTURE_MODEL
+        elif kind == "pilot":
+            from b2s_draft import FIELDS
+            if (result.get("lesson") != number or result.get("plan_revision") != plan["revision"]
+                    or not isinstance(result.get("slides"), list)):
+                raise ValueError("This draft belongs to another lecture or outline.")
+            response = {"slides": [{key: row[key] for key in FIELDS} for row in result["slides"]]}
+            model = result["slides"][0]["model"] if result["slides"] else ""
+            if not ollama.local(model):
+                raise ValueError("Choose an Ollama draft for this lecture.")
+        else:
+            response = result
+            model = load(root / "settings.json")["model"]
+        if not model:
+            raise ValueError("This workflow requires a model-generated draft.")
+        path = root / "drafts" / f"lecture-{number:03}.json"
+        if path.exists():
+            raise ValueError("This lecture already has a completed draft.")
+        generate(SimpleNamespace(model=model, consent=None), board, plan, *data, imported=response)
+        save(path, board)
+        return path
+    finally:
+        os.close(fd)
+
+
 def execute(a, plan):
     design = Design.from_args(a)
     root = a.output
@@ -155,9 +215,7 @@ def execute(a, plan):
     jobs = []
     for i in range(1, len(plan["lessons"])+1):
         data = lesson_data(plan, i)
-        minutes = a.minutes or data[0]["estimated_seconds"]/60
-        board = dict(**preferences,status="draft", lesson=i, plan_revision=plan["revision"],
-                     glossary=glossary, target_words=ceil(minutes*plan["wpm"]))
+        board = lecture_board(plan, i, a.minutes, glossary, preferences)
         payload = selection(board, plan, *data)
         body, code = Cloud(a.model).request(slide_prompt(payload), payload) if cloud else (b"", None)
         jobs.append(dict(design=design,data=data, board=board, payload=payload, size=len(body), code=code,
@@ -206,7 +264,16 @@ def execute(a, plan):
         else:
             print(f"Drafting lecture {i}/{len(jobs)}", flush=True)
             args = SimpleNamespace(model=a.model, consent=job["code"])
-            generate(args, job["board"], plan, *job["data"])
+            replies = []
+            try:
+                generate(args, job["board"], plan, *job["data"], capture=replies.append)
+            except ValueError as exc:
+                if replies:
+                    rejected = root / "rejected" / path.name
+                    rejected.parent.mkdir(exist_ok=True)
+                    atomic(rejected, encode(dict(lecture=i, revision=plan["revision"],
+                                                  model=a.model, response=replies[-1])))
+                raise ValueError(f"Lecture {i}: {exc}") from exc
             save(path, job["board"])
         progress(root, "Drafting", i, len(jobs))
     token = digest([scope, design.metadata, [digest(j["board"]) for j in jobs]])

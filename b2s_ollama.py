@@ -192,7 +192,7 @@ def generate(model,prompt,selection):
     return chat(model[len(PREFIX):],prompt,content,schema(selection))
 
 
-def brief(model,selection):
+def brief_request(selection):
     """Use a fixed source partition for short lectures to reduce local decoding work."""
     passages = selection["passages"]
     replacement = selection.get("replace")
@@ -249,14 +249,25 @@ def brief(model,selection):
     if not (narration_only and selection.get("grounded_revision")):
         prompt += " "+SPOKEN
     text = json.dumps(payload,ensure_ascii=False)
+    return prompt, text, spec, groups, replacement if narration_only else None
+
+
+def brief(model,selection):
+    prompt, text, spec, groups, narration_only = brief_request(selection)
     result = chat(model[len(PREFIX):],prompt,text,spec)
+    return brief_response(result, groups, narration_only)
+
+
+def brief_response(result, groups, narration_only=False):
+    if not isinstance(result, dict):
+        raise ValueError("Malformed local slide draft.")
     if set(result)!=set(groups):
         raise ValueError("Incomplete local slide draft.")
     slides = []
     for key,(ids,visuals) in groups.items():
         slide = result[key]
         if narration_only and isinstance(slide,dict) and set(slide)=={"notes"}:
-            slide = dict(slide,title=replacement["title"],body=replacement["body"])
+            slide = dict(slide,title=narration_only["title"],body=narration_only["body"])
         if not isinstance(slide,dict) or set(slide)!={"title","body","notes"}:
             raise ValueError("Invalid local slide fields.")
         slide = {k:v.strip() if isinstance(v,str) else v for k,v in slide.items()}
