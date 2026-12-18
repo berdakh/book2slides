@@ -45,6 +45,72 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.w.stage,stage)
         self.assertTrue(self.w.next.isEnabled())
 
+    def test_colab_chapter_exports_while_the_rest_of_the_book_is_blocked(self):
+        import json
+        from io import BytesIO
+        from PIL import Image
+        from b2s_reader import read
+        from book2slides import export
+        import pymupdf
+        from zipfile import ZipFile
+        from b2s_colab import configuration
+        from b2s_prep_gui import Preparation
+
+        pdf = self.w.parent_dir / "math.pdf"
+        archive = pdf.with_suffix(".zip")
+        with pymupdf.open() as doc:
+            for _ in range(3):
+                doc.new_page()
+            doc.set_toc([[1, "Matrix multiplication", 1], [1, "Eigenvalues", 3]])
+            doc.save(pdf)
+        manifest = dict(configuration(pdf, 1, 3), pages=[
+            dict(page=1, markdown="Multiply the rows of the first matrix by the columns of the second."
+                 "\n\n$$C_{ij}=\\sum_k A_{ik}B_{kj}$$",
+                 figures=[dict(path="batch/matrix.png", caption="Matrix product")]),
+            dict(page=2, markdown="The inner dimensions must agree."),
+            dict(page=3, markdown="", figures=[dict(path="batch/eigenvalues.png")]),
+        ])
+        graphic = BytesIO()
+        Image.new("RGB", (240, 160), "#24506d").save(graphic, format="PNG")
+        with ZipFile(archive, "w") as bundle:
+            bundle.writestr("manifest.json", json.dumps(manifest))
+            bundle.writestr("batch/matrix.png", graphic.getvalue())
+            bundle.writestr("batch/eigenvalues.png", b"out-of-scope fixture")
+        dialog = Preparation(self.w, pdf)
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.load_archive(archive))
+        self.assertFalse(dialog.save.isEnabled())
+        dialog.review_scope.setCurrentIndex(1)
+        self.assertEqual(dialog.review_range(), (1, 2))
+        self.assertTrue(dialog.save.isEnabled())
+        target = pdf.with_suffix(".md")
+        with patch.object(gui.QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+            dialog.save.click()
+        output = target.read_text()
+        self.assertTrue(output.startswith("# Matrix multiplication"))
+        self.assertIn(r"C_{ij}=\sum_k A_{ik}B_{kj}", output)
+        self.assertNotIn("PDF page 3", output)
+        assets = next(target.parent.glob("prepared-assets-*"))
+        self.assertTrue((assets / "batch/matrix.png").is_file())
+        self.assertFalse((assets / "batch/eigenvalues.png").exists())
+        blocks = read(target)
+        equation, = [math["source"].strip() for block in blocks for math in block.math]
+        figure, = [entry for block in blocks for entry in block.figures]
+        storyboard = target.with_suffix(".json")
+        storyboard.write_text(json.dumps([
+            dict(title="Matrix multiplication", body="Multiply rows by columns.",
+                 notes="Take a row from the left matrix and a column from the right matrix.",
+                 equation=equation),
+            dict(title="Matching dimensions", body="The inner dimensions must agree.",
+                 notes="The number of columns on the left equals the number of rows on the right.",
+                 figure=f"{assets.name}/batch/matrix.png"),
+        ]), encoding="utf8")
+        self.assertTrue(figure)
+        deck = target.parent / "preview"
+        export(storyboard, deck)
+        self.assertTrue((deck / "lecture.pptx").is_file())
+        self.assertIn("Equation PNG · source retained", (deck / "qa.md").read_text())
+
     def test_colab_auto_repair_and_bulk_approval_keep_unresolved_blockers(self):
         import json
         import pymupdf

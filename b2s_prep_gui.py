@@ -21,6 +21,7 @@ class Preparation(QDialog):
         self.pdf = Path(pdf)
         with document(self.pdf) as doc:
             self.page_count = len(doc)
+            self.bookmarks = doc.get_toc()
         self.first_page = max(1, first)
         self.last_page = min(last or self.page_count, self.page_count)
         self.manifest = None
@@ -85,6 +86,21 @@ class Preparation(QDialog):
         self.gate = QLabel("Quality gate · waiting for preparation results")
         self.gate.setWordWrap(True); self.gate.setObjectName("muted")
         layout.addWidget(self.gate)
+        scope = QHBoxLayout()
+        scope.addWidget(QLabel("Review scope"))
+        self.review_scope = QComboBox()
+        self.review_scope.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.review_scope.setMinimumContentsLength(30)
+        self.review_scope.setEnabled(False)
+        scope.addWidget(self.review_scope, 1)
+        self.review_first, self.review_last = QSpinBox(), QSpinBox()
+        for name, control in (("From", self.review_first), ("To", self.review_last)):
+            control.setAccessibleName(f"{name} PDF page in review scope")
+            control.setEnabled(False)
+            scope.addWidget(control)
+            control.valueChanged.connect(self.refresh_gate)
+        self.review_scope.currentIndexChanged.connect(self.change_review_scope)
+        layout.addLayout(scope)
         review_actions = QHBoxLayout()
         self.auto_repair = QPushButton("Auto-repair results")
         self.auto_repair.setEnabled(False)
@@ -182,6 +198,7 @@ class Preparation(QDialog):
             self.manifest = manifest
             self.page_reviews.clear()
             self.archive = Path(path)
+            self.configure_review_scope(manifest)
             if self.job_file and self.job_file.exists():
                 colab.update_job(self.job_file,"results_imported",results=path)
             self.equation_rows = []
@@ -205,6 +222,52 @@ class Preparation(QDialog):
         except (OSError, ValueError, KeyError, BadZipFile) as exc:
             QMessageBox.warning(self, "Book2Slides", str(exc))
             return False
+
+    def configure_review_scope(self, manifest):
+        first, last = manifest["first_page"], manifest["last_page"]
+        self.review_scope.blockSignals(True)
+        self.review_scope.clear()
+        self.review_scope.addItem("All imported pages", ("all", first, last))
+        for title, start, end in colab.chapter_ranges(self.bookmarks, first, last, self.page_count):
+            self.review_scope.addItem(f"{title} · pages {start}–{end}", (title, start, end))
+        self.review_scope.addItem("Custom page range", ("custom", first, last))
+        self.review_scope.blockSignals(False)
+        self.review_scope.setEnabled(True)
+        for control in (self.review_first, self.review_last):
+            control.blockSignals(True)
+            control.setRange(first, last)
+            control.blockSignals(False)
+            control.setEnabled(False)
+        # Signals are enabled for user changes, after equation rows are rebuilt.
+        self.set_review_bounds(first, last)
+
+    def set_review_bounds(self, first, last):
+        for control, value in ((self.review_first, first), (self.review_last, last)):
+            control.blockSignals(True)
+            control.setValue(value)
+            control.blockSignals(False)
+
+    def change_review_scope(self):
+        selection = self.review_scope.currentData()
+        if not selection or not self.manifest:
+            return
+        _, first, last = selection
+        self.set_review_bounds(first, last)
+        custom = self.review_scope.currentIndex() == self.review_scope.count() - 1
+        self.review_first.setEnabled(custom)
+        self.review_last.setEnabled(custom)
+        self.refresh_gate()
+        row = self.list.currentItem()
+        if row is None or row.isHidden():
+            index = next((i for i in range(self.list.count())
+                          if not self.list.item(i).isHidden()), -1)
+            self.list.setCurrentRow(index)
+            if index == -1:
+                self.show_page(first)
+
+    def review_range(self):
+        first, last = self.review_first.value(), self.review_last.value()
+        return (first, last) if first <= last else None
 
     def selected_range(self):
         return self.first.value(), self.last.value()
@@ -243,6 +306,9 @@ class Preparation(QDialog):
             self.review_pages.setEnabled(False)
             self.auto_repair.setEnabled(False)
             self.approve_all.setEnabled(False)
+            self.review_scope.setEnabled(False)
+            self.review_first.setEnabled(False)
+            self.review_last.setEnabled(False)
             self.archive = None
             self.equation_rows.clear()
             self.list.clear()
@@ -288,8 +354,9 @@ class Preparation(QDialog):
             return
         self.page_reviews.update(repairs)
         code = 0
+        first, last = self.review_range()
         for row in self.equation_rows:
-            if (not row.get("edited") and not row.get("dismissed") and not row.get("approved")
+            if (first <= row["page"] <= last and not row.get("edited") and not row.get("dismissed") and not row.get("approved")
                     and colab.obvious_code(row["value"])):
                 row["dismissed"] = True
                 code += 1
@@ -318,7 +385,7 @@ class Preparation(QDialog):
         self.refresh_gate()
 
     def review_page_text(self):
-        report = colab.quality(self.manifest, self.equation_values())
+        report = colab.quality(colab.restrict_pages(self.manifest, self.review_range()), self.equation_values())
         pages = sorted(report["blank"] + report["missing"])
         if not pages:
             return
@@ -470,12 +537,22 @@ class Preparation(QDialog):
     def review_report(self):
         manifest, accepted = colab.apply_page_reviews(self.manifest, self.page_reviews)
         approved = {row["id"] for row in self.equation_rows if row.get("approved")}
+        manifest = colab.restrict_pages(manifest, self.review_range())
         return colab.quality(manifest, self.equation_values(), accepted_blank=accepted,
                              approved_equations=approved)
 
     def refresh_gate(self):
         if not self.manifest:
             return
+        bounds = self.review_range()
+        if bounds is None:
+            self.save.setEnabled(False)
+            self.auto_repair.setEnabled(False)
+            self.approve_all.setEnabled(False)
+            self.review_pages.setEnabled(False)
+            self.gate.setText("Choose an end page on or after the start page.")
+            return
+        first, last = bounds
         report = self.review_report()
         invalid = {entry["id"] for entry in report["invalid"]}
         for index, row in enumerate(self.equation_rows):
@@ -484,11 +561,15 @@ class Preparation(QDialog):
             if row.get("approved") and not marker:
                 marker = "Approved · "
             item.setText(f"{marker}Page {row['page']} · {row['value'][:42] or 'Empty equation'}")
-            item.setHidden(self.invalid_only.isChecked() and row["id"] not in invalid)
+            item.setHidden(not first <= row["page"] <= last or
+                           (self.invalid_only.isChecked() and row["id"] not in invalid))
         self.save.setEnabled(report["ready"])
+        all_pages = (first, last) == (self.manifest["first_page"], self.manifest["last_page"])
+        self.save.setText("Use reviewed source" if all_pages else "Use selected pages")
         self.auto_repair.setEnabled(True)
         self.approve_all.setEnabled(bool(self.approvable_ids(report)))
-        self.review_pages.setEnabled(bool(report["blank"] or report["missing"] or self.page_reviews))
+        self.review_pages.setEnabled(bool(report["blank"] or report["missing"] or
+                                          any(first <= page <= last for page in self.page_reviews)))
         state="READY" if report["ready"] else "BLOCKED"
         self.gate.setText(f'Quality gate · {state} · score {report["score"]}/100 · '
                           f'{report["pages"]}/{report["expected"]} pages · '
@@ -527,23 +608,29 @@ class Preparation(QDialog):
                             f'4  Equations  {mark(values["equations_approved"])}')
 
     def finish(self):
-        if not self.manifest:
+        if not self.manifest or self.review_range() is None:
             return
         report = self.review_report()
         if not report["ready"]:
             QMessageBox.warning(self,"Book2Slides","Preparation is blocked. Resolve missing pages, blank pages and malformed LaTeX first.")
             return
+        page_range = self.review_range()
+        subset = page_range != (self.manifest["first_page"], self.manifest["last_page"])
+        suffix = f"-pages-{page_range[0]}-{page_range[1]}-prepared.md" if subset else "-prepared.md"
+        selection = self.review_scope.currentData()
+        title = selection[0] if self.review_scope.currentIndex() not in (0, self.review_scope.count()-1) else None
         path = QFileDialog.getSaveFileName(self, "Save reviewed source",
-            str(self.pdf.with_name(self.pdf.stem + "-prepared.md")), "Markdown (*.md)")[0]
+            str(self.pdf.with_name(self.pdf.stem + suffix)), "Markdown (*.md)")[0]
         if not path:
             return
         try:
             values = self.equation_values()
             target = Path(path)
             colab.export_reviewed(self.archive, self.pdf, target, values,
-                                  self.selected_range(), self.saved_job(), page_reviews=self.page_reviews)
+                                  (self.manifest["first_page"], self.manifest["last_page"]), self.saved_job(),
+                                  page_reviews=self.page_reviews, page_range=page_range, title=title)
             self.prepared_source = target
-            if self.job_file and self.job_file.exists():
+            if not subset and self.job_file and self.job_file.exists():
                 colab.update_job(self.job_file,"equations_approved",reviewed_source=target)
             self.update_stages()
             self.accept()
