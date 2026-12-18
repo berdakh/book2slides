@@ -37,6 +37,8 @@ def safe_error(error):
     narration = re.search(r"(?:Lecture \d+: )?(?:Duplicate|Non-spoken) narration on slide \d+(?: \(matches slide \d+\))?", error)
     if narration:
         return narration[0]
+    lecture = re.search(r"\bLecture (\d+):", error)
+    prefix = f"Lecture {lecture[1]}: " if lecture else ""
     for phrase in ("Choose a local Ollama model tag","Invalid Ollama model list","Ollama response too large",
                    "Select a text generation model","Incomplete local slide draft","Invalid local slide fields",
                    "Worker could not start","Worker terminated","Cannot reach Ollama","Ollama timed out","Model is not installed locally",
@@ -45,13 +47,17 @@ def safe_error(error):
                    "Expected a lessons array","Unknown or duplicate source ID in lesson","Malformed lesson",
                    "Unsupported number in lesson","Missing source","Outline does not cover all selected blocks","No selectable text",
                    "Malformed slide response","Unsupported numeric literal","Duplicate or non-spoken notes",
+                   "Unexpected or missing fields on slide","Invalid slide metadata",
+                   "Invalid sources or review flags","Unknown or uncited visual",
+                   "Missing or invalid title, body or notes","Expected an opening and a closing slide",
+                   "Slides must cover all lesson source IDs",
                    "Shorten the title or body","Invalid slide schema","Source changed","Markdown parsing failed",
                    "Invalid cloud response","Claude reached the output token limit","Claude returned incomplete or invalid JSON","Cloud request failed",
                    "Set ANTHROPIC_API_KEY","Set OPENAI_API_KEY","Course settings changed",
                    "Permission denied","No space left on device","No such file or directory",
                    "timed out","Connection refused","ModuleNotFoundError","ImportError"):
         if phrase in error:
-            return phrase
+            return prefix + phrase
     name = re.search(r"(?m)^([A-Za-z]{1,32}(?:Error|Exception)):",error)
     return name[1] if name else "Unclassified error (details omitted for privacy)"
 

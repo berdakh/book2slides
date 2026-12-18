@@ -253,7 +253,8 @@ def slide_prompt(payload):
     return PROMPT+("\n"+payload["teaching"] if payload.get("teaching") else "")
 
 
-def generate(a, board, plan, lesson, blocks, visuals, target=None):
+def generate(a, board, plan, lesson, blocks, visuals, target=None, *,
+             imported=None, capture=None):
     if a.model is not None:
         if not a.model.strip():
             raise ValueError("Model name is required")
@@ -275,10 +276,14 @@ def generate(a, board, plan, lesson, blocks, visuals, target=None):
             prompt += """ For this revision return exactly one slide in slides.
 Replace only the indicated position, preserving all its citations. Use the
 target length for that slide. Ignore full-deck coverage and minimum count."""
-        if ollama.local(a.model):
+        if imported is not None:
+            response = imported
+        elif ollama.local(a.model):
             response = ollama.generate(a.model,prompt,payload)
         else:
             response = Cloud(a.model).generate(prompt, payload, a.consent)
+        if capture is not None and response is not None:
+            capture(response)
         if response is None and a.consent is None:
             return None
         if not isinstance(response, dict) or set(response) != {"slides"}:

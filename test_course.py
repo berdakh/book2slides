@@ -40,6 +40,50 @@ class CourseTests(unittest.TestCase):
     def manifest(self):
         return draft.load(self.out / "course.json")
 
+    @patch.dict("os.environ", OPENAI_API_KEY="test")
+    @patch("b2s_plan.post")
+    def test_repair_rejected_response_without_provider_call(self, post):
+        args = ["--model", "gpt-4o-mini"]
+        consent = self.cli(*args)
+        rows = draft.fixture(self.plan["lessons"][0]["source_ids"])
+        invalid = [dict(rows[0], notes="[pause]"), *rows[1:]]
+        post.return_value = json.dumps({"choices": [{"message": {
+            "content": json.dumps({"slides": invalid})}}]})
+        with self.assertRaises(SystemExit):
+            self.cli(*args, "--consent", consent)
+        rejected = draft.load(self.out / "rejected/lecture-001.json")
+        self.assertEqual(rejected["response"]["slides"][0]["notes"], "[pause]")
+        course.accept_lecture(self.chapter, self.path, self.out, 1,
+                              {"slides": rows}, "repair")
+        post.assert_called_once()
+        self.assertTrue((self.out / "drafts/lecture-001.json").is_file())
+
+    def test_colab_lecture_import_is_bound_to_course_and_validates_locally(self):
+        from b2s_colab import lecture_notebook
+        from b2s_ollama import brief_request
+        self.cli("--fixture")
+        dest = self.out / "drafts/lecture-002.json"
+        dest.unlink()
+        approved, board, data, identity = course.transfer_context(self.chapter, self.path, self.out, 2)
+        selection = draft.selection(board, approved, *data)
+        notebook = lecture_notebook(selection, identity, 2)
+        for entry in notebook["cells"]:
+            if entry["cell_type"] == "code":
+                compile("".join(entry["source"]), "colab-cell", "exec")
+        _, _, _, groups, _ = brief_request(selection)
+        response = {key: dict(title=f"Example {chr(65+i)}", body="Explore the idea.",
+                              notes=f"Let us examine example {chr(65+i)} together.")
+                    for i, key in enumerate(groups)}
+        result = dict(schema="book2slides-lecture-1", job="wrong", result=response)
+        with self.assertRaisesRegex(ValueError, "another lecture"):
+            course.accept_lecture(self.chapter, self.path, self.out, 2, result, "colab")
+        result["job"] = identity
+        first = self.out / "drafts/lecture-001.json"
+        before = first.read_bytes()
+        course.accept_lecture(self.chapter, self.path, self.out, 2, result, "colab")
+        self.assertEqual(first.read_bytes(), before)
+        self.assertTrue(draft.load(dest)["slides"][0]["model"].startswith("ollama/"))
+
     @patch("b2s_plan.post", side_effect=AssertionError)
     def test_order_isolation(self, post):
         token = self.cli("--fixture")

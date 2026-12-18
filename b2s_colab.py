@@ -11,6 +11,7 @@ import uuid
 SCHEMA = "book2slides-prep-1"
 COLAB_URL = "https://colab.research.google.com/"
 BACKENDS = ("pymupdf", "marker")
+LECTURE_MODEL = "qwen2.5:3b-instruct-q4_K_M"
 DISPLAY_MATH = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]", re.S)
 
 
@@ -230,6 +231,76 @@ files.download(str(archive))
                             "Run the numbered cells one at a time, from top to bottom.")]+[
                 item for instructions, code in steps
                 for item in (cell("markdown", instructions), cell("code", code))]}
+
+
+def lecture_notebook(selection, identity, number):
+    """Build a single-lecture notebook using the same structured Qwen request as local Ollama."""
+    from b2s_ollama import brief_request
+    if len(json.dumps(selection, ensure_ascii=False, separators=(",", ":")).encode()) > 18000:
+        raise ValueError("This lecture exceeds the local Qwen request limit. Split the source into smaller lessons.")
+    prompt, content, schema, _, _ = brief_request(selection)
+    request = dict(model=LECTURE_MODEL, stream=False, format=schema,
+                   messages=[dict(role="system", content=prompt), dict(role="user", content=content)],
+                   options=dict(temperature=0, num_ctx=8192, num_predict=3200))
+    setup = """import os, shutil, subprocess, time, urllib.request
+from pathlib import Path
+from google.colab import files
+subprocess.run(['nvidia-smi', '-L'], check=True)
+if not shutil.which('ollama'):
+    installer = Path('/tmp/book2slides-install-ollama.sh')
+    urllib.request.urlretrieve('https://ollama.com/install.sh', installer)
+    subprocess.run(['sh', str(installer)], check=True)
+env = dict(os.environ, OLLAMA_NO_CLOUD='1', OLLAMA_HOST='127.0.0.1:11434')
+base = 'http://127.0.0.1:11434'
+try:
+    urllib.request.urlopen(base + '/api/version', timeout=2).close()
+except OSError:
+    with open('/tmp/book2slides-ollama.log', 'w') as log:
+        service = subprocess.Popen(['ollama', 'serve'], env=env, stdout=log, stderr=log)
+    for attempt in range(30):
+        try:
+            urllib.request.urlopen(base + '/api/version', timeout=2).close()
+            break
+        except OSError:
+            if service.poll() is not None or attempt == 29:
+                raise RuntimeError('Ollama did not start. See /tmp/book2slides-ollama.log.')
+            time.sleep(1)
+subprocess.run(['ollama', 'pull', MODEL], env=env, check=True)
+print('Model ready. Run step 2.')
+"""
+    run = """import json
+draft_result = None
+request = urllib.request.Request(base + '/api/chat', data=json.dumps(PAYLOAD).encode(),
+                                 headers={'Content-Type': 'application/json'})
+print('Generating slides and speaker notes…')
+with urllib.request.urlopen(request, timeout=600) as response:
+    reply = json.load(response)
+if reply.get('done') is not True or reply.get('done_reason') == 'length':
+    raise RuntimeError('The model did not complete the lecture.')
+draft_result = json.loads(reply['message']['content'])
+if not isinstance(draft_result, dict) or set(draft_result) != set(PAYLOAD['format']['properties']):
+    draft_result = None
+    raise RuntimeError('The model did not return every requested slide.')
+print(f'Generated {len(draft_result)} slides. Run step 3.')
+"""
+    download = """if globals().get('draft_result') is None:
+    raise RuntimeError('Finish step 2 first.')
+output = Path(FILENAME)
+output.write_text(json.dumps({'schema': 'book2slides-lecture-1', 'job': JOB,
+                              'result': draft_result}, ensure_ascii=False), encoding='utf8')
+files.download(str(output))
+"""
+    steps = [
+        ("## 1. Start the GPU and install Qwen\nSelect a GPU in **Runtime → Change runtime type**, then run this cell.",
+         f"MODEL = {LECTURE_MODEL!r}\n" + setup),
+        ("## 2. Generate one lecture\nRun this cell. The approved passages for this lecture are embedded in this notebook.",
+         f"PAYLOAD = {request!r}\n" + run),
+        ("## 3. Download the draft\nSave the JSON file and import it into the same lecture in Book2Slides.",
+         f"JOB = {identity!r}\nFILENAME = {'lecture-%03d-colab.json' % number!r}\n" + download),
+    ]
+    return dict(nbformat=4, nbformat_minor=5, metadata={"accelerator": "GPU"},
+                cells=[item for title, code in steps
+                       for item in (cell("markdown", title), cell("code", code))])
 
 
 def cell(kind: str, source: str) -> dict:

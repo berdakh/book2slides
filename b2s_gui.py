@@ -1454,9 +1454,94 @@ class Studio(QMainWindow):
             summary.addItem(f"{i:02}    {lesson['title']}\n        {len(lesson['source_ids'])} source blocks")
         summary.setCurrentRow(0)
         right.addWidget(summary,1)
+        if frozen:
+            right.addWidget(button("Repair or move lecture to Colab",
+                                   lambda: self.lecture_recovery(summary.currentRow()+1)))
         right.addWidget(label("Each lecture gets editable slides, native speaker notes and a source-linked review.","muted",True))
         self.proceed("Resume generation  →" if frozen else "Generate slides  →",self.generate,
                      "Existing drafts will be reused." if frozen else "Review every lecture before PowerPoint export.")
+
+    def lecture_recovery(self, number):
+        from b2s_colab import COLAB_URL, lecture_notebook
+        from b2s_course import accept_lecture, transfer_context
+        from b2s_draft import selection
+
+        source = Path(self.data["source"])
+        outline = self.root / "approved.json"
+        course = self.root / "course"
+        try:
+            plan, board, data, identity = transfer_context(source, outline, course, number)
+            if (course / "drafts" / f"lecture-{number:03}.json").exists():
+                raise ValueError("This lecture is already saved. Select an unfinished lecture.")
+        except (OSError, ValueError, KeyError) as exc:
+            self.problem(str(exc))
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Recover lecture {number}")
+        dialog.resize(730, 500)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label(data[0]["title"], "section", True))
+        layout.addWidget(label("The Colab notebook contains this lecture’s source passages. "
+                               "Upload it only if you want Google Colab to process that text.", "muted", True))
+        row = box(layout, horizontal=True)
+        feedback = label("", "muted", True)
+
+        def export():
+            name, _ = QFileDialog.getSaveFileName(dialog, "Save lecture notebook",
+                str(self.root / f"lecture-{number:03}-colab.ipynb"), "Notebook (*.ipynb)")
+            if name:
+                try:
+                    notebook = lecture_notebook(selection(board, plan, *data), identity, number)
+                    Path(name).write_text(encode(notebook), encoding="utf8")
+                    feedback.setText("Notebook saved. Upload it to Colab and run the three cells in order.")
+                except (OSError, ValueError, KeyError) as exc:
+                    feedback.setText(str(exc))
+
+        def accept(result, kind):
+            try:
+                accept_lecture(source, outline, course, number, result, kind)
+            except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+                feedback.setText(str(exc))
+                return
+            dialog.accept()
+            self.status.setText(f"Lecture {number} saved. Resume generation to continue with remaining drafts.")
+
+        def import_result():
+            name, _ = QFileDialog.getOpenFileName(dialog, "Import a lecture draft",
+                str(self.root), "Lecture JSON (*.json)")
+            if name:
+                try:
+                    result = load(Path(name))
+                    kind = "pilot" if isinstance(result, dict) and "plan_revision" in result else "colab"
+                    accept(result, kind)
+                except (OSError, ValueError) as exc:
+                    feedback.setText(str(exc))
+
+        row.addWidget(button("Export Colab notebook", export))
+        row.addWidget(button("Open Colab", lambda: QDesktopServices.openUrl(QUrl(COLAB_URL))))
+        row.addWidget(button("Import lecture draft", import_result))
+        rejected = course / "rejected" / f"lecture-{number:03}.json"
+        if rejected.is_file():
+            try:
+                saved = load(rejected)
+                if saved["revision"] != plan["revision"] or saved["lecture"] != number:
+                    raise ValueError("Saved response is for another outline or lecture.")
+                layout.addWidget(label("Edit the rejected response and validate it locally.", "muted", True))
+                editor = QPlainTextEdit(encode(saved["response"]))
+                layout.addWidget(editor, 1)
+
+                def repair():
+                    try:
+                        accept(json.loads(editor.toPlainText()), "repair")
+                    except ValueError as exc:
+                        feedback.setText(str(exc))
+
+                layout.addWidget(button("Validate and save repair", repair, "main"))
+            except (OSError, ValueError, KeyError) as exc:
+                feedback.setText(str(exc))
+        layout.addWidget(feedback)
+        dialog.exec()
 
     def provider_hint(self,changed=False):
         provider = self.provider.currentData()

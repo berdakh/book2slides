@@ -4,6 +4,8 @@ Book2Slides turns an approved chapter outline into an ordered set of lectures wi
 
 ## Book2Slides 3.0 — textbook-scale production
 
+On **Generate slides**, select an unfinished lecture in an existing course run and choose **Repair or move lecture to Colab**. If Book2Slides saved a rejected response, you can edit and validate its JSON locally. To generate the lecture with Qwen on a Colab GPU, export its notebook, upload it to Colab, and run the three cells. The notebook contains the selected lecture’s source passages. It uses temporary runtime storage and uploads no files automatically. Download its draft JSON and import it into the same lecture. Resume the course using its existing provider settings after importing as many individual lecture drafts as you want to use. Valid saved drafts are reused.
+
 For a long textbook, use **Import → Book mode · Segment textbook locally** (automatically suggested for a large reading when the previous method was local headings). Select the page range or entire book. This stage needs no API key and sends no text to a provider.
 
 - The planner preserves source IDs, pages, figures and equations, using chapter headings/file boundaries and bounded lecture units (target: 1,050 words, 20 blocks and 18 KB). It cannot split an indivisible source block; review oversized blocks and OCR warnings before generating. Chapter detection is heuristic; inspect the chapter/lecture sequence before approval.
