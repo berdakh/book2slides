@@ -121,6 +121,11 @@ Agent Studio supplies the calculation to the agents when it finds one valid mark
 
 ## Video production in 2.3
 
+### One-command PDF-to-video setup on Linux
+
+After cloning Book2Slides, run `bash install-video-workflow.sh` on Ubuntu or Pop!_OS amd64. It reuses an existing SlideStudio 2.2.0 runtime or calls SlideStudio’s own installer on a fresh machine. Both private repositories require GitHub access. The setup installs Kokoro through SlideStudio’s model installer and checks the Book2Slides connection. Use `--with-pointer` to add MiniLM, or `--no-launch` to verify setup without opening Book2Slides. Initial setup requires internet access.
+
+
 Book2Slides can produce narrated lectures locally through an existing [SlideStudio Professional](https://github.com/berdakh/slidestudio) installation. This optional integration targets SlideStudio 2.2 on Linux. SlideStudio keeps its own Python and model files. Book2Slides does not install or patch it.
 
 1. Launch SlideStudio once after installation and install **Kokoro** in its model manager. Install **MiniLM** for pointer tracking and zoom. Make sure FFmpeg, ffprobe and LibreOffice Impress are available. Close SlideStudio if you want to free memory.
