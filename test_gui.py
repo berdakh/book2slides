@@ -11,7 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 if importlib.util.find_spec("PySide6"):
     import b2s_gui as gui
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QSettings, QTimer
     from PySide6.QtWidgets import QApplication, QCheckBox, QPlainTextEdit
 else:
     gui = None
@@ -24,7 +24,8 @@ class DesktopTests(unittest.TestCase):
         self.errors = []
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.w = gui.Studio()
+        self.settings_path = str(Path(temp.name) / "settings.ini")
+        self.w = gui.Studio(session_settings=QSettings(self.settings_path, QSettings.IniFormat))
         self.w.problem = lambda text:self.errors.append(str(text))
         self.w.parent_dir = Path(temp.name)
         self.w.resize(1024,720)
@@ -43,6 +44,38 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.errors,[])
         self.assertEqual(self.w.stage,stage)
         self.assertTrue(self.w.next.isEnabled())
+
+    def test_recent_projects_and_directories_survive_reopening(self):
+        w = self.w
+        location = w.parent_dir / "courses"
+        location.mkdir()
+        with patch.object(gui.QFileDialog, "getExistingDirectory", return_value=str(location)):
+            w.choose_parent()
+        source = gui.sample()
+        with patch.object(gui.QFileDialog, "getOpenFileName", return_value=(str(source), "")), \
+                patch.object(w, "inspect"):
+            w.browse()
+        downloads = location / "downloads"
+        downloads.mkdir()
+        with patch.object(gui.QFileDialog, "getOpenFileName",
+                          side_effect=[(str(downloads / "results.zip"), ""), ("", "")]):
+            w.import_colab_results()
+        w.next.click()
+        self.wait(1)
+        project = w.root / "project.b2s"
+        w.session_settings.sync()
+
+        reopened = gui.Studio(session_settings=QSettings(self.settings_path, QSettings.IniFormat))
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.parent_dir, location)
+        self.assertEqual(reopened.last_directory("source"), source.resolve().parent)
+        self.assertEqual(reopened.last_directory("colab_results"), downloads)
+        self.assertEqual(reopened.last_directory("project"), project.parent)
+        reopened.refresh_recent_projects()
+        reopened.recent_menu.actions()[0].trigger()
+        self.assertEqual(reopened.root, project.parent)
+        self.assertEqual(reopened.stage, 1)
+        self.assertEqual(reopened.recent_projects(), [project])
 
     def test_outline_and_cloud_cancel(self):
         self.w.next.click()
