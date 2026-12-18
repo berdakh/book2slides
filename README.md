@@ -121,6 +121,21 @@ Agent Studio supplies the calculation to the agents when it finds one valid mark
 
 ## Video production in 2.3
 
+### Standalone video in Book2Slides
+
+On Ubuntu or Pop!_OS, run `./install.sh --with-video` to install the optional
+Kokoro runtime and verified voice files in Book2Slides’ own environment and
+user data directory. The setup downloads the models once. SlideStudio is
+optional for this workflow.
+
+Import a PDF, approve the outline, generate the slides and speaker notes,
+then publish the course. On **Export**, select a lecture and click
+**Generate selected video in Book2Slides**. Choose an English Kokoro voice
+and 720p or 1080p. Each take contains a narrated MP4 with a selectable
+caption track, a separate SRT and a transcript. SlideStudio remains
+available for its timeline, pointer motion and animated diagrams.
+
+
 ### One-command PDF-to-video setup on Linux
 
 After cloning Book2Slides, run `bash install-video-workflow.sh` on Ubuntu or Pop!_OS amd64. It reuses an existing SlideStudio 2.2.0 runtime or calls SlideStudio’s own installer on a fresh machine. Both private repositories require GitHub access. The setup installs Kokoro through SlideStudio’s model installer and checks the Book2Slides connection. Use `--with-pointer` to add MiniLM, or `--no-launch` to verify setup without opening Book2Slides. Initial setup requires internet access.

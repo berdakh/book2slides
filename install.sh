@@ -4,9 +4,10 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: ./install.sh [--no-launch] [--skip-apt]
+Usage: ./install.sh [--no-launch] [--skip-apt] [--with-video]
   --no-launch  Install and check the app without opening a desktop window.
   --skip-apt   Use existing Linux dependencies without running sudo or apt.
+  --with-video Install standalone Kokoro narration and FFmpeg support.
   --help       Show this message.
 Set BOOK2SLIDES_PYTHON to choose a Python 3.10+ executable for a new environment.
 EOF
@@ -15,10 +16,12 @@ fail() { printf 'Book2Slides installation failed. %s\n' "$*" >&2; exit 1; }
 
 launch=yes
 apt=yes
+video=no
 for arg in "$@"; do
     case "$arg" in
         --no-launch) launch=no ;;
         --skip-apt) apt=no ;;
+        --with-video) video=yes ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; fail "Unknown option $arg" ;;
     esac
@@ -36,6 +39,7 @@ if [[ $apt == yes ]]; then
         libreoffice-impress poppler-utils fonts-dejavu-core libgl1 libegl1 libxkbcommon-x11-0
         libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0
         libxcb-render-util0 libxcb-shape0 libxcb-xkb1 libxcb-randr0 libxcb-xfixes0)
+    if [[ $video == yes ]]; then packages+=(ffmpeg); fi
     missing=()
     for package in "${packages[@]}"; do
         if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true) != installed ]]; then
@@ -67,7 +71,13 @@ fi
 export PATH="$envdir/bin:$PATH"
 export PIP_DISABLE_PIP_VERSION_CHECK=1
 "$py" -m pip install --upgrade pip setuptools wheel
-"$py" -m pip install '.[desktop]'
+if [[ $video == yes ]]; then
+    command -v ffmpeg >/dev/null || fail "Install FFmpeg for standalone video."
+    "$py" -m pip install '.[desktop,video]'
+    "$py" -I -m book2slides video --install-models
+else
+    "$py" -m pip install '.[desktop]'
+fi
 
 # Check the actual reader and the sample's source IDs, not just the version string.
 check_reader() {
