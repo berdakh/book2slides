@@ -610,7 +610,18 @@ class DesktopTests(unittest.TestCase):
                 patch.object(Preparation, "exec", new=review), \
                 patch.object(self.w, "inspect") as inspect:
             self.w.import_colab_results()
-            inspect.assert_called_once_with(pdf.with_suffix(".md"))
+            inspect.assert_called_once_with(pdf.with_suffix(".md"), original_pdf=pdf)
+
+    def test_open_source_pdf(self):
+        pdf = self.w.parent_dir / "source.pdf"
+        pdf.touch()
+        self.assertIsNone(self.w.source_pdf())
+        self.w.data["source"] = str(pdf)
+        with patch.object(gui, "reveal") as reveal:
+            self.w.open_source_pdf()
+            reveal.assert_called_once_with(pdf)
+        self.w.data.update(source=str(pdf.with_suffix(".md")), original_pdf=str(pdf))
+        self.assertEqual(self.w.source_pdf(), pdf)
 
     def test_claude_preview_and_restore(self):
         from b2s_claude import DEFAULT,KEY

@@ -10,6 +10,19 @@ def chapter_keys(blocks):
     """Return stable chapter identities from top-level headings, files or page bands."""
     levels = [b.level for b in blocks if b.level and not re.fullmatch(r"Page \d+", b.title)]
     explicit = [b.level for b in blocks if b.level and re.match(r"^chapter\b",b.title,re.I)]
+    parts = [b for b in blocks if b.level and re.search(
+        r"^part\s+(?:\d+|[IVXLCDM]+)\b|\(part\s+(?:\d+|[IVXLCDM]+)\)", b.title, re.I)]
+    if not explicit and parts and len({b.file for b in blocks}) == 1:
+        first = next((b for b in blocks if b.level and not re.fullmatch(r"Page \d+", b.title)), None)
+        anchors = {b.id for b in parts}
+        if first is not None:
+            anchors.add(first.id)
+        current = None
+        for b in blocks:
+            if b.id in anchors:
+                current = (b.id, b.title)
+            yield current or (first.id, first.title)
+        return
     tex = [b.level for b in blocks if b.file.lower().endswith(".tex") and b.level==2]
     top = min(explicit or tex or levels, default=1)
     current = None

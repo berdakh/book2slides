@@ -83,6 +83,68 @@ def queue(root, token, folders):
     return paths
 
 
+def export_chapters(chapter, plan, root, output, design):
+    """Recompose the published slides in chapter order with native speaker notes."""
+    from b2s_book import hierarchy
+    manifest = load(root / "course.json")
+    if manifest["status"] != "Published" or manifest["plan_revision"] != plan["revision"]:
+        raise ValueError("Publish the course for this outline before exporting chapters.")
+    if manifest["design"] != design.metadata:
+        raise ValueError("Choose the published slide design before exporting chapters.")
+    if output.exists():
+        raise ValueError("Choose a new folder for the chapter decks.")
+    entries = {entry["number"]: entry for entry in manifest["lectures"]}
+    groups = hierarchy(plan)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+        stage_root = Path(temporary)
+        ready = stage_root / "chapters"
+        ready.mkdir()
+        result = []
+        for index, group in enumerate(groups, 1):
+            blocks, visuals, rows = {}, {}, []
+            target_words = 0
+            for number in group["lectures"]:
+                _, passages, artwork = lesson_data(plan, number)
+                folder = root / entries[number]["folder"]
+                if not (folder/"receipt.json").is_file() or load(folder/"receipt.json") != inventory(folder):
+                    raise ValueError(f"Published lecture {number} files changed. Republish that lecture first.")
+                published = load(folder / "storyboard.json")
+                verify(folder / "lecture.pptx", [row["notes"] for row in published["slides"]])
+                blocks.update(passages)
+                visuals.update(artwork)
+                target_words += published["target_words"]
+                for row in published["slides"]:
+                    rows.append(dict(row, id=f"s{len(rows)+1}"))
+            name = f"chapter-{index:03}"
+            board = dict(status="draft", slides=rows, glossary={}, target_words=target_words)
+            lesson = dict(title=group["title"], warnings=[], review=[], objectives=[])
+            render(chapter, board, plan, lesson, blocks, visuals, stage_root/name,
+                   True, quiet=True, design=design)
+            deck = ready/(name+".pptx")
+            shutil.move(stage_root/name/"lecture.pptx", deck)
+            verify(deck, [row["notes"] for row in rows])
+            result.append(dict(**group, deck=deck.name, slides=len(rows)))
+            emit("Exporting", index, len(groups))
+        atomic(ready/"chapters.json", encode(result))
+        ready.rename(output)
+    return result
+
+
+def run_chapters(args):
+    p = argparse.ArgumentParser(prog="book2slides chapters")
+    p.add_argument("chapter", type=Path)
+    p.add_argument("plan", type=Path)
+    p.add_argument("course", type=Path)
+    p.add_argument("output", type=Path)
+    options(p)
+    a = p.parse_args(args)
+    try:
+        export_chapters(a.chapter, approved(a.chapter, a.plan), a.course, a.output, Design.from_args(a))
+    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.TimeoutExpired) as exc:
+        p.error(str(exc))
+
+
 def progress(root, phase, finished, total):
     emit(phase,finished,total)
     atomic(root/"progress.json", encode(dict(phase=phase, completed=finished, total=total)))
