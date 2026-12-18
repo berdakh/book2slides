@@ -168,6 +168,30 @@ class ColabPreparation(TestCase):
             self.assertTrue((directory / "batch-0002-0003/figure.png").is_file())
         self.assertNotEqual(first.read_text(), second.read_text())
 
+    def test_repairs_existing_archive_without_reconverting(self):
+        manifest = self.manifest()
+        manifest.update(last_page=4)
+        page = manifest["pages"][0]
+        code = "<button id='sort'>Sort</button>"
+        page["markdown"] = f"Before the example.\n\n$${code}$$"
+        page["equations"][0].update(latex=code, math_index=0)
+        manifest["pages"][1]["markdown"] = ""
+        archive = self.archive(manifest)
+        original = archive.read_bytes()
+        target = self.root / "repaired.md"
+        equations = {"p2-eq1": None}
+        with self.assertRaisesRegex(ValueError, "Resolve missing pages"):
+            colab.export_reviewed(archive, self.pdf, target, equations, (2, 4))
+        colab.export_reviewed(archive, self.pdf, target, equations, (2, 4),
+                              page_reviews={3: None, 4: "Recovered text."})
+        output = target.read_text()
+        self.assertIn(code, output)
+        self.assertNotIn(f"$${code}$$", output)
+        self.assertIn("## PDF page 3\n\n*Accepted as blank.*", output)
+        self.assertIn("## PDF page 4\n\nRecovered text.", output)
+        self.assertIn("| mass | m |", output)
+        self.assertEqual(archive.read_bytes(), original)
+
     def test_generated_notebook_resumes_after_interrupted_batch(self):
         from types import SimpleNamespace
         from unittest.mock import patch

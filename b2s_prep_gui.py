@@ -26,6 +26,7 @@ class Preparation(QDialog):
         self.manifest = None
         self.archive = None
         self.equation_rows = []
+        self.page_reviews = {}
         self.prepared_source = None
         self.job_file = None
         self.setObjectName("base")
@@ -84,6 +85,10 @@ class Preparation(QDialog):
         self.gate = QLabel("Quality gate · waiting for preparation results")
         self.gate.setWordWrap(True); self.gate.setObjectName("muted")
         layout.addWidget(self.gate)
+        self.review_pages = QPushButton("Review blank or missing pages")
+        self.review_pages.setEnabled(False)
+        self.review_pages.clicked.connect(self.review_page_text)
+        layout.addWidget(self.review_pages, alignment=Qt.AlignLeft)
 
         split = QSplitter()
         left = QWidget(); left_layout = QVBoxLayout(left); left_layout.setContentsMargins(0, 0, 0, 0)
@@ -155,7 +160,7 @@ class Preparation(QDialog):
         try:
             job = self.saved_job()
             manifest = colab.inspect_archive(
-                Path(path), self.pdf, None if use_archive_range else self.selected_range(), job)
+                Path(path), self.pdf, None if use_archive_range else self.selected_range(), job, allow_missing=True)
             if manifest["last_page"] > self.page_count:
                 raise ValueError("The results ZIP includes pages outside the PDF.")
             if use_archive_range:
@@ -164,6 +169,7 @@ class Preparation(QDialog):
                 self.batch.setValue(manifest["batch_pages"])
                 self.backend.setCurrentIndex(self.backend.findData(manifest["backend"]))
             self.manifest = manifest
+            self.page_reviews.clear()
             self.archive = Path(path)
             if self.job_file and self.job_file.exists():
                 colab.update_job(self.job_file,"results_imported",results=path)
@@ -183,7 +189,7 @@ class Preparation(QDialog):
             if self.equation_rows:
                 self.list.setCurrentRow(0)
             else:
-                self.show_page(self.manifest["pages"][0]["page"])
+                self.show_page(manifest["first_page"])
             return True
         except (OSError, ValueError, KeyError, BadZipFile) as exc:
             QMessageBox.warning(self, "Book2Slides", str(exc))
@@ -222,6 +228,8 @@ class Preparation(QDialog):
             self.backend.setCurrentIndex(self.backend.findData(job["backend"]))
             self.job_file = job_file
             self.manifest = None
+            self.page_reviews.clear()
+            self.review_pages.setEnabled(False)
             self.archive = None
             self.equation_rows.clear()
             self.list.clear()
@@ -238,10 +246,100 @@ class Preparation(QDialog):
             pix = QPixmap()
             pix.loadFromData(render_page(self.pdf, number, width=1000))
             self.preview.setPixmap(pix.scaled(self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            page = next(p for p in self.manifest["pages"] if p["page"] == number)
-            self.page_text.setPlainText(page["markdown"])
-        except (OSError, ValueError, StopIteration):
+        except (OSError, RuntimeError, ValueError):
             self.preview.setText("Page preview unavailable.")
+        page = next((p for p in self.manifest["pages"] if p["page"] == number), {})
+        self.page_text.setPlainText(self.page_reviews.get(number, page.get("markdown")) or "")
+
+    def review_page_text(self):
+        report = colab.quality(self.manifest, self.equation_values())
+        pages = sorted(report["blank"] + report["missing"])
+        if not pages:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Review blank or missing PDF pages")
+        dialog.resize(1000, 740)
+        layout = QVBoxLayout(dialog)
+        selector = QComboBox()
+        for number in pages:
+            selector.addItem(f"PDF page {number}", number)
+        layout.addWidget(selector)
+        split = QSplitter()
+        preview = QLabel()
+        preview.setAlignment(Qt.AlignCenter)
+        split.addWidget(preview)
+        editor = QPlainTextEdit()
+        editor.setPlaceholderText("Extract from the PDF or paste recovered text, including text from OCR.")
+        split.addWidget(editor)
+        split.setSizes([500, 450])
+        layout.addWidget(split, 1)
+        message = QLabel()
+        message.setWordWrap(True)
+        layout.addWidget(message)
+        buttons = QHBoxLayout()
+        extract = QPushButton("Extract text from PDF")
+        save = QPushButton("Save recovered text")
+        blank = QPushButton("Accept as blank")
+        reset = QPushButton("Clear decision")
+        close = QPushButton("Done")
+        for button in (extract, save, blank, reset, close):
+            buttons.addWidget(button)
+        layout.addLayout(buttons)
+
+        def show_selected():
+            number = selector.currentData()
+            editor.setPlainText(self.page_reviews.get(number) or "")
+            message.setText("Accepted as blank." if number in self.page_reviews and
+                            self.page_reviews[number] is None else "")
+            try:
+                pix = QPixmap()
+                pix.loadFromData(render_page(self.pdf, number, width=900))
+                preview.setPixmap(pix.scaled(465, 565, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            except (OSError, RuntimeError, ValueError):
+                preview.setText("Page preview unavailable.")
+
+        def extract_text():
+            try:
+                with document(self.pdf) as doc:
+                    value = doc[selector.currentData() - 1].get_text(sort=True).strip()
+                if value:
+                    editor.setPlainText(value)
+                    message.setText("Check the extracted text against the preview, then save it.")
+                else:
+                    message.setText("No embedded text found. Paste OCR text or accept the page if it is blank.")
+            except (OSError, RuntimeError, ValueError) as exc:
+                message.setText(f"Text extraction failed. {exc}")
+
+        def save_text():
+            value = editor.toPlainText().strip()
+            if not value:
+                message.setText("Enter recovered text before saving.")
+                return
+            self.page_reviews[selector.currentData()] = value
+            message.setText("Recovered text saved.")
+            self.refresh_gate()
+
+        def accept_blank():
+            if QMessageBox.question(dialog, "Accept as blank",
+                    "Keep this page in the source without extracted text?") != QMessageBox.Yes:
+                return
+            self.page_reviews[selector.currentData()] = None
+            show_selected()
+            self.refresh_gate()
+
+        def clear_review():
+            self.page_reviews.pop(selector.currentData(), None)
+            show_selected()
+            self.refresh_gate()
+
+        selector.currentIndexChanged.connect(show_selected)
+        extract.clicked.connect(extract_text)
+        save.clicked.connect(save_text)
+        blank.clicked.connect(accept_blank)
+        reset.clicked.connect(clear_review)
+        close.clicked.connect(dialog.accept)
+        show_selected()
+        dialog.exec()
 
     def show_equation(self, index):
         if not 0 <= index < len(self.equation_rows):
@@ -299,10 +397,14 @@ class Preparation(QDialog):
     def equation_values(self):
         return {r["id"]: None if r.get("dismissed") else r["value"] for r in self.equation_rows}
 
+    def review_report(self):
+        manifest, accepted = colab.apply_page_reviews(self.manifest, self.page_reviews)
+        return colab.quality(manifest, self.equation_values(), accepted_blank=accepted)
+
     def refresh_gate(self):
         if not self.manifest:
             return
-        report=colab.quality(self.manifest,self.equation_values())
+        report = self.review_report()
         invalid = {entry["id"] for entry in report["invalid"]}
         for index, row in enumerate(self.equation_rows):
             item = self.list.item(index)
@@ -310,6 +412,7 @@ class Preparation(QDialog):
             item.setText(f"{marker}Page {row['page']} · {row['value'][:42] or 'Empty equation'}")
             item.setHidden(self.invalid_only.isChecked() and row["id"] not in invalid)
         self.save.setEnabled(report["ready"])
+        self.review_pages.setEnabled(bool(report["blank"] or report["missing"] or self.page_reviews))
         state="READY" if report["ready"] else "BLOCKED"
         self.gate.setText(f'Quality gate · {state} · score {report["score"]}/100 · '
                           f'{report["pages"]}/{report["expected"]} pages · '
@@ -350,7 +453,7 @@ class Preparation(QDialog):
     def finish(self):
         if not self.manifest:
             return
-        report=colab.quality(self.manifest,self.equation_values())
+        report = self.review_report()
         if not report["ready"]:
             QMessageBox.warning(self,"Book2Slides","Preparation is blocked. Resolve missing pages, blank pages and malformed LaTeX first.")
             return
@@ -362,7 +465,7 @@ class Preparation(QDialog):
             values = self.equation_values()
             target = Path(path)
             colab.export_reviewed(self.archive, self.pdf, target, values,
-                                  self.selected_range(), self.saved_job())
+                                  self.selected_range(), self.saved_job(), page_reviews=self.page_reviews)
             self.prepared_source = target
             if self.job_file and self.job_file.exists():
                 colab.update_job(self.job_file,"equations_approved",reviewed_source=target)

@@ -11,7 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 if importlib.util.find_spec("PySide6"):
     import b2s_gui as gui
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QSettings, QTimer
     from PySide6.QtWidgets import QApplication, QCheckBox, QPlainTextEdit
 else:
     gui = None
@@ -24,7 +24,8 @@ class DesktopTests(unittest.TestCase):
         self.errors = []
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.w = gui.Studio()
+        self.settings_path = str(Path(temp.name) / "settings.ini")
+        self.w = gui.Studio(session_settings=QSettings(self.settings_path, QSettings.IniFormat))
         self.w.problem = lambda text:self.errors.append(str(text))
         self.w.parent_dir = Path(temp.name)
         self.w.resize(1024,720)
@@ -43,6 +44,73 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.errors,[])
         self.assertEqual(self.w.stage,stage)
         self.assertTrue(self.w.next.isEnabled())
+
+    def test_developer_workspace_streams_saved_zip_check(self):
+        import json
+        import pymupdf
+        from zipfile import ZipFile
+        from b2s_colab import configuration
+        from b2s_developer import DeveloperWorkspace
+
+        pdf = self.w.parent_dir / "source.pdf"
+        archive = pdf.with_suffix(".zip")
+        with pymupdf.open() as doc:
+            doc.new_page()
+            doc.new_page()
+            doc.save(pdf)
+        manifest = dict(configuration(pdf, 1, 2), pages=[dict(page=1, markdown="")])
+        with ZipFile(archive, "w") as bundle:
+            bundle.writestr("manifest.json", json.dumps(manifest))
+        self.w.last_colab_archive, self.w.last_colab_pdf = archive, pdf
+        self.w.open_developer_workspace()
+        workspace = self.w.findChild(DeveloperWorkspace)
+        self.addCleanup(workspace.close)
+        self.assertTrue(any("Executable" in pane.toPlainText()
+                            for pane in workspace.findChildren(QPlainTextEdit)))
+        workspace.run_button.click()
+        end = time.monotonic() + 15
+        while not workspace.run_button.isEnabled() and time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(.02)
+        self.assertEqual(workspace.process.state(), gui.QProcess.NotRunning)
+        output = workspace.console.toPlainText()
+        self.assertIn("PDF matched", output)
+        self.assertIn("Missing pages  2", output)
+        self.assertIn("Pages with empty extracted text  1", output)
+        self.assertIn("Review needed · exit 1", output)
+        self.assertTrue(workspace.run_button.isEnabled())
+
+    def test_recent_projects_and_directories_survive_reopening(self):
+        w = self.w
+        location = w.parent_dir / "courses"
+        location.mkdir()
+        with patch.object(gui.QFileDialog, "getExistingDirectory", return_value=str(location)):
+            w.choose_parent()
+        source = gui.sample()
+        with patch.object(gui.QFileDialog, "getOpenFileName", return_value=(str(source), "")), \
+                patch.object(w, "inspect"):
+            w.browse()
+        downloads = location / "downloads"
+        downloads.mkdir()
+        with patch.object(gui.QFileDialog, "getOpenFileName",
+                          side_effect=[(str(downloads / "results.zip"), ""), ("", "")]):
+            w.import_colab_results()
+        w.next.click()
+        self.wait(1)
+        project = w.root / "project.b2s"
+        w.session_settings.sync()
+
+        reopened = gui.Studio(session_settings=QSettings(self.settings_path, QSettings.IniFormat))
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.parent_dir, location)
+        self.assertEqual(reopened.last_directory("source"), source.resolve().parent)
+        self.assertEqual(reopened.last_directory("colab_results"), downloads)
+        self.assertEqual(reopened.last_directory("project"), project.parent)
+        reopened.refresh_recent_projects()
+        reopened.recent_menu.actions()[0].trigger()
+        self.assertEqual(reopened.root, project.parent)
+        self.assertEqual(reopened.stage, 1)
+        self.assertEqual(reopened.recent_projects(), [project])
 
     def test_outline_and_cloud_cancel(self):
         self.w.next.click()

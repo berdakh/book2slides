@@ -13,13 +13,13 @@ import tempfile
 import uuid
 from math import ceil
 
-from PySide6.QtCore import Qt, QSize, QProcess, QTimer, QUrl, QPointF
+from PySide6.QtCore import Qt, QSize, QProcess, QTimer, QUrl, QPointF, QSettings
 from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QPainter, QPixmap,
                            QPolygonF, QFontDatabase)
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 import book2slides
 import b2s_claude as claude
@@ -431,8 +431,10 @@ def cloud_environment(proc,studio,provider=None):
 class Studio(QMainWindow):
     steps = ["Import", "Plan", "Generate", "Review", "Export"]
 
-    def __init__(self):
+    def __init__(self, *, session_settings=None):
         super().__init__()
+        self.session_settings = (session_settings if session_settings is not None
+                                 else QSettings("Book2Slides", "Book2Slides"))
         self.setWindowTitle("Book2Slides")
         self.setWindowIcon(QIcon(logo()))
         self.resize(1280, 850)
@@ -445,7 +447,7 @@ class Studio(QMainWindow):
         self.blocks = []
         self.course = None
         self.selected = 0
-        self.parent_dir = Path.home()/"Book2Slides"
+        self.parent_dir = self.last_directory("project_location", Path.home() / "Book2Slides")
         base = QWidget()
         base.setObjectName("base")
         self.setCentralWidget(base)
@@ -462,6 +464,11 @@ class Studio(QMainWindow):
         head.addWidget(self.caption,1)
         self.new_btn = button("New project", self.reset, "dark")
         self.open_btn = button("Open project", self.open_project, "dark")
+        self.recent_btn = QPushButton("Recent projects")
+        self.recent_btn.setObjectName("dark")
+        self.recent_menu = QMenu(self.recent_btn)
+        self.recent_btn.setMenu(self.recent_menu)
+        self.recent_menu.aboutToShow.connect(self.refresh_recent_projects)
         self.models_btn = button("Local models",self.manage_models,"dark")
         self.keys = {variable:os.environ.get(variable,"").strip() for variable in PROVIDERS}
         self.saved_keys=set()
@@ -474,6 +481,7 @@ class Studio(QMainWindow):
         head.addWidget(self.models_btn)
         head.addWidget(self.new_btn)
         head.addWidget(self.open_btn)
+        head.addWidget(self.recent_btn)
         head.addSpacing(7)
         nav = box(self.stack,"nav",True,gap=0)
         nav.addStretch()
@@ -499,6 +507,7 @@ class Studio(QMainWindow):
         self.log_button = button("Run log",self.show_log)
         self.log_button.setEnabled(False)
         bottom.addWidget(self.log_button)
+        bottom.addWidget(button("Developer Workspace", self.open_developer_workspace))
         self.cancel = button("Stop",self.stop)
         self.cancel.hide()
         bottom.addWidget(self.cancel)
@@ -610,13 +619,49 @@ class Studio(QMainWindow):
 
     def save(self, stage):
         self.data["stage"] = stage
-        atomic(self.root/"project.b2s", encode(self.data))
+        path = self.root / "project.b2s"
+        atomic(path, encode(self.data))
+        self.remember_project(path)
+
+    def last_directory(self, key, default=None):
+        location = self.session_settings.value(f"directories/{key}", "", type=str)
+        return Path(location) if location and Path(location).is_dir() else (default or Path.home())
+
+    def remember_directory(self, key, path):
+        self.session_settings.setValue(f"directories/{key}", str(path.resolve()))
+
+    def recent_projects(self):
+        paths = self.session_settings.value("projects/recent", [], type=list)
+        return [Path(path) for path in paths if isinstance(path, str) and path]
+
+    def remember_project(self, path):
+        path = path.resolve()
+        recent = [path] + [previous for previous in self.recent_projects() if previous != path]
+        self.session_settings.setValue("projects/recent", [str(p) for p in recent[:10]])
+        self.remember_directory("project", path.parent)
+
+    def refresh_recent_projects(self):
+        self.recent_menu.clear()
+        for path in self.recent_projects():
+            action = self.recent_menu.addAction(str(path.parent).replace("&", "&&"))
+            action.setEnabled(path.is_file())
+            if not action.isEnabled():
+                action.setText(action.text() + " (unavailable)")
+            action.triggered.connect(lambda checked=False, project=path: self.try_restore(project))
+        if self.recent_menu.isEmpty():
+            self.recent_menu.addAction("No recent projects").setEnabled(False)
+
+    def try_restore(self, path):
+        try:
+            self.restore(path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.problem(str(exc))
 
     def open_project(self):
-        path = QFileDialog.getOpenFileName(self,"Open a project",str(self.parent_dir),
+        path = QFileDialog.getOpenFileName(self,"Open a project",str(self.last_directory("project", self.parent_dir)),
                                           "Book2Slides (project.b2s)")[0]
         if path:
-            self.restore(Path(path))
+            self.try_restore(Path(path))
 
     def restore(self, path):
         data = load(path)
@@ -624,15 +669,19 @@ class Studio(QMainWindow):
             raise ValueError("Restore the original source before reopening.")
         if not 1 <= data["stage"] <= 4:
             raise ValueError("Invalid project stage")
-        self.root, self.data = path.resolve().parent, data
-        self.parent_dir = self.root.parent
-        self.blocks = load(self.root/"blocks.json")
+        root = path.resolve().parent
+        blocks = load(root / "blocks.json")
+        course = load(root / "course/course.json") if data["stage"] >= 3 else None
+        self.root, self.data = root, data
+        self.parent_dir = root.parent
+        self.blocks = blocks
         self.selected = 0
-        self.course = load(self.root/"course/course.json") if data["stage"]>=3 else None
+        self.course = course
         self.page(data["stage"])
+        self.remember_project(path)
 
     def working(self, yes):
-        for widget in [self.next,self.back,self.open_btn,self.new_btn,self.models_btn,self.claude_btn,self.openai_btn,self.center.parentWidget()]:
+        for widget in [self.next,self.back,self.open_btn,self.recent_btn,self.new_btn,self.models_btn,self.claude_btn,self.openai_btn,self.center.parentWidget()]:
             widget.setEnabled(not yes)
         for i,b in enumerate(self.tabs):
             b.setEnabled(not yes and i<=self.data["stage"])
@@ -1067,31 +1116,49 @@ class Studio(QMainWindow):
         self.next.setEnabled(bool(selected))
 
     def browse_folder(self):
-        name = QFileDialog.getExistingDirectory(self,"Choose a folder of standalone chapters",str(Path.home()))
+        name = QFileDialog.getExistingDirectory(self,"Choose a folder of standalone chapters",str(self.last_directory("source")))
         if name:
+            self.remember_directory("source", Path(name))
             self.inspect(Path(name))
 
     def choose_parent(self):
-        path = QFileDialog.getExistingDirectory(self,"Choose parent folder",str(Path.home()))
+        path = QFileDialog.getExistingDirectory(self,"Choose parent folder",str(self.parent_dir))
         if path:
             self.parent_dir = Path(path)
+            self.remember_directory("project_location", self.parent_dir)
             self.location.setText(path)
 
     def browse(self):
-        name = QFileDialog.getOpenFileName(self,"Import a book or chapter",str(Path.home()),"Textbook (*.pdf *.txt *.tex *.md *.markdown)")[0]
+        name = QFileDialog.getOpenFileName(self,"Import a book or chapter",str(self.last_directory("source")),"Textbook (*.pdf *.txt *.tex *.md *.markdown)")[0]
         if name:
+            self.remember_directory("source", Path(name).parent)
             self.inspect(Path(name))
+
+    def open_developer_workspace(self):
+        from b2s_developer import DeveloperWorkspace
+        for window in self.findChildren(DeveloperWorkspace):
+            if window.isVisible():
+                window.showNormal()
+                window.raise_()
+                window.activateWindow()
+                return
+        DeveloperWorkspace(self).show()
 
     def import_colab_results(self):
         from b2s_prep_gui import Preparation
         archive, _ = QFileDialog.getOpenFileName(
-            self, "Open downloaded Colab results", str(Path.home()), "Colab results (*.zip)")
+            self, "Open downloaded Colab results", str(self.last_directory("colab_results")), "Colab results (*.zip)")
         if not archive:
             return
+        self.last_colab_archive = Path(archive)
+        self.remember_directory("colab_results", self.last_colab_archive.parent)
         pdf, _ = QFileDialog.getOpenFileName(
-            self, "Choose the original PDF", str(Path(archive).parent), "PDF (*.pdf)")
+            self, "Choose the original PDF",
+            str(self.last_directory("source", Path(archive).parent)), "PDF (*.pdf)")
         if not pdf:
             return
+        self.last_colab_pdf = Path(pdf)
+        self.remember_directory("source", self.last_colab_pdf.parent)
         try:
             dialog = Preparation(self, pdf)
         except (OSError, ValueError) as exc:
