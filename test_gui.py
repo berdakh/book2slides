@@ -59,16 +59,17 @@ class DesktopTests(unittest.TestCase):
         pdf = self.w.parent_dir / "math.pdf"
         archive = pdf.with_suffix(".zip")
         with pymupdf.open() as doc:
-            for _ in range(3):
+            for _ in range(4):
                 doc.new_page()
-            doc.set_toc([[1, "Matrix multiplication", 1], [1, "Eigenvalues", 3]])
+            doc.set_toc([[1, "Matrix multiplication", 2], [1, "Eigenvalues", 4]])
             doc.save(pdf)
-        manifest = dict(configuration(pdf, 1, 3), pages=[
-            dict(page=1, markdown="Multiply the rows of the first matrix by the columns of the second."
+        manifest = dict(configuration(pdf, 1, 4), pages=[
+            dict(page=1, markdown=""),
+            dict(page=2, markdown="Multiply the rows of the first matrix by the columns of the second."
                  "\n\n$$C_{ij}=\\sum_k A_{ik}B_{kj}$$",
                  figures=[dict(path="batch/matrix.png", caption="Matrix product")]),
-            dict(page=2, markdown="The inner dimensions must agree."),
-            dict(page=3, markdown="", figures=[dict(path="batch/eigenvalues.png")]),
+            dict(page=3, markdown="The inner dimensions must agree."),
+            dict(page=4, markdown="", figures=[dict(path="batch/eigenvalues.png")]),
         ])
         graphic = BytesIO()
         Image.new("RGB", (240, 160), "#24506d").save(graphic, format="PNG")
@@ -81,7 +82,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(dialog.load_archive(archive))
         self.assertFalse(dialog.save.isEnabled())
         dialog.review_scope.setCurrentIndex(1)
-        self.assertEqual(dialog.review_range(), (1, 2))
+        self.assertEqual(dialog.review_range(), (2, 3))
         self.assertTrue(dialog.save.isEnabled())
         target = pdf.with_suffix(".md")
         with patch.object(gui.QFileDialog, "getSaveFileName", return_value=(str(target), "")):
@@ -89,7 +90,7 @@ class DesktopTests(unittest.TestCase):
         output = target.read_text()
         self.assertTrue(output.startswith("# Matrix multiplication"))
         self.assertIn(r"C_{ij}=\sum_k A_{ik}B_{kj}", output)
-        self.assertNotIn("PDF page 3", output)
+        self.assertNotIn("PDF page 4", output)
         assets = next(target.parent.glob("prepared-assets-*"))
         self.assertTrue((assets / "batch/matrix.png").is_file())
         self.assertFalse((assets / "batch/eigenvalues.png").exists())
@@ -110,6 +111,33 @@ class DesktopTests(unittest.TestCase):
         export(storyboard, deck)
         self.assertTrue((deck / "lecture.pptx").is_file())
         self.assertIn("Equation PNG · source retained", (deck / "qa.md").read_text())
+
+        self.w.inspect(target)
+        self.wait(0)
+        equation_block = next(block for block in self.w.blocks if block["math"])
+        figure_block = next(block for block in self.w.blocks if block["figures"])
+        source_folder = target.parent / "course" / "lecture"
+        source_folder.mkdir(parents=True)
+        (source_folder / "sources.json").write_text(json.dumps({
+            block["id"]: block for block in (equation_block, figure_block)
+        }))
+        slide = dict(title="Compare", body="Compare with the PDF.", notes="Compare the source.",
+                     source_ids=[equation_block["id"], figure_block["id"]])
+        self.w.root = target.parent
+        self.w.items = [(dict(number=1, folder="lecture"), None, dict(slides=[slide]), 0, target, None)]
+
+        def compare(dialog):
+            picker = dialog.findChildren(gui.QComboBox)[0]
+            self.assertEqual(picker.count(), 1)
+            self.assertEqual(picker.currentData(), 2)
+            self.assertEqual(picker.currentText(), "Original PDF page 2")
+            self.assertFalse(dialog.findChild(gui.Preview).image.isNull())
+        with patch.object(gui.QDialog, "exec", new=compare):
+            self.w.compare_pdf()
+
+        target.write_text(output + "\nEdited after export.")
+        self.w.compare_pdf()
+        self.assertIn("prepared Markdown changed", self.errors[-1])
 
     def test_colab_auto_repair_and_bulk_approval_keep_unresolved_blockers(self):
         import json
