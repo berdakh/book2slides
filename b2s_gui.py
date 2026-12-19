@@ -2071,7 +2071,7 @@ class Studio(QMainWindow):
     def export_page(self):
         root = self.root/"course"
         entries = self.course["lectures"]
-        self.title("PowerPoint exports",f"{len(entries)} deck{'s' if len(entries)!=1 else ''} ready")
+        self.title("Lecture exports",f"{len(entries)} deck{'s' if len(entries)!=1 else ''} ready")
         body = box(self.center,horizontal=True,stretch=1,gap=18)
         card = box(body,"card",pad=18,stretch=5)
         detail = box(body,"card",pad=18,stretch=6)
@@ -2119,6 +2119,8 @@ class Studio(QMainWindow):
         actions.addWidget(button("Speaker notes",lambda:reveal(root/selected()["folder"]/"speaker-notes.md")))
         detail.addWidget(button("Open quality report",lambda:reveal(root/selected()["folder"]/"qa.md")))
         actions.addStretch()
+        card.addWidget(button("Export selected lecture as Beamer",
+                              lambda: self.beamer_export(root / selected()["folder"], selected()["number"])))
         def video():
             from b2s_video import open_queue,course_items
             open_queue(self,course_items(root,self.course),self.root/"videos",self.decks.currentRow())
@@ -2129,6 +2131,34 @@ class Studio(QMainWindow):
         self.proceed("Open export folder  →",lambda:reveal((root/entries[0]["deck"]).parent),
                      "Exported locally with native speaker notes.")
 
+
+    def beamer_export(self, lecture, number):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Export Beamer")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("Export editable TeX, figures, and slide-by-slide narration.", "muted", True))
+        compile_pdf = QCheckBox("Compile PDF locally with TeX Live")
+        compile_pdf.setChecked(True)
+        layout.addWidget(compile_pdf)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if not dialog.exec():
+            return
+        target = self.root / "beamer" / f"lecture-{number:03}-{uuid.uuid4().hex[:8]}"
+        args = ["beamer", lecture, target]
+        if not compile_pdf.isChecked():
+            args.append("--source-only")
+
+        def ready(_):
+            self.status.setText("Beamer export saved.")
+            try:
+                reveal(target)
+            except OSError as exc:
+                self.problem(str(exc))
+
+        self.command(args, ready, "Exporting Beamer locally…")
 
     def native_video(self, deck, previews):
         dialog = QDialog(self)
