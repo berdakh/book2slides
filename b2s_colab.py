@@ -563,6 +563,35 @@ def restrict_pages(manifest, page_range):
                 pages=[page for page in manifest["pages"] if first <= page["page"] <= last])
 
 
+def source_sidecar(markdown):
+    return markdown.with_suffix(markdown.suffix + ".book2slides-source.json")
+
+
+def read_source_link(markdown):
+    sidecar = source_sidecar(markdown)
+    if not sidecar.is_file():
+        return None
+    value = json.loads(sidecar.read_text(encoding="utf8"))
+    if (not isinstance(value, dict) or value.get("schema") != 1
+            or not isinstance(value.get("pdf"), str)
+            or not isinstance(value.get("pdf_sha256"), str)
+            or value.get("markdown_sha256") != digest(markdown)
+            or not isinstance(value.get("pages"), list)
+            or any(not isinstance(entry, list) or len(entry) != 3
+                   or any(type(number) is not int or number <= 0 for number in entry)
+                   or entry[1] > entry[2] for entry in value["pages"])):
+        return None
+    return value
+
+
+def cited_pdf_pages(blocks, source_link=None):
+    """Resolve cited source blocks to physical, one-based PDF pages."""
+    if source_link is None:
+        return sorted({block["start"] for block in blocks})
+    return sorted({page for page, first, last in source_link["pages"]
+                   if any(block["start"] <= last and block["end"] >= first for block in blocks)})
+
+
 def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expected_range, job=None, *, page_reviews=None, page_range=None, title=None):
     """Write a new asset directory for each export, including exports to the same target."""
     from tempfile import TemporaryDirectory
@@ -573,7 +602,9 @@ def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expect
     if not quality(manifest, equations, accepted_blank=accepted)["ready"]:
         raise ValueError("Resolve missing pages, blank pages and invalid LaTeX before exporting.")
     assets = target.parent / ("prepared-assets-" + uuid.uuid4().hex)
-    markdown = prepared_markdown(manifest, equations, asset_dir=assets.name, accepted_blank=accepted, title=title)
+    pages = []
+    markdown = prepared_markdown(manifest, equations, asset_dir=assets.name,
+                                 accepted_blank=accepted, title=title, page_lines=pages)
     members = None
     if subset:
         referenced = set(re.findall(r"\]\(" + re.escape(assets.name) + r"/([^)]*)\)", markdown))
@@ -584,16 +615,22 @@ def export_reviewed(path: Path, pdf: Path, target: Path, equations: dict, expect
         import_archive(path, pdf, stage / "assets", allow_missing=True, members=members)
         reviewed = stage / "reviewed.md"
         reviewed.write_text(markdown, encoding="utf8")
+        link = stage / "source.json"
+        link.write_text(json.dumps(dict(schema=1, pdf=str(pdf.resolve()),
+                                        pdf_sha256=manifest["source_sha256"],
+                                        markdown_sha256=digest(reviewed), pages=pages)), encoding="utf8")
         (stage / "assets").rename(assets)
         reviewed.replace(target)
+        link.replace(source_sidecar(target))
 
 
 def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None,
-                      asset_dir: str = "prepared-assets", *, accepted_blank=(), title=None) -> str:
+                      asset_dir: str = "prepared-assets", *, accepted_blank=(), title=None, page_lines=None) -> str:
     """Create the reviewed, page-addressable source used by course planning."""
     validate_config(manifest)
     equations = equations or {}
     parts = ["# " + (" ".join(title.split()) if title else f"Prepared source · {manifest['source_name']}")]
+    line = 1
     for page in manifest.get("pages", []):
         number = page["page"]
         text = page["markdown"].strip()
@@ -640,6 +677,10 @@ def prepared_markdown(manifest: dict, equations: dict[str, str] | None = None,
                                "| " + " | ".join(["---"] * width) + " |"] +
                               ["| " + " | ".join(r) + " |" for r in clean[1:]])
         empty_label = "*Accepted as blank.*" if number in accepted_blank else "*No reviewed text extracted.*"
-        parts.extend([f"\n## PDF page {number}\n", text or empty_label,
-                      *figures, *tables])
+        section = "\n".join([f"\n## PDF page {number}\n", text or empty_label, *figures, *tables])
+        end = line + section.count("\n") + 1
+        if page_lines is not None:
+            page_lines.append([number, line + 2, end])
+        line = end
+        parts.append(section)
     return "\n".join(parts).strip() + "\n"
