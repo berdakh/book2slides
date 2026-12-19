@@ -507,6 +507,7 @@ class Studio(QMainWindow):
         self.log_button = button("Run log",self.show_log)
         self.log_button.setEnabled(False)
         bottom.addWidget(self.log_button)
+        bottom.addWidget(button("Research Workspace", self.open_research_workspace))
         bottom.addWidget(button("Developer Workspace", self.open_developer_workspace))
         self.cancel = button("Stop",self.stop)
         self.cancel.hide()
@@ -851,6 +852,10 @@ class Studio(QMainWindow):
             self.stop()
             event.ignore()
         else:
+            workspace = getattr(self, "research_workspace", None)
+            if workspace and workspace.isVisible() and not workspace.close():
+                event.ignore()
+                return
             event.accept()
 
     def problem(self, text):
@@ -1180,6 +1185,33 @@ class Studio(QMainWindow):
             self.remember_directory("source", Path(name).parent)
             self.inspect(Path(name))
 
+    def open_research_workspace(self):
+        from b2s_research_gui import ResearchWorkspace
+
+        workspace = getattr(self, "research_workspace", None)
+        if workspace is None:
+            self.research_workspace = workspace = ResearchWorkspace(self)
+        if workspace.isMinimized():
+            workspace.showNormal()
+        else:
+            workspace.show()
+        workspace.raise_()
+        workspace.activateWindow()
+
+    def use_research_selection(self, path, first, last):
+        if self.proc:
+            return
+
+        def select_pages():
+            self.first.setValue(first)
+            self.last.setValue(last)
+
+        source = self.data.get("source")
+        if self.data.get("pdf") and source and Path(source).resolve() == path and self.stage == 0:
+            select_pages()
+        else:
+            self.inspect(path, on_ready=select_pages)
+
     def open_developer_workspace(self):
         from b2s_developer import DeveloperWorkspace
         for window in self.findChildren(DeveloperWorkspace):
@@ -1213,7 +1245,7 @@ class Studio(QMainWindow):
         if dialog.load_archive(archive, use_archive_range=True) and dialog.exec() and dialog.prepared_source:
             self.inspect(dialog.prepared_source)
 
-    def inspect(self,path,demo=False):
+    def inspect(self,path,demo=False, *, on_ready=None):
         path = path.resolve()
         if not path.is_dir() and (path.suffix.lower() not in (".txt",".md",".markdown",".tex",".pdf") or not path.is_file()):
             raise ValueError("Choose a PDF, text, Markdown or LaTeX file.")
@@ -1244,6 +1276,8 @@ class Studio(QMainWindow):
                 if original_pdf:
                     self.data["original_pdf"] = original_pdf
             self.page(0)
+            if on_ready is not None:
+                on_ready()
         self.command(["inspect",path,"--json"],ready,"Reading chapter and checking figures…")
 
     def plan(self):
