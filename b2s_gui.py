@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 import book2slides
 import b2s_claude as claude
 from b2s_connection import ConnectionDialog, OPENAI, PROVIDERS, keyring
@@ -954,11 +954,33 @@ class Studio(QMainWindow):
         item,_,board,i,path,_ = self.items[self.selected]
         row = board["slides"][i]
         blocks = load(self.root/"course"/item["folder"]/"sources.json")
+        from b2s_colab import cited_pdf_pages, digest
         from b2s_pdf import fingerprint
-        signature = fingerprint(Path(self.data["source"]))
-        pages = sorted({blocks[k]["start"] for k in row["source_ids"]})
-        if self.data.get("pdf_hash") and signature != self.data["pdf_hash"]:
-            raise ValueError("The PDF changed. Restore the original file to compare pages.")
+
+        source = Path(self.data["source"])
+        link = self.data.get("original_pdf")
+        if link and digest(source) != link["markdown_sha256"]:
+            self.problem("The prepared Markdown changed. Re-export it from the Colab ZIP to restore exact page links.")
+            return
+        pdf = Path(link["pdf"]) if link else source
+        expected = link["pdf_sha256"] if link else self.data.get("pdf_hash")
+        if link and not pdf.is_file():
+            selected, _ = QFileDialog.getOpenFileName(
+                self, "Locate the original PDF", str(self.last_directory("source")), "PDF (*.pdf)")
+            if not selected:
+                return
+            pdf = Path(selected)
+        if not pdf.is_file() or (expected and fingerprint(pdf) != expected):
+            self.problem("This PDF does not match the original textbook used to prepare the source.")
+            return
+        selected_blocks = [blocks[key] for key in row["source_ids"] if key in blocks]
+        pages = cited_pdf_pages(selected_blocks, link)
+        if not pages:
+            self.problem("This slide has no citation linked to a PDF page.")
+            return
+        if link and str(pdf) != link["pdf"]:
+            link["pdf"] = str(pdf.resolve())
+            self.save(self.data["stage"])
         dialog = QDialog(self)
         dialog.setObjectName("base")
         dialog.setWindowTitle("Compare with textbook")
@@ -967,18 +989,42 @@ class Studio(QMainWindow):
         layout.setContentsMargins(20,18,20,18)
         header = box(layout,horizontal=True)
         header.addWidget(label("Compare with textbook","heading"),1)
-        header.addWidget(label(Path(self.data["source"]).name,"muted"))
+        header.addWidget(label(pdf.name,"muted"))
         body = box(layout,horizontal=True,stretch=1,gap=16)
         left = box(body,"card",pad=14,stretch=4)
         combo = QComboBox()
         for p in pages:
-            combo.addItem(f"Source page {p}",p)
-        left.addWidget(combo)
+            combo.addItem(f"Original PDF page {p}",p)
+        pages_bar = box(left, horizontal=True)
+        pages_bar.addWidget(combo, 1)
+        zoom = QComboBox()
+        zoom.addItem("Fit page", 0)
+        zoom.addItem("Actual size", 1)
+        zoom.addItem("200% zoom", 2)
+        pages_bar.addWidget(zoom)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setAlignment(Qt.AlignCenter)
         original = Preview()
-        left.addWidget(original,1)
+        scroll.setWidget(original)
+        left.addWidget(scroll, 1)
+
+        def update_zoom():
+            factor = zoom.currentData()
+            scroll.setWidgetResizable(not factor)
+            if factor:
+                original.resize(original.image.size() * factor)
+
         def display():
-            original.pdf(self.data["source"],combo.currentData())
+            try:
+                original.pdf(pdf, combo.currentData())
+                update_zoom()
+            except (OSError, ValueError, RuntimeError) as exc:
+                original.image = QPixmap()
+                original.setText(str(exc))
+
         combo.currentIndexChanged.connect(display)
+        zoom.currentIndexChanged.connect(update_zoom)
         display()
         right = box(body,stretch=6)
         right.addWidget(label(f"LECTURE {item['number']:02}    /    SLIDE {i+1:02}","eyebrow"))
@@ -1189,6 +1235,14 @@ class Studio(QMainWindow):
             pdf = path.suffix.lower()==".pdf"
             self.data.update(source=str(path),pdf=pdf,name=path.name if path.is_dir() or pdf else heading,
                              demo=demo,tex=tex,audience=audience)
+            if path.suffix.lower() in (".md", ".markdown"):
+                from b2s_colab import read_source_link
+                try:
+                    original_pdf = read_source_link(path)
+                except (OSError, ValueError):
+                    original_pdf = None
+                if original_pdf:
+                    self.data["original_pdf"] = original_pdf
             self.page(0)
         self.command(["inspect",path,"--json"],ready,"Reading chapter and checking figures…")
 
@@ -1673,8 +1727,8 @@ class Studio(QMainWindow):
         lectures = self.course["lectures"]
         total = sum(item["slides"] for item in lectures)
         bar = self.title("Review slides",f"{len(lectures)} lecture{'s' if len(lectures)!=1 else ''}   ·   {total} slides")
-        if self.data.get("pdf"):
-            bar.addWidget(button("Compare PDF",self.compare_pdf,"main"))
+        if self.data.get("pdf") or self.data.get("original_pdf"):
+            bar.addWidget(button("View source PDF",self.compare_pdf,"main"))
         bar.addWidget(button("Lecture quality",self.quality_review,"main"))
         bar.addWidget(button("Slide design",self.choose_design))
         bar.addWidget(button("Course overview",lambda:reveal(self.root/"course/index.html")))
