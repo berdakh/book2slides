@@ -91,6 +91,9 @@ def export(source, dest, design=Design()):
 
 
 def main():
+    if sys.argv[1:2] == ["beamer"]:
+        from b2s_beamer import run
+        return run(sys.argv[2:])
     if sys.argv[1:2] == ["video"]:
         from b2s_native_video import run
         return run(sys.argv[2:])
