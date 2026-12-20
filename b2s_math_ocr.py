@@ -159,7 +159,7 @@ _TEX_EXTENSION = re.compile(r"^CMEX\d+$")
 _TEX_FAMILY = re.compile(r"^(?:CMR|CMMI|CMSY|CMBX|CMMIB|CMEX|MSBM|MSAM)\d+$")
 _PLAIN_MATH = re.compile(r"[A-Za-z0-9=+*/().,<>;:!\[\]|-]")
 _MAX_GLYPHS = 512
-PDF_RECOGNIZER_VERSION = 2
+PDF_RECOGNIZER_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -253,11 +253,157 @@ def _tex_line(glyphs, depth=0):
     return "".join(output).strip()
 
 
+# CMEX encodes some large operators as ASCII letters because these are font
+# slots, not actual text. Restrict decoding to the matching font and geometry.
+_LARGE_OPERATORS = {"X": (r"\sum", .95, "stack"), "P": (r"\sum", .75, "side"),
+                    "Z": (r"\int", 1.35, "integral")}
+
+
+def _operator_tokens(glyphs, size):
+    ops = [g for g in glyphs if g.font == "CMEX10" and g.char in _LARGE_OPERATORS]
+    if len(ops) > 4:
+        _fail_geometry()
+    # Closely spaced integral signs may be a single multi-integral operator.
+    for a,b in zip(sorted(ops,key=lambda g:g.x),sorted(ops,key=lambda g:g.x)[1:]):
+        if a.char==b.char=="Z" and b.x-a.right<size*.15:
+            _fail_geometry()
+    used = set()
+    tokens = []
+    for op in sorted(ops,key=lambda g:g.x):
+        command, offset, kind = _LARGE_OPERATORS[op.char]
+        base = op.y+op.size*offset
+        # Require a following operand on the actual mathematical baseline
+        # or a second recognized operator on that same baseline.
+        body = [g for g in glyphs if g not in ops and g.size >= size*.9
+                and g.x >= op.right-size*.08 and abs(g.y-base)<=size*.20]
+        later_ops = [g for g in ops if g.x>op.x and
+                     abs(g.y+g.size*_LARGE_OPERATORS[g.char][1]-base)<=size*.20]
+        if not body and not later_ops:
+            _fail_geometry()
+        boundary=min([g.x for g in body+later_ops])
+        if boundary-op.right > size*3:
+            _fail_geometry()
+        selected = {"_": [], "^": []}
+        for g in glyphs:
+            if g in ops or g.size >= size*.90:
+                continue
+            dy=(g.y-base)/size
+            if kind=="stack":
+                fits=op.x-size*.22<=g.x<boundary and g.right<=boundary+size*.12
+                mark="^" if -1.65<=dy<=-.72 else "_" if .65<=dy<=1.6 else None
+            elif kind=="side":
+                fits=op.right-size*.12<=g.x<boundary and g.right<=boundary+size*.12
+                mark="^" if -.85<=dy<=-.22 else "_" if .12<=dy<=.70 else None
+            else:
+                fits=op.right-size*.12<=g.x<boundary and g.right<=boundary+size*.12
+                mark="^" if -1.5<=dy<=-.70 else "_" if .55<=dy<=1.35 else None
+            if fits and mark:
+                if g in used:
+                    _fail_geometry()
+                selected[mark].append(g)
+        token=command
+        for mark in ("_","^"):
+            group=selected[mark]
+            if group:
+                value=_tex_line(group)
+                token+=mark+"{"+value+"}"
+                used.update(group)
+        # Centered sum and side-limit sum differ visually. TeX chooses the
+        # appropriate style inside a fraction; retain the original notation.
+        right=max([op.right]+[g.right for group in selected.values() for g in group])
+        tokens.append(_Glyph("", "", op.x, base, op.size, right, token+" "))
+    return [g for g in glyphs if g not in ops and g not in used]+tokens
+
+
+def _matrix_token(glyphs, size):
+    extensions=[g for g in glyphs if _TEX_EXTENSION.fullmatch(g.font)]
+    if not extensions:
+        return glyphs
+    # Only one fully matched, known delimiter pair, bounded to rectangular
+    # two/three-row grids. Extensible braces/cases and unknown codes abstain.
+    if any(g.font!="CMEX10" for g in extensions):
+        return glyphs
+    xvals=sorted({round(g.x,1) for g in extensions})
+    if len(xvals)!=2:
+        return glyphs
+    left=sorted([g for g in extensions if abs(g.x-xvals[0])<.1],key=lambda g:g.y)
+    right=sorted([g for g in extensions if abs(g.x-xvals[1])<.1],key=lambda g:g.y)
+    codes=("".join(g.char for g in left),"".join(g.char for g in right))
+    delimiters={("\x12","\x13"):"pmatrix",("\x14","\x15"):"bmatrix",
+                ("\uf8eb\uf8ed","\uf8f6\uf8f8"):"pmatrix"}
+    env=delimiters.get(codes)
+    if env is None or len(left)!=len(right):
+        return glyphs
+    if any(abs(a.y-b.y)>size*.12 for a,b in zip(left,right)):
+        _fail_geometry()
+    lo=max(g.right for g in left); hi=min(g.x for g in right)
+    inside=[g for g in glyphs if g not in extensions and lo-size*.1<=g.x<hi]
+    main=sorted([g for g in inside if g.size>=size*.90],key=lambda g:(g.y,g.x))
+    rows=[]
+    for g in main:
+        if not rows or abs(g.y-rows[-1][0].y)>size*.13:
+            rows.append([])
+        rows[-1].append(g)
+    if not 2<=len(rows)<=3:
+        return glyphs
+    if len(left)==2 and len(rows)!=3 or len(left)==1 and len(rows)!=2:
+        _fail_geometry()
+    centers=[sum(g.y for g in row)/len(row) for row in rows]
+    gaps=[b-a for a,b in zip(centers,centers[1:])]
+    if any(not size*.9<=gap<=size*1.6 for gap in gaps) or max(gaps)-min(gaps)>size*.2:
+        _fail_geometry()
+    # Split on inter-column whitespace; require equal nonempty cells and
+    # column-centre alignment across all rows before serializing as a matrix.
+    cells=[]
+    for row,y in zip(rows,centers):
+        row=sorted(row,key=lambda g:g.x)
+        groups=[[row[0]]]
+        for g in row[1:]:
+            if g.x-groups[-1][-1].right>size*.72:
+                groups.append([])
+            groups[-1].append(g)
+        cells.append(groups)
+    n=len(cells[0])
+    if not 1<=n<=4 or any(len(row)!=n for row in cells):
+        _fail_geometry()
+    # A two-row parenthesized single column is indistinguishable from a binomial.
+    if env=="pmatrix" and len(rows)==2 and n==1:
+        _fail_geometry()
+    column_centers=[]
+    for col in range(n):
+        values=[(row[col][0].x+row[col][-1].right)/2 for row in cells]
+        if max(values)-min(values)>size*.26:
+            _fail_geometry()
+        column_centers.append(sum(values)/len(values))
+    # Attach smaller script glyphs to the nearest row and preceding cell.
+    for g in inside:
+        if g in main:
+            continue
+        rid=min(range(len(centers)),key=lambda i:abs(g.y-centers[i]))
+        if abs(g.y-centers[rid])>size*.65:
+            _fail_geometry()
+        row=cells[rid]
+        cid=min(range(n),key=lambda i:abs(g.x-column_centers[i]))
+        # Glyph must start near the right edge of that cell and not invade
+        # another column. _tex_line verifies its script attachment.
+        if g.x<row[cid][0].x or g.x>row[cid][-1].right+size*.55:
+            _fail_geometry()
+        row[cid].append(g)
+    value=r"\begin{"+env+"}"+r"\\".join("&".join(_tex_line(cell) for cell in row) for row in cells)+r"\end{"+env+"}"
+    baseline=sum(centers)/len(centers)
+    outside=[g for g in glyphs if g not in inside and g not in extensions]
+    if any(g.size>=size*.9 and abs(g.y-baseline)>size*.2 for g in outside):
+        _fail_geometry()
+    if any(g.right>hi+size*.16 for g in inside):
+        _fail_geometry()
+    return outside+[_Glyph("","",left[0].x,baseline,size,right[0].right,value)]
+
+
 def _tex_candidate(page, box, spans):
     """Bounded grammar: one fraction, one radical, paired CM parentheses.
 
     All geometry is local to the crop. Every nonspace glyph and stroke must be
-    accounted for. Unsupported operators, accents and matrices still abstain.
+    accounted for. Unsupported operators, accents and ambiguous grids still abstain.
     """
     import pymupdf as pdf
     glyphs = []
@@ -289,6 +435,9 @@ def _tex_candidate(page, box, spans):
         rules.append(r)
     if len(rules)>2:
         _fail_geometry()
+    glyphs = _operator_tokens(glyphs, size)
+    if not rules:
+        glyphs = _matrix_token(glyphs, size)
     # A Computer Modern radical is allowed only when its own vinculum is
     # present and the entire radicand fits below that rule.
     roots = [g for g in glyphs if g.char == "√" and g.font.startswith("CMSY")]

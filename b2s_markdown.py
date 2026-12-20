@@ -19,7 +19,7 @@ import sys
 import tempfile
 from urllib.parse import unquote, urlsplit
 
-FORMATS = {"pptx": ".pptx", "beamer": ".pdf", "revealjs": ".html"}
+FORMATS = {"pptx": ".pptx", "pptx-libreoffice": ".pptx", "beamer": ".pdf", "revealjs": ".html"}
 ENGINES = ("pandoc", "quarto")
 READER = "markdown+fenced_divs+tex_math_dollars-raw_html-raw_tex-raw_attribute"
 MAX_BYTES = 2_000_000
@@ -258,6 +258,10 @@ def build(source, destination, engine="pandoc", format="pptx", pdf_engine="pdfla
         raise ValueError("Unsupported renderer or format.")
     if theme not in ("Madrid","default","Boadilla","metropolis"):
         raise ValueError("Choose a supported Beamer theme.")
+    typeset = format == "pptx-libreoffice"
+    target_format = "pptx" if typeset else format
+    if typeset and engine != "pandoc":
+        raise ValueError("LibreOffice typeset PPTX uses the Pandoc engine.")
     source = Path(source).resolve(strict=True)
     if source.suffix.lower() not in (".md",".markdown",".qmd"):
         raise ValueError("Choose a Markdown (.md/.qmd) lecture.")
@@ -285,14 +289,19 @@ def build(source, destination, engine="pandoc", format="pptx", pdf_engine="pdfla
             if reference.suffix.lower()!=".pptx":
                 raise ValueError("Choose a PowerPoint reference template.")
             shutil.copyfile(reference,work/"reference.pptx")
+        if typeset:
+            from b2s_typeset_math import typeset_display_math
+            ast,math_stats=typeset_display_math(ast,work,engine_path("pdflatex"))
+            stats.update(math_stats)
+            log.append("LibreOffice typeset math: "+json.dumps(math_stats))
         file="lecture"+FORMATS[format]
         if engine=="pandoc":
-            args=[_tool("pandoc"),"--from=json","--to="+format,"--slide-level=2","--standalone","-o",file]
+            args=[_tool("pandoc"),"--from=json","--to="+target_format,"--slide-level=2","--standalone","-o",file]
             if format=="beamer":
                 _tool(pdf_engine)
                 args += ["-V","aspectratio=169","-V",f"theme={theme}","--pdf-engine="+pdf_engine]
                 if pdf_engine != "tectonic":args+=["--pdf-engine-opt=-no-shell-escape"]
-            if format=="pptx" and reference:args+=["--reference-doc=reference.pptx"]
+            if target_format=="pptx" and reference:args+=["--reference-doc=reference.pptx"]
             if format=="revealjs":args+=["--embed-resources","--mathjax"]
             out,err=_run(args,work,json.dumps(ast),timeout=240)
         else:
@@ -314,7 +323,7 @@ def build(source, destination, engine="pandoc", format="pptx", pdf_engine="pdfla
         artifact=work/file
         if not artifact.is_file() or not artifact.stat().st_size:
             raise RuntimeError("Renderer did not produce an output.")
-        if format=="pptx":
+        if target_format=="pptx":
             from b2s_pptx_math import add_fallbacks
             compatibility=add_fallbacks(artifact)
             stats.update(compatibility)
@@ -334,7 +343,7 @@ def build(source, destination, engine="pandoc", format="pptx", pdf_engine="pdfla
         preview_pdf = None
         if format=="beamer":
             preview_pdf=revision/file
-        elif preview and format=="pptx" and (engine_path("soffice") or engine_path("libreoffice")):
+        elif preview and target_format=="pptx" and (engine_path("soffice") or engine_path("libreoffice")):
             try:
                 lo=engine_path("soffice") or engine_path("libreoffice")
                 out,err=_run([lo,f"-env:UserInstallation={(work/'profile').as_uri()}","--headless",

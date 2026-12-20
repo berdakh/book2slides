@@ -138,3 +138,48 @@ accuracy or actual Pop!_OS laptop performance is inferred.
 To compare an earlier trusted checkout, supply its local source module:
 `python benchmark_math_ocr_v2.py measure /tmp/b2s-advanced-math-fixture --baseline-module /path/to/trusted/old/b2s_math_ocr.py`.
 Only use code you trust; this option imports it as Python.
+
+## V3 — matrices, sums, integrals and LibreOffice
+
+The local PDF recognizer now handles selected Computer Modern two/three-row
+rectangular grids, bracket vectors, limits on common summation and integral
+glyphs, and summation inside a simple fraction. All results are candidates.
+A two-row, single-column parenthesized grid may be a binomial; it deliberately
+abstains. Multiple integrals, larger/misaligned grids, cases, determinants and
+unknown font encodings may still require the crop or manual LaTeX review.
+Previously approved equations are not overwritten when upgrading.
+
+The additional original synthetic benchmark (14 development and 10 challenge
+formulas) compares against a trusted V2 checkout:
+
+```bash
+python benchmark_math_ocr_v3.py generate /tmp/b2s-math-v3-fixture
+python benchmark_math_ocr_v3.py measure /tmp/b2s-math-v3-fixture --output /tmp/b2s-math-v3-results.json
+python benchmark_math_ocr_v3.py measure /tmp/b2s-math-v3-fixture --baseline-module /path/to/trusted/v2/b2s_math_ocr.py
+```
+
+The V3 metric also removes explicit thin-space commands (`\\,`), which
+cannot reliably be recovered from glyph positions. On the 24-page digital
+fixture the V2 baseline abstained on all 24; V3 reconstructed 18 exactly,
+abstained on 6 (two without usable crops), and emitted no incorrect candidates.
+The original 25-equation V2 metric yields 19 exact, 6 abstentions and no wrong
+candidates with V3. These are small Computer Modern regression fixtures,
+not scan or real textbook acceptance results.
+
+In Markdown Studio, select **LibreOffice typeset (.pptx)** and **Pandoc**.
+The ordinary PowerPoint export is unchanged and continues to retain editable
+Office Math with its compatibility fallback. The typeset path compiles
+standalone display equations using local TeX Live (no network, no shell escape)
+and embeds high-resolution equation PNGs on white backgrounds into the PPTX.
+The source Markdown remains editable, and speaker notes remain present.
+Equation images themselves are not editable Math objects in Impress.
+Inline math, notes, and display math not isolated in its own paragraph stay
+on the existing compatibility path; inspect the manifest's remaining count.
+The build stops with a diagnostic on unsupported or oversized TeX rather than
+silently emitting broken math. On Pop!_OS use the existing TeX/Pandoc install
+option and LibreOffice for previews.
+
+```bash
+python -m b2s_markdown build lecture.md exports --format pptx-libreoffice
+python -m b2s_markdown build lecture.md exports --format pptx
+```

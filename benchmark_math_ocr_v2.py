@@ -58,12 +58,12 @@ def normalize(value):
     return re.sub(r"([_^])\{([A-Za-z0-9])\}", r"\1\2", value)
 
 
-def generate(out):
+def generate(out, development=DEVELOPMENT, challenge=CHALLENGE):
     from math_ocr_fixture import ink_rect
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     entries = [(name, latex, kind) for kind, group in
-               (("development", DEVELOPMENT), ("challenge", CHALLENGE))
+               (("development", development), ("challenge", challenge))
                for name, latex in group]
     tex = (r"\documentclass[12pt]{article}"+"\n"+r"\usepackage{amsmath,amssymb,bm}"+"\n"+
            r"\pagestyle{empty}\begin{document}"+"\n"+
@@ -92,7 +92,7 @@ def generate(out):
     return out
 
 
-def measure(fixture, module=None):
+def measure(fixture, module=None, normalize_fn=normalize):
     fixture=Path(fixture)
     truth=json.loads((fixture/"truth.json").read_text())
     if hashlib.sha256((fixture/"advanced.pdf").read_bytes()).hexdigest()!=truth["pdf_sha256"]:
@@ -121,7 +121,7 @@ def measure(fixture, module=None):
             if region:
                 try:
                     row["candidate"]=recognition.native_candidate(page,region)
-                    row["exact"]=normalize(row["candidate"])==normalize(ref["latex"])
+                    row["exact"]=normalize_fn(row["candidate"])==normalize_fn(ref["latex"])
                 except ValueError as exc:
                     row["error"]=str(exc)
             rows.append(row)

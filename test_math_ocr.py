@@ -16,8 +16,8 @@ from b2s_research_pipeline import ResearchRun, read_json
 
 
 def normalize(latex):
-    # Only remove spaces and braces around a single script token for fixture comparison.
-    return re.sub(r"([_^])\{([a-zA-Z0-9])\}", r"\1\2", re.sub(r"\s+", "", latex))
+    # Remove spaces, explicit thin space and braces around a single script token.
+    return re.sub(r"([_^])\{([a-zA-Z0-9])\}", r"\1\2", re.sub(r"\s+", "", latex.replace(r"\,", "")))
 
 
 class MathOCRTests(unittest.TestCase):
@@ -215,6 +215,17 @@ class ScientificFixtureTests(unittest.TestCase):
             with pdf.open(root/"scan.pdf") as doc:
                 for page in doc:
                     self.assertFalse([b for k,b,_ in regions(page, lines_on(page), []) if k == "Equation"])
+
+    def test_matrix_sum_integral_and_ambiguous_structures(self):
+        from benchmark_math_ocr_v3 import generate, measure
+        with tempfile.TemporaryDirectory() as temp:
+            result=measure(generate(Path(temp)/"v3"))
+            self.assertEqual(result["groups"]["all"]["wrong"],0)
+            self.assertEqual(result["groups"]["development"]["exact"],12)
+            self.assertGreaterEqual(result["groups"]["challenge"]["exact"],6)
+            rows={row["id"]:row for row in result["rows"]}
+            for name in ("limit","cases","binomial","four_rows","double_integral","determinant"):
+                self.assertIsNone(rows[name]["candidate"],name)
 
     def test_advanced_reconstruction_and_attention_workflow(self):
         from benchmark_math_ocr_v2 import generate, measure, normalize
