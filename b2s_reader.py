@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -101,7 +102,7 @@ def read(path: Path) -> list[Block]:
     text = path.read_text(encoding="utf-8")
     lines = text.split("\n")
     # A direct .venv/bin/book2slides-desktop launch need not activate the venv.
-    private = Path(sys.prefix)/"bin/pandoc"
+    private = (Path(sys.prefix)/"Scripts"/"pandoc.exe" if os.name=="nt" else Path(sys.prefix)/"bin/pandoc")
     pandoc = str(private) if sys.prefix != sys.base_prefix and private.is_file() else "pandoc"
     result = subprocess.run(
         [pandoc, "--sandbox", "-f", "commonmark_x+sourcepos+tex_math_dollars",

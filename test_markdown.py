@@ -24,7 +24,7 @@ class MarkdownTests(unittest.TestCase):
 
     def test_private_pandoc_from_venv(self):
         from unittest.mock import patch
-        private=self.root/"bin"/"pandoc"
+        private=(self.root/"Scripts"/"pandoc.exe" if md.os.name=="nt" else self.root/"bin"/"pandoc")
         private.parent.mkdir()
         private.write_text("test")
         private.chmod(0o755)

@@ -834,6 +834,10 @@ class Studio(QMainWindow):
         if self.proc and self.proc.processId():
             self.stopping = True
             self.status.setText("Stopping…")
+            if sys.platform == "win32":
+                # Windows has no POSIX SIGINT delivery to a detached Qt worker.
+                self.proc.kill()
+                return
             try:
                 os.kill(self.proc.processId(),signal.SIGINT)
             except ProcessLookupError:

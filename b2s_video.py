@@ -409,6 +409,9 @@ class Video(QDialog):
         self.status.setText("Stopping…")
         p=self.proc
         pid=p.processId()
+        if sys.platform == "win32":
+            p.kill()
+            return
         def interrupt(sig):
             if self.proc is not p:
                 return
