@@ -2,6 +2,54 @@
 
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
+## Desktop: unified Developer Workspace
+
+The standard `book2slides-desktop` launcher (including the Linux installer and
+the Windows launcher) now opens directly into the Developer Workspace, with
+**Step 1 · Import** through **Step 6 · Export** in one window. Use the Course
+navigator to choose a textbook, choose an output folder, and open or resume a
+`textbook.json` project. **File → Recent textbook projects** remembers these
+projects. In Step 4 or Step 6, **Export available slides…** snapshots any
+saved slide drafts as separate lecture and (in Book mode) chapter PowerPoints,
+even while other lectures or agent stages are unfinished. Missing narration,
+visuals and review stages are identified; pending narration is only a placeholder.
+Pause generation before local export. Use **Open intermediate export** to reopen
+the latest snapshot. Previously exported files remain in their own folders.
+
+When exiting, confirm **Are you sure you want to close the app?** If production is
+running, the confirmation pauses after the current request and then closes. On
+reopening the same project, Step 4 restores its lecture/chapter/course scope and
+continues from missing agent stages only after you approve the remaining requests.
+A request interrupted before its response was saved may require a paid retry.
+Intermediate export never consumes AI credits or enables final-course video by itself.
+
+Invalid agent responses are checked for safe local repairs first (for example,
+tabs or carriage returns in prose and missing curriculum objectives recoverable
+from the approved outline). The original response is archived and all existing
+validation still applies. Unrepairable results remain failed with their
+checkpoint. When approving a production run with a positive budget, optionally
+authorize one additional same-provider corrective call per failed stage;
+the extra request is separately estimated and reserved. No automatic paid retry
+is enabled by default.
+
+**Settings → Claude API… / OpenAI API…** uses the same desktop keyring
+as before; choose the provider in Step 4. The Research IDE, Markdown studio,
+math OCR and Colab ZIP diagnostics remain available in Tools / View.
+
+For a project created in the old five-step wizard (`project.b2s`), or its
+specialized Colab preparation, Ollama and offline sample workflows, explicitly
+launch the compatibility interface:
+
+```bash
+.venv/bin/book2slides-desktop --legacy-wizard
+# or: python -m b2s_gui --legacy-wizard
+```
+
+No existing project is rewritten or migrated by changing the launcher. The
+legacy walkthroughs below refer to this compatibility interface. For current
+navigation, PDF search, shortcuts and the six-step workflow, see the
+[Developer Workspace guide](docs/research-workspace.md).
+
 ## Book2Slides 3.0 — textbook-scale production
 
 On **Generate slides**, select an unfinished lecture in an existing course run and choose **Repair or move lecture to Colab**. If Book2Slides saved a rejected response, you can edit and validate its JSON locally. To generate the lecture with Qwen on a Colab GPU, export its notebook, upload it to Colab, and run the three cells. The notebook contains the selected lecture’s source passages. It uses temporary runtime storage and uploads no files automatically. Download its draft JSON and import it into the same lecture. Resume the course using its existing provider settings after importing as many individual lecture drafts as you want to use. Valid saved drafts are reused.
@@ -479,7 +527,9 @@ python3 -m venv .venv
 
 If you already have a working virtual environment, use that Python and skip creating another environment. Start the installed app again with `.venv/bin/book2slides-desktop`. After pulling changes, repeat the pip install command before relaunching.
 
-### Try it without an API key
+### Try it without an API key (compatibility wizard)
+
+Launch with `book2slides-desktop --legacy-wizard` for this older sample walkthrough.
 
 1. Click **Markdown sample**, leave **Entire source** selected and use the local outline. Choose a parent folder or keep the default under ~/Book2Slides.
 2. Click **Create outline**. Select a lecture to edit its title, objectives and prerequisites. Use the arrows to change order. Click **Approve outline**.
@@ -489,7 +539,7 @@ If you already have a working virtual environment, use that Python and skip crea
 
 Each new outline gets its own project folder. Reopen **project.b2s** with **Open project**. Keep the original sources and local assets in place and open only trusted projects. Once generation has created checkpoints, start a new project for a different outline or model. **Stop** interrupts the active worker. Reopen the saved project to resume using completed drafts.
 
-### Use your own material
+### Use your own material (compatibility wizard)
 
 Drop a PDF, Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. Use Ollama locally, choose Claude, or select OpenAI with a compatible model and a key from **OpenAI API** or the `OPENAI_API_KEY` environment variable. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
 

@@ -1,6 +1,11 @@
-# Book2Slides Research Workspace (prototype)
+# Book2Slides Developer Workspace
 
-The original Studio **Developer Workspace** button opens a Python research environment.
+The installed desktop launcher now opens this workspace directly. Step 1 begins
+with the course navigator; no separate five-step wizard is opened.
+Open existing `textbook.json` courses with File → Open textbook project or
+File → Recent textbook projects. Set saved Claude/OpenAI credentials in Settings.
+Older `project.b2s` projects and wizard-specific features are still available
+via `book2slides-desktop --legacy-wizard`, without conversion or deletion.
 The original ZIP diagnostic dialog is retained as a dock (View → Colab ZIP diagnostics)
 and its command-line interface is unchanged:
 
@@ -89,8 +94,8 @@ Complex layouts and long books require spot checking and page-range batches. Dra
 baseline, not the main AI lecture-generation pipeline; their editable PowerPoint
 text and notes are separate from the PDF-derived picture objects. Text is shortened
 on slides to fit the template; full source lines and the draft wording are retained
-in notes. The existing Import / Plan / Generate / Review / Export and Colab flows
-are unchanged. LibreOffice preview errors do not invalidate an exported deck.
+in notes. The legacy Import / Plan / Generate / Review / Export and Colab preparation flows
+remain available through the explicit compatibility launch. LibreOffice preview errors do not invalidate an exported deck.
 
 ## Tests
 
@@ -127,18 +132,38 @@ Colab diagnostics still work. Choose **View → Reset panel layout** to restore 
    cloud data, checks the persistent production budget and asks for consent before
    calls. Provider keys are acquired through existing connection controls; no keys
    are written to textbook projects. Prior course knowledge is bounded and reused
-   in sequential generation. The optional lower-cost routing uses the existing
+   in sequential generation. Malformed prose whitespace and missing/blank curriculum
+   objective lists (restored from the approved outline) are repaired locally and
+   validated again; the original response is archived. Reopening production
+   attempts the same repair for saved incomplete stages without overwriting completed
+   agents. Irrecoverable responses display the failing field, where known, and keep
+   their checkpoint. With a positive production budget you may explicitly enable
+   one extra corrective request per failed stage in the run approval dialog.
+   This uses the same provider and cited context, reserves its own estimate, and
+   stops after a second failure; network errors, refusals and token-limit failures
+   do not trigger corrective calls. Actual charges may differ from estimates.
+   The optional lower-cost routing uses the existing
    model price table; estimates are not guaranteed bills.
 5. Pause after a request; stop interrupts a worker (its estimate may remain
    reserved), and resume from checkpoints. Reset selected lecture archives the
    old outputs without resetting spending or unrelated lectures. Inspect in Agent
    Studio for manual review/editing; paid generation is routed through course
    production to honor the same budget. Individual completed lectures can export
-   there. Full course export requires all six agents for all lectures, then emits
-   lecture and chapter decks, notes, knowledge index, QC and assessment packages.
+   there. **Export available slides…** exports every lecture with a saved slide
+   draft in the selected export scope (all available, selected chapter or selected
+   lecture). It preserves any actual speaker notes, explicitly marks missing stages
+   and includes a manifest/README and separate lecture/chapter decks. It never
+   marks a draft published or enables final video. Export while idle or after
+   pausing generation; the separate snapshot is local and cannot overwrite older
+   snapshots or a final course. Full course export still requires all six agents for
+   all lectures, then emits lecture and chapter decks, notes, knowledge index,
+   QC and assessment packages.
 6. Reopen via **Open project** and select `textbook.json`. Approved revisions and
-   historical agent outputs remain separate; changes to an approved outline create
-   a new revision on approval. The current PDF must be unchanged. Existing research
+   historical agent outputs remain separate; generation scope and last lecture
+   selection persist per approved revision. Reopen Step 4 and review/approve
+   only the remaining requests. Closing prompts for confirmation; if a request
+   is active, confirm to finish that request, save and pause before closing.
+   Changes to an approved outline create a new revision on approval. The current PDF must be unchanged. Existing research
    runs and legacy projects are not migrated or overwritten.
 
 Direct launch (with the installed environment):
@@ -167,10 +192,24 @@ Settings offers a persistent light/dark theme, font size and per-project slide d
 
 - Search the navigator by chapter, lecture or slide title. Completed and partial
   lectures show ✓ and ◐ respectively; an empty circle indicates no saved agent results.
-- The source PDF viewer renders a single page on demand, with page number, text
-  highlights, zoom and detected scientific regions. Export a selected region into
-  a **new** PNG file; extraction verifies the original file hash. This is a source
-  browser, not a PDF annotation editor. Non-PDF projects use their text passages.
+- The source PDF viewer renders a single page on demand, with page number, zoom
+  and detected scientific regions. Click **Open PDF window…** in the dock or
+  **View source PDF** in the outline review to open a larger, independent viewer
+  on the selected original page. Double-click the native title bar or use the
+  maximize button / F11 to maximize and restore the PDF and large review dialogs.
+- Click the PDF canvas to navigate with **Left/Right** (previous/next page),
+  **Up/Down** (scroll at higher zoom; turn pages at the edges), **Page Up/Down**
+  (turn pages), and **Home/End** (first/last page). The search and page-number
+  fields keep their normal text-editing behavior.
+- **Ctrl+F** focuses the PDF search field. Enter a phrase and click **Search**
+  or press Enter to scan the entire PDF locally, not just the selected chapter.
+  **Prev hit / Next hit**, Shift+F3 / F3 step through results and wrap at the
+  ends; the active result is highlighted and brought into view. Search yields
+  between small batches and can be stopped; refine terms if the 20,000-region
+  limit is reached. Search finds selectable text, not text in image-only pages.
+  Export a selected scientific region into a **new** PNG file; extraction
+  verifies the original file hash. The source PDF is never edited. Non-PDF projects
+  use their text passages.
 - Generate the slides, notes and visuals stages before opening authoring. Drag to
   reorder slide thumbnails or use Add, Copy, Delete; edit title/body and source
   assignments in the inspector, and write unique notes under the canvas. Save

@@ -129,6 +129,50 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(self.p.mode,"authoring");self.assertEqual(self.p.editor.session.index,1)
         self.p.theme("light");self.assertIn("#f2f5f8",self.w.styleSheet())
         self.p.theme("dark")
+    def test_outline_review_and_original_pdf_are_maximizable(self):
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtWidgets import QDialog, QPushButton
+        from b2s_professional import PDFViewer
+        panel=self.w.course_panel
+        original=fingerprint(self.project.source)
+        errors=[]
+        def inspect_pdf():
+            dialog=self.app.activeModalWidget()
+            try:
+                self.assertEqual(dialog.windowTitle(),"Original PDF")
+                self.assertTrue(dialog.windowFlags() & Qt.WindowMaximizeButtonHint)
+                viewer=dialog.findChild(PDFViewer)
+                self.assertEqual(viewer.page.value(),1)
+                self.assertEqual(viewer.path,self.project.source)
+                dialog.showMaximized();self.app.processEvents()
+                self.assertTrue(dialog.isMaximized())
+                dialog.showNormal();self.app.processEvents()
+                self.assertFalse(dialog.isMaximized())
+            except BaseException as error:errors.append(error)
+            finally:
+                if dialog:dialog.reject()
+        def inspect_outline():
+            dialog=self.app.activeModalWidget()
+            try:
+                self.assertIsInstance(dialog,QDialog)
+                self.assertEqual(dialog.windowTitle(),"Review course outline")
+                self.assertTrue(dialog.windowFlags() & Qt.WindowMaximizeButtonHint)
+                dialog.showMaximized();self.app.processEvents()
+                self.assertTrue(dialog.isMaximized())
+                dialog.showNormal();self.app.processEvents()
+                self.assertFalse(dialog.isMaximized())
+                QTimer.singleShot(70,inspect_pdf)
+                next(b for b in dialog.findChildren(QPushButton)
+                     if b.text()=="View source PDF").click()
+            except BaseException as error:errors.append(error)
+            finally:
+                if dialog:dialog.reject()
+        QTimer.singleShot(70,inspect_outline)
+        panel.approve()
+        if errors:raise errors[0]
+        self.assertEqual(fingerprint(self.project.source),original)
+        self.assertTrue(panel.approved_now)
+
     def test_authoring_save_reorder_arrange_and_review(self):
         from PySide6.QtCore import Qt, QPoint
         from PySide6.QtTest import QTest
@@ -274,8 +318,12 @@ class StudioTests(unittest.TestCase):
         controller.steps[6].trigger()
         guide=controller.guide_dialog
         self.assertIn("Export slides and optional video",[w.text() for w in guide.findChildren(QLabel)])
-        with patch.object(prod,"release",side_effect=AssertionError("unexpected export")):
-            next(w for w in guide.findChildren(QPushButton) if w.property("workflowContinue")).click()
+        from PySide6.QtWidgets import QDialog
+        action=next(w for w in guide.findChildren(QPushButton) if w.property("workflowContinue"))
+        self.assertEqual(action.text(),"Export available slides")
+        with patch.object(QDialog,"exec",return_value=0),patch.object(prod,"start") as start:
+            action.click()
+            start.assert_not_called()  # Cancel the new intermediate-export confirmation.
         self.assertEqual(controller.mode,"production")
         self.assertTrue(controller.steps[6].isChecked())
         self.assertFalse(prod.publish.isEnabled())

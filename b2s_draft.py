@@ -357,7 +357,7 @@ target length for that slide. Ignore full-deck coverage and minimum count."""
     return board
 
 
-def render(chapter, board, plan, lesson, blocks, visuals, dest, publish, *, quiet=False, design=Design()):
+def render(chapter, board, plan, lesson, blocks, visuals, dest, publish, *, quiet=False, design=Design(), intermediate=False):
     """Stage review and PowerPoint from the same checked rows and assets."""
     rows = board["slides"]
     total = sum(len(r["notes"].split()) for r in rows)
@@ -458,7 +458,8 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
                 if "figure" in entry:
                     name = entry["figure"]
                     (ready / name).write_bytes((stage / name).read_bytes())
-            board = dict(board, status="approved", revision=digest([board,design.metadata]))
+            if not intermediate:
+                board = dict(board, status="approved", revision=digest([board,design.metadata]))
         else:
             (ready / "lecture.pptx").unlink()
             (ready / "speaker-notes.md").unlink()

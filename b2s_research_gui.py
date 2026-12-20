@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QEvent, QTimer, QProcess, QProcessEnvironment, Qt, QRegularExpression, QSize, QRect, QPoint
+from PySide6.QtCore import QEvent, QTimer, QProcess, QProcessEnvironment, Qt, QRegularExpression, QSize, QRect, QPoint, QSettings
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPixmap, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QHBoxLayout, QHeaderView, QMenu,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QToolBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from b2s_connection import DesktopCredentials
 from b2s_research_pipeline import ResearchRun, STAGES, read_json
 
 STAGE_LABELS = {
@@ -159,10 +160,13 @@ class EquationSelector(QLabel):
             self.start = None
 
 
-class ResearchWindow(QMainWindow):
+class ResearchWindow(QMainWindow, DesktopCredentials):
     def __init__(self, parent=None, source=None, workspace=None, diagnostics=None):
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
+        self.session_settings = QSettings("Book2Slides", "Book2Slides")
+        if parent is None:
+            self.init_credentials()
         self.setWindowTitle("Book2Slides 4.0 · Textbook-to-Course Studio")
         self.resize(1450, 900)
         self.setMinimumSize(960, 690)
@@ -176,6 +180,11 @@ class ResearchWindow(QMainWindow):
         self.busy = False
         self.ready = False
         self.closing = False
+        self.confirm_on_close = False  # Enabled by the standalone desktop entry below.
+        self._close_after_pause = False
+        self._close_timer = QTimer(self)
+        self._close_timer.setInterval(150)
+        self._close_timer.timeout.connect(self.finish_close_after_pause)
         self.buffer = b""
         self.kernel_process = QProcess(self)
         self.kernel_process.readyReadStandardOutput.connect(self.read_kernel)
@@ -227,6 +236,9 @@ class ResearchWindow(QMainWindow):
         self.setCorner(Qt.BottomLeftCorner, Qt.LeftDockWidgetArea)
         self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
         self.diagnostics_dock = None
+        if callable(diagnostics):
+            diagnostics = diagnostics(self)
+            self.diagnostics = diagnostics
         if diagnostics:
             diagnostics.setAttribute(Qt.WA_DeleteOnClose, False)
             diagnostics.setParent(self, Qt.Widget)
@@ -247,6 +259,13 @@ class ResearchWindow(QMainWindow):
         self.start_kernel()
         from b2s_professional import ProfessionalWorkspace
         self.professional=ProfessionalWorkspace(self)
+
+    def last_directory(self, key, default=None):
+        location = self.session_settings.value(f"directories/{key}", "", type=str)
+        return Path(location) if location and Path(location).is_dir() else (default or Path.home())
+
+    def remember_directory(self, key, path):
+        self.session_settings.setValue(f"directories/{key}", str(Path(path).resolve()))
 
     def action(self, menu, title, slot, shortcut=None, needs_kernel=False, toolbar=True):
         item = QAction(title, self)
@@ -551,7 +570,8 @@ print(preview_path)
             from b2s_math_ocr import safe_latex
             run = ResearchRun(self.run_dir)
             item = run.math_reviews().get(asset["path"], {})
-            dialog = QDialog(self)
+            from b2s_textbook_gui import enable_dialog_maximize
+            dialog = enable_dialog_maximize(QDialog(self))
             dialog.setWindowTitle(f"Review equation · PDF p. {asset['page']}")
             dialog.resize(690, 450)
             layout = QVBoxLayout(dialog)
@@ -997,11 +1017,45 @@ print(preview_path)
         super().resizeEvent(event)
         self.scale_image()
 
+    def finish_close_after_pause(self):
+        if not self.course_panel.is_busy():
+            self._close_timer.stop()
+            self.close()
+
     def closeEvent(self, event):
-        if self.course_panel.is_busy():
-            self.problem("Pause or stop course production / local planning before closing this window.")
+        queue=getattr(self.course_panel,"video_queue",None)
+        if queue and queue.proc:
+            self.problem("Stop or finish the video queue before closing Book2Slides.")
             event.ignore()
             return
+        if self.course_panel.is_busy():
+            production=self.course_panel.production
+            if self.confirm_on_close and production and production.proc and production.task:
+                if not self._close_after_pause:
+                    answer=QMessageBox.question(self,"Close Book2Slides?",
+                        "Are you sure you want to close the app?\n\n"
+                        "Finish the current AI request, save its result, pause generation and close? "
+                        "No further requests will start. Reopen this project to review and resume.",
+                        QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
+                    if answer==QMessageBox.Yes:
+                        self._close_after_pause=True
+                        production.pause()
+                        self._close_timer.start()
+                event.ignore()
+                return
+            self.problem("Wait for local planning/export to finish or stop it before closing. Completed checkpoints are preserved.")
+            event.ignore()
+            return
+        confirmed=self._close_after_pause
+        self._close_after_pause=False
+        self._close_timer.stop()
+        if self.confirm_on_close and not confirmed:
+            if QMessageBox.question(self,"Close Book2Slides?",
+                    "Are you sure you want to close the app?\n\n"
+                    "Saved lecture checkpoints and exports remain available. Reopen the project to resume.",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                event.ignore()
+                return
         if not self.course_panel.saved_or_discard():
             event.ignore()
             return
@@ -1033,7 +1087,8 @@ def main():
     parser.add_argument("--course",type=Path,help="Open a textbook studio project directory")
     args = parser.parse_args()
     app = QApplication(sys.argv[:1])
-    window = ResearchWindow(source=args.pdf, workspace=args.workspace)
+    from b2s_developer import DeveloperWorkspace
+    window = DeveloperWorkspace(source=args.pdf, workspace=args.workspace)
     if args.run:
         window.load_run(args.run)
         window.workspace_tabs.setCurrentWidget(window.editors)
@@ -1041,6 +1096,7 @@ def main():
     if args.course:
         window.course_panel.load(args.course)
     window.show()
+    window.restore_keys()
     return app.exec()
 
 

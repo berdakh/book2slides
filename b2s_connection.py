@@ -1,5 +1,6 @@
 """Read-only, asynchronous checks for cloud API keys."""
 import json
+import os
 import sys
 
 from PySide6.QtCore import QTimer,QUrl,QProcess,QProcessEnvironment
@@ -253,3 +254,63 @@ class ConnectionDialog(QDialog):
         self.stop()
         self.status.setText("Connection timed out after 15 seconds. Try again.")
         self.controls()
+
+
+class DesktopCredentials:
+    """Shared credential lifecycle for both desktop entry points."""
+
+    def init_credentials(self):
+        self.keys = {provider: os.environ.get(provider, "").strip() for provider in PROVIDERS}
+        self.saved_keys = set()
+        self.key_errors = set()
+        self.loading_keys = set()
+
+    def credentials_changed(self):
+        pass
+
+    def restore_keys(self):
+        def loaded(provider,ok,value):
+            self.loading_keys.discard(provider)
+            if not ok:
+                self.key_errors.add(provider)
+            elif value:
+                self.keys[provider]=value
+                self.saved_keys.add(provider)
+                self.credentials_changed()
+        for provider in PROVIDERS:
+            self.loading_keys.add(provider)
+            keyring(self,provider,"lookup",lambda ok,value,p=provider:loaded(p,ok,value))
+
+    def ensure_key(self,provider):
+        if provider in self.loading_keys:
+            self.status.setText("Waiting for your login keyring. Try again after it unlocks.")
+            return False
+        if not self.keys[provider]:
+            self.configure_api(provider)
+        return bool(self.keys[provider])
+
+    def configure_api(self,provider):
+        if provider in self.loading_keys:
+            self.status.setText("Waiting for your login keyring. Try again after it unlocks.")
+            return
+        dialog = ConnectionDialog(self,provider,self.keys[provider],provider in self.saved_keys,
+                                  provider in self.key_errors)
+        result = dialog.exec()
+        if result:
+            name = PROVIDERS[provider][0]
+            if result==2:
+                self.saved_keys.discard(provider)
+                self.keys[provider]=""
+                message=" key cleared." if provider not in self.key_errors else " session cleared. Keyring unavailable."
+            else:
+                self.keys[provider]=dialog.key.text().strip() or dialog.current
+                message=" key set for this session."
+                if result==3:
+                    self.saved_keys.add(provider)
+                    self.key_errors.discard(provider)
+                    message=" key saved in your desktop keyring."
+            self.status.setText(name+message)
+            self.credentials_changed()
+        dialog.current = ""
+        dialog.key.clear()
+        dialog.deleteLater()

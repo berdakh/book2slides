@@ -259,6 +259,7 @@ class Studio(QDialog):
 
     def open_lesson(self,index):
         self.team=a.Team(self.host.root,self.plan,index+1)
+        repaired=self.team.repair_saved()
         if not self.team.state["routes"] and not self.team.results:
             prefer_claude=(self.host.stage==2 and self.host.provider.currentData()=="claude") or (
                 self.host.keys.get(claude.KEY) and not self.host.keys.get(a.OPENAI))
@@ -267,7 +268,7 @@ class Studio(QDialog):
                     self.team.state["routes"][role]=dict(model=claude.PREFIX+claude.DEFAULT,instruction="")
         self.description.setText(self.team.lesson["title"]+"    /    "+str(len(self.team.source))+" passages    /    "+self.plan["audience"])
         self.limit.setValue(self.team.state.get("limit",0))
-        self.notice.setText("Select an agent to inspect its work or change its model in Settings.")
+        self.notice.setText(f"Automatically repaired {len(repaired)} saved stage(s). No additional API calls." if repaired else "Select an agent to inspect its work or change its model in Settings.")
         self.select(next((k for k in ROLES if k not in self.team.results),"review"))
 
     def status_for(self,k):
@@ -292,7 +293,7 @@ class Studio(QDialog):
         team,r=self.team,self.role
         results=team.results
         working=bool(self.proc)
-        self.tag.setText(f"AGENT   {ROLES.index(r)+1:02}    /    "+self.status_for(r).upper())
+        self.tag.setText(f"AGENT   {ROLES.index(r)+1:02}    /    "+self.status_for(r).upper()+(" · AUTO-REPAIRED" if team.repair_notice(r) else ""))
         self.title.setText(NAMES[r])
         self.count.setText(f"{len(results)} of 6 complete")
         self.progress.setValue(len(results))
