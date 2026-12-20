@@ -357,6 +357,14 @@ def latex_check(expression: str) -> dict:
         return dict(valid=False, error=str(exc).splitlines()[-1][:180])
 
 
+def initial_equation_value(equation: dict) -> str:
+    """Prefill a valid optional local OCR suggestion, preserving original text."""
+    proposed = equation.get("suggested_latex")
+    if isinstance(proposed, str) and latex_check(proposed)["valid"]:
+        return proposed
+    return equation.get("latex", "")
+
+
 def render_latex(expression: str) -> bytes:
     """Render the same MathText expression that passed the local syntax gate."""
     result = latex_check(expression)
