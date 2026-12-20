@@ -192,7 +192,7 @@ def check(rows, blocks, visuals, *, allow_overflow=False):
         raise ValueError("Expected an opening and a closing slide")
     seen, scripts = set(), {}
     for i, row in enumerate(rows, 1):
-        if not isinstance(row, dict) or set(row) - {"layout", "figure_view","equation_edit","science"} != (FIELDS | META):
+        if not isinstance(row, dict) or set(row) - {"layout", "figure_view","equation_edit","science","element_boxes","text_style"} != (FIELDS | META):
             raise ValueError(f"Unexpected or missing fields on slide {i}")
         if (row["id"] != f"s{i}" or type(row["locked"]) is not bool
                        or not strings([row["model"], row["prompt_version"]])):
@@ -219,6 +219,12 @@ def check(rows, blocks, visuals, *, allow_overflow=False):
             if not visual or "equation" in visuals[visual]:
                 raise ValueError("Figure settings require a cited figure")
             settings(row["figure_view"])
+        if "text_style" in row:
+            from b2s_layout import checked_text_style
+            checked_text_style(row["text_style"])
+        if "element_boxes" in row:
+            from b2s_layout import checked_boxes
+            checked_boxes(row["element_boxes"],bool(visual or "equation_edit" in row or "science" in row))
         title, body, notes = row["title"], row["body"], row["notes"]
         if not strings([title, body, notes]) or any(
                 re.search(r"[\x00-\x09\x0b-\x1f]", t) for t in (title, body, notes)):
@@ -385,8 +391,9 @@ img{max-width:100%;max-height:210px}aside{align-self:center}
         figures = []
         for row in rows:
             entry = {k: row[k] for k in ("title", "body", "notes")}
-            if "layout" in row:
-                entry["layout"] = row["layout"]
+            for key in ("layout","element_boxes","text_style"):
+                if key in row:
+                    entry[key] = row[key]
             pages = sorted({blocks[k]["start"] for k in row["source_ids"] if blocks[k]["file"].lower().endswith(".pdf")})
             if pages:
                 entry["citation"] = chapter.name+" · p. "+", ".join(map(str,pages))

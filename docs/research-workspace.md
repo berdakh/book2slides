@@ -153,3 +153,52 @@ Chapter discovery and local objectives are heuristic; inspect before approving.
 Scanned pages need OCR. The planner does not generate model-quality teaching
 material without the existing AI generation workflow. The original PDF is
 never modified. Review source citations and scientific content before teaching.
+
+## Professional GUI
+
+The workspace toolbar switches the same course between four specialized views:
+**Course planning** (outline plus source PDF), **Slide authoring** (visual editor,
+thumbnails, properties and notes), **Research IDE** (Python, console, variables
+and stages) and **AI production** (agent checkpoints, approval and course overview).
+The View menu reopens and floats the main docks; the embedded slide editor has
+horizontal and vertical splitters, and **Focus canvas** hides the surrounding docks.
+Settings offers a persistent light/dark theme, font size and per-project slide design.
+
+- Search the navigator by chapter, lecture or slide title. Completed and partial
+  lectures show ✓ and ◐ respectively; an empty circle indicates no saved agent results.
+- The source PDF viewer renders a single page on demand, with page number, text
+  highlights, zoom and detected scientific regions. Export a selected region into
+  a **new** PNG file; extraction verifies the original file hash. This is a source
+  browser, not a PDF annotation editor. Non-PDF projects use their text passages.
+- Generate the slides, notes and visuals stages before opening authoring. Drag to
+  reorder slide thumbnails or use Add, Copy, Delete; edit title/body and source
+  assignments in the inspector, and write unique notes under the canvas. Save
+  writes the same lecture checkpoint and invalidates the stale AI review.
+- Select **Arrange elements** to move title, body or the scientific visual frame;
+  drag the bottom-right handle to resize. Double-click a frame to edit its content.
+  Uncheck to restore automatic layout. Overlapping/out-of-bounds frames or unreadable
+  text fail validation. Animated scientific sequences retain automatic geometry.
+  The Style tab changes layout, font family, maximum text sizes and colors.
+  Ordinary scientific diagrams export as editable grouped shapes; PDF crops and
+  complex MathText remain images. This is frame-based authoring, not an unrestricted
+  drawing editor. Layout and text appearance are shared by preview and PPTX export.
+- In AI production, click any agent to inspect saved results, last errors, prerequisites
+  and the next estimate. **Run / retry selected agent** previews and asks for approval
+  for exactly one request. It applies the same ledger and budget as course generation,
+  archives the prior state and pauses after the request. An upstream result change
+  can invalidate dependent agents and a saved canvas. Only the approved lecture's
+  scoped text and context are sent; the PDF images stay local.
+- The overview counts saved agent results and slides, tracks remaining scope cost
+  estimates and reported/estimated spend, and lists outline and quality flags.
+  These flags are not a guarantee of correctness.
+
+Keyboard: Ctrl+S saves the current script/outline/lecture, F5 runs Python or opens
+presenter mode, Ctrl+Enter runs a Python cell in the Research IDE; Ctrl+Z and
+Ctrl+Shift+Z undo/redo canvas edits. Unsaved lecture edits prompt before switching.
+The installed CLI and previous standalone studios remain available.
+
+Run the new offline integration tests with:
+
+```bash
+QT_QPA_PLATFORM=offscreen python -m unittest -v test_professional
+```

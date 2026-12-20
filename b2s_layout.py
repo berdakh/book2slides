@@ -98,6 +98,8 @@ class Canvas:
         self.regions = []
         self.report = []
         self.serif = False
+        self.text_style={}
+        self.text_bg={}
         self.preview = None if slide is not None else Image.new("RGB",(960,540),"white")
 
     def region(self, kind, x, y, w, h):
@@ -123,6 +125,19 @@ class Canvas:
     def text(self, name, value, rect, sizes, color=NAVY, bold=False):
         x, y, w, h = rect
         serif = self.serif and name == "Title"
+        if name in ("Title","Body") and self.text_style:
+            style=self.text_style
+            if style.get("font","auto")!="auto":serif=style["font"]=="serif"
+            prefix=name.lower()
+            maximum=style.get(prefix+"_size")
+            if maximum:
+                floor=26 if name=="Title" else 18
+                sizes=sorted(set([maximum,floor]+list(range(floor,maximum+1,2))),reverse=True)
+            chosen=style.get(prefix+"_color")
+            if chosen:
+                if contrast(chosen,self.text_bg.get(name,"FFFFFF"))<3:
+                    raise ValueError(name+" text color has insufficient contrast. Choose automatic or a contrasting color.")
+                color=chosen
         size, lines = fit(value, w, h, sizes, bold, serif)
         height = len(lines)*size*1.28
         y += (h-height)/2
@@ -276,6 +291,134 @@ def preview_result(c,geometry):
     return c.preview
 
 
+def contrast(a,b):
+    def luminance(color):
+        rgb=[int(color[i:i+2],16)/255 for i in (0,2,4)]
+        r,g,b=[v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4 for v in rgb]
+        return .2126*r+.7152*g+.0722*b
+    x,y=sorted((luminance(a),luminance(b)))
+    return (y+.05)/(x+.05)
+
+
+def checked_text_style(value):
+    keys={"font","title_size","body_size","title_color","body_color"}
+    if not isinstance(value,dict) or set(value)-keys:
+        raise ValueError("Invalid slide text properties.")
+    if value.get("font","auto") not in ("auto","sans","serif"):
+        raise ValueError("Choose an available font family.")
+    for field,lo,hi in (("title_size",26,54),("body_size",18,36)):
+        if field in value and (type(value[field]) is not int or not lo<=value[field]<=hi):
+            raise ValueError("Choose a readable font size.")
+    for field in ("title_color","body_color"):
+        if field in value and (not isinstance(value[field],str) or not re.fullmatch("[0-9A-F]{6}",value[field])):
+            raise ValueError("Invalid text color.")
+    return value
+
+
+def manual_boxes(visual):
+    """Default instructor-arranged content frames in slide points."""
+    if visual:
+        return {"Title":[52,70,856,78],"Body":[52,151,856,72],"Visual":[52,232,856,260]}
+    return {"Title":[52,104,856,142],"Body":[52,260,856,224]}
+
+
+def checked_boxes(boxes, visual=None):
+    """Reject overlaps, non-finite values and boxes outside the teaching area."""
+    import math
+    required={"Title","Body"} | ({"Visual"} if visual else set())
+    if not isinstance(boxes,dict) or set(boxes)!=required:
+        raise ValueError("Arrange all slide elements or reset to automatic layout.")
+    result={}
+    for key,rect in boxes.items():
+        if not isinstance(rect,list) or len(rect)!=4 or any(type(v) not in (int,float) or not math.isfinite(v) for v in rect):
+            raise ValueError("Invalid element geometry.")
+        x,y,w,h=rect
+        if x<32 or y<68 or w<100 or h<40 or x+w>928.01 or y+h>498.01:
+            raise ValueError("Keep elements inside the slide teaching area.")
+        for other,(a,b,c,d) in result.items():
+            if max(x,a)<min(x+w,a+c)-.1 and max(y,b)<min(y+h,b+d)-.1:
+                raise ValueError(f"{key} overlaps {other}.")
+        result[key]=rect
+    return result
+
+
+def arranged(c,row,boxes,visual,root,t,ink,accent,bg):
+    """Draw the same explicit content frames in preview and native PPTX."""
+    c.text("Title",row["title"],boxes["Title"],[42,38,34,30,26],ink,True)
+    c.text("Body",row["body"],boxes["Body"],[30,28,26,24,22,20,18],ink)
+    if not visual:
+        return
+    x,y,w,h=boxes["Visual"]
+    if visual=="figure":
+        view=settings(row.get("figure_view",{}))
+        data=row["_pdf_bytes"] if "_pdf_bytes" in row else local_picture(root,row["figure"])
+        with Image.open(BytesIO(data)) as img:
+            if any(view["crop"]):
+                c.report.append("Check that the crop still matches the caption")
+                a,b,d,e=view["crop"]
+                iw,ih=img.size
+                img=img.crop((int(iw*a/100),int(ih*b/100),iw-int(iw*d/100),ih-int(ih*e/100)))
+                buf=BytesIO(); img.save(buf,"PNG"); data=buf.getvalue()
+            dims=img.size
+        desc=" ".join(filter(None,[row.get("caption",""),row.get("reference","")])).strip()
+        reserve=36 if desc else 0
+        if h-reserve<40:
+            raise ValueError("Leave room for the figure and its source caption.")
+        c.shape(x,y,w,h-reserve,WHITE)
+        c.picture(data,dims,(x,y,w,h-reserve),view=view)
+        if desc:
+            shown=desc
+            while shown:
+                try:
+                    fit(shown,w,reserve,[14,13,12],False); break
+                except ValueError:
+                    shown=shown[:-5].rstrip("…")+"…" if len(shown)>6 else ""
+            if not shown:
+                raise ValueError("Expand the figure to show its source caption.")
+            c.text("Caption",shown,(x,y+h-reserve,w,reserve),[14,13,12],ink)
+            if c.slide is not None:
+                # The figure remains an editable picture; preserve complete caption as alt text.
+                for obj in c.slide.shapes:
+                    if obj.name=="Figure":
+                        obj._element.nvPicPr.cNvPr.set("descr",desc)
+    elif visual=="equation":
+        eq=row["equation"]
+        if re.fullmatch(r"[a-zA-Z0-9 +*/().,=\-]+",eq) and len(eq)<=32:
+            c.text("Formula",eq,(x,y,w,h),[38,34,30,26,24],accent,True)
+        else:
+            data,a,b=formula(eq); c.picture(data,(a,b),(x,y,w,h),True)
+    else:
+        from b2s_science import draw
+        from b2s_motion import SCENES
+        from b2s_story import STEPS
+        spec=row["science"]
+        if spec["kind"] in SCENES or spec["kind"] in STEPS:
+            raise ValueError("Animated sequences retain their automatic layout.")
+        # Preserve the authored scientific specification. Native drawing stays
+        # editable inside a group; animated posters keep their existing marker.
+        scale=min(w/896,h/288)
+        if scale<.65:
+            raise ValueError("Keep scientific diagrams large enough to read.")
+        dw,dh=896*scale,288*scale
+        left,top=x+(w-dw)/2,y+(h-dh)/2
+        c.region("Scientific visual",left,top,dw,dh)
+        if c.preview is not None:
+            temp=Canvas(None,c.number)
+            temp.shape(0,0,960,540,bg)
+            draw(temp,spec,t,ink,accent)
+            pic=temp.preview.crop((32,210,928,498)).resize((round(dw),round(dh)),Image.Resampling.LANCZOS)
+            c.preview.paste(pic,(round(left),round(top)))
+        else:
+            from types import SimpleNamespace
+            group=c.slide.shapes.add_group_shape()
+            temp=Canvas(SimpleNamespace(shapes=group.shapes),c.number)
+            temp.shape(32,210,896,288,bg)
+            draw(temp,spec,t,ink,accent)
+            group.left,group.top,group.width,group.height=map(Pt,(left,top,dw,dh))
+            group.name="Scientific visual"
+    c.report.append("Instructor-arranged elements")
+
+
 def compose(slide, row, i, count, root, design=Design(),geometry=None):
     visual = next((k for k in ("figure","equation","science") if k in row), None)
     layout = row.get("layout", visual or ("title" if i == 1 else "recap" if i == count else "concept"))
@@ -290,12 +433,32 @@ def compose(slide, row, i, count, root, design=Design(),geometry=None):
     dark = design.mode == "dark" or (cover and design.mode == "mixed")
     bg, ink, accent = (t.night,WHITE,t.glow) if dark else (t.paper,t.ink,t.accent)
     pop = t.highlight if dark else t.ink
+    c.text_style=checked_text_style(row.get("text_style",{}))
+    c.text_bg={"Title":bg,"Body":t.tint if not visual and not cover and "element_boxes" not in row else bg}
     c.shape(0,0,960,540,bg)
     if "citation" in row and visual!="figure":
         citation = row["citation"]
         if len(citation)>94:
             citation = "…"+citation[-93:]
         c.text("PDF source",citation,(52,509,856,29),[12,11,10],ink)
+    if "element_boxes" in row:
+        boxes=checked_boxes(row["element_boxes"],visual)
+        if design.logo:
+            with Image.open(BytesIO(design.logo)) as logo:
+                c.shape(324,19,98,48,WHITE)
+                c.picture(design.logo,logo.size,(329,22,88,42),logo=True)
+        if design.brand:
+            c.text("Institution",design.brand,(436 if design.logo else 318,26,
+                   357 if design.logo else 475,34),[15,14,13,12],ink,True)
+        c.text("Page",f"{i:02} / {count:02}",(814,28,110,30),[14],accent,True)
+        c.shape(52,504,856,3,accent)
+        arranged(c,row,boxes,visual,root,t,ink,accent,bg)
+        if slide is None:
+            image=preview_result(c,geometry)
+            if geometry is not None:
+                geometry.update({"Arrange "+k:tuple(v) for k,v in boxes.items()})
+            return image
+        return f"Slide {i} · instructor-arranged · " + " · ".join(c.report)
     if visual == "figure" and settings(row.get("figure_view", {}))["placement"] == "full":
         draw_figure(c,row,root,ink,accent,full=True)
         if slide is None:

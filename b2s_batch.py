@@ -129,6 +129,12 @@ class Course:
         if not queue:
             return None
         team,role=queue[0]
+        return self.prepare_call(team,role,limit)
+
+    def prepare_call(self,team,role,limit=0):
+        """Validate one explicitly selected stage with the same production guards."""
+        if team not in self.teams or role not in agents.ROLES:
+            raise ValueError("Choose a stage in the active course.")
         if self.plan.get("model")=="offline-book":
             text=" ".join(team.source.values())
             if len(text.encode("utf8"))>book.MAX_BYTES*2:
@@ -151,7 +157,7 @@ class Course:
                 if file.stem!=job.get("reservation"):
                     continue
                 team=self.teams[saved["lecture"]-1]
-                if digest(team.state)==saved["state"] and job["role"] not in team.results:
+                if digest(team.state)==saved["state"] and (job["role"] not in team.results or job.get("retry")):
                     self.record(team,job,saved["reply"])
                 else:
                     self.ledger.finish(job["reservation"],job["model"],saved["reply"].get("tokens"))
