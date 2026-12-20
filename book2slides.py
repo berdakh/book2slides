@@ -91,6 +91,9 @@ def export(source, dest, design=Design()):
 
 
 def main():
+    if sys.argv[1:2] == ["markdown"]:
+        from b2s_markdown import main as markdown_main
+        raise SystemExit(markdown_main(sys.argv[2:]))
     if sys.argv[1:2] == ["video"]:
         from b2s_native_video import run
         return run(sys.argv[2:])
@@ -106,7 +109,7 @@ def main():
     if sys.argv[1:2] and sys.argv[1] in ("inspect", "plan", "approve"):
         from b2s_plan import run
         return run(sys.argv[1:])
-    parser = argparse.ArgumentParser(description=__doc__, epilog="Also available: inspect, plan, approve, course, draft, regenerate, review, publish. Use COMMAND --help.")
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Also available: inspect, plan, approve, course, draft, regenerate, review, publish, markdown. Use COMMAND --help.")
     parser.add_argument("storyboard", type=Path)
     parser.add_argument("output", type=Path)
     options(parser)

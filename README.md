@@ -701,3 +701,14 @@ The 0.4 CLI smoke test used Python 3.12.16 with preinstalled dependencies on Deb
 
 The two-lecture offline walkthrough produced six slides. The SlideStudio 1.7.0 import worker preserved the six approved scripts in order in both editable and rendered modes. The automated course tests cover simulated cloud interruption, interrupted export, order and asset isolation, changed drafts, manual edits and source changes. Cloud responses are simulated. Real model quality, the Lecture Director GUI and a complete narrated course still need a real chapter pilot.
 
+
+## Book2Slides 4.0 — Markdown lecture authoring
+
+The unified desktop now offers a Markdown Studio beside the existing visual slide
+editor, Research IDE and AI production workspace. Import an existing selected
+lecture or a completed research plan as a separate Markdown draft, edit LaTeX
+math and speaker notes, and render with Pandoc or Quarto to PowerPoint, Beamer PDF
+or Reveal.js. No model call is needed for rendering.
+
+See [Markdown Studio](docs/markdown-studio.md) for the optional Linux installation,
+supported syntax, CLI, render revisions and equation compatibility.

@@ -130,7 +130,7 @@ class ResearchWindow(QMainWindow):
     def __init__(self, parent=None, source=None, workspace=None, diagnostics=None):
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setWindowTitle("Book2Slides · Textbook-to-Course Studio")
+        self.setWindowTitle("Book2Slides 4.0 · Textbook-to-Course Studio")
         self.resize(1450, 900)
         self.setMinimumSize(960, 690)
         self.setStyleSheet(STYLE)
@@ -825,6 +825,15 @@ print(preview_path)
         if not self.course_panel.saved_or_discard():
             event.ignore()
             return
+        if getattr(self,"professional",None):
+            markdown=self.professional.markdown
+            if markdown.running():
+                self.problem("Wait for the Markdown build before closing this window.")
+                event.ignore()
+                return
+            if not markdown.confirm():
+                event.ignore()
+                return
         for index in range(self.editors.count()):
             if not self.confirm_script(self.editors.widget(index)):
                 event.ignore()
