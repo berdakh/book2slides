@@ -10,8 +10,13 @@ an equals sign. It is heuristic and display-oriented, not a general layout model
 1. Choose a PDF, create a run, **Extract PDF blocks**, **Render source visuals**.
 2. In Results select an Equation and open **Math OCR / equation review**. Choose
    **Recognize selected · PDF text** (or recognize all pending PDF-text candidates).
-   Simple linear equations, clear indices and single flat fractions can be
-   recovered without neural inference. Complex layouts abstain.
+   Simple linear equations and clear indices can be recovered without neural
+   inference. For recognized Computer Modern / AMS font encodings, a bounded
+   geometric parser also handles bold Latin letters/digits, blackboard-bold
+   Latin capitals, nested scripts, one fraction and one radical (including a
+   matched large-parenthesis pair around a fraction). Unsupported layouts,
+   fonts, multiple rules, accents and large operators abstain. Every result
+   remains a candidate requiring explicit comparison to the source crop.
 3. On image-only pages select the original Page, choose **Add equation crop from
    selected page**, and drag around the full expression. A new visuals revision
    preserves previous files; current downstream stages are invalidated as usual.
@@ -38,6 +43,10 @@ automatic visuals run starts new crop reviews; adding a manual crop carries forw
 valid earlier reviews. Do not delete old revision folders; they may hold crops
 referenced by newer revisions. Source and crop fingerprints prevent accidental
 reuse of stale approvals. This is not a cryptographic signature of authorship.
+PDF candidates now carry a recognizer version: recognize all pending refreshes
+unreviewed older-version candidates, without modifying approvals or rejections.
+Legacy PDF math-extension control glyph codes are marked unreadable in plain
+text/notes before XML export; native math recognition still reads raw glyphs.
 
 ## Optional image reader: pix2tex
 
@@ -77,6 +86,8 @@ the conditional native Office Math check.
 ```bash
 python math_ocr_fixture.py /tmp/b2s-math-fixture
 python benchmark_math_ocr.py /tmp/b2s-math-fixture --output /tmp/b2s-math-results.json
+python benchmark_math_ocr_v2.py generate /tmp/b2s-advanced-math-fixture
+python benchmark_math_ocr_v2.py measure /tmp/b2s-advanced-math-fixture --output /tmp/b2s-advanced-math-results.json
 QT_QPA_PLATFORM=offscreen python -m unittest -v test_math_ocr test_pdf test_research test_markdown
 ```
 
@@ -105,3 +116,25 @@ The synthetic fixture is a small regression sample, not independent textbook
 validation. Multi-column displays, unusual fonts, broken text maps, noisy scans,
 and equation numbering require further tests. Automatic scan localization and
 general complex-math OCR are not claimed.
+
+## Advanced digital fixture
+
+The new fixture uses 25 independently specified LaTeX formulas on 25 digital
+single-equation pages (15 development, 10 post-development challenge examples).
+It tests style and nested script hierarchy, including multi-head attention,
+scaled dot-product attention, simple radicals, accents and unsupported matrices.
+The exact-match metric normalizes whitespace, single-character script braces
+and the upright softmax operator spelling only. No algebraic or generalized
+textbook accuracy claim follows from this benchmark.
+
+On the CPU-only test container, PR #20 commit b374473 emitted 3 wrong
+candidates (0 exact / 25), abstaining 22 times. The updated recognizer emits
+17 exact / 25, no wrong candidates and 8 abstentions. All 25 crops pass the
+geometric criterion in both versions. The development set has 10 exact / 15;
+the challenge set has 7 exact / 10. This is a targeted single-font family
+synthetic benchmark, not a blind external evaluation. No image OCR model
+accuracy or actual Pop!_OS laptop performance is inferred.
+
+To compare an earlier trusted checkout, supply its local source module:
+`python benchmark_math_ocr_v2.py measure /tmp/b2s-advanced-math-fixture --baseline-module /path/to/trusted/old/b2s_math_ocr.py`.
+Only use code you trust; this option imports it as Python.

@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import uuid
 
-from b2s_pdf import document, engine, fingerprint, page_numbers, read_pdf, render_page
+from b2s_pdf import document, engine, fingerprint, page_numbers, read_pdf, render_page, display_pdf_text
 
 STAGES = ("extract", "visuals", "plan", "export", "preview")
 
@@ -149,8 +149,8 @@ class ResearchRun:
                                    "Verify crop and caption against source"}
                 if kind == "Equation":
                     with document(source) as doc:
-                        asset["equation_text"] = doc[page-1].get_text(
-                            "text", clip=engine().Rect(box)).strip()
+                        asset["equation_text"] = display_pdf_text(doc[page-1].get_text(
+                            "text", clip=engine().Rect(box)).strip())
                 assets.append(asset)
         artifact = folder / "visuals.json"
         write_json(artifact, {"assets": assets})
@@ -188,7 +188,7 @@ class ResearchRun:
 
     def recognize_math(self, path=None, backend="pdf", timeout=120, threads=4, retry=False):
         """Checkpoint each crop; never replace a reviewed equation with a prediction."""
-        from b2s_math_ocr import native_candidate, image_candidate
+        from b2s_math_ocr import native_candidate, image_candidate, PDF_RECOGNIZER_VERSION
         import time
         if backend not in ("pdf", "pix2tex"):
             raise ValueError("Choose pdf or pix2tex.")
@@ -200,10 +200,13 @@ class ResearchRun:
             old = current.get(key, {})
             if old.get("status") in ("approved", "rejected"):
                 continue
-            if not retry and old.get("backend") == backend and old.get("status") == "candidate":
+            current_version = backend != "pdf" or old.get("recognizer_version") == PDF_RECOGNIZER_VERSION
+            if not retry and current_version and old.get("backend") == backend and old.get("status") == "candidate":
                 continue
             result = {"page": asset["page"], "box": asset["box"], "crop_sha256": digest,
                       "backend": backend, "status": "candidate", "latex": "", "error": ""}
+            if backend == "pdf":
+                result["recognizer_version"] = PDF_RECOGNIZER_VERSION
             start = time.monotonic()
             try:
                 if backend == "pdf":
@@ -297,9 +300,9 @@ class ResearchRun:
         slides = []
         for page in extracted["pages"]:
             blocks = [b for b in extracted["blocks"] if b["start"] == page]
-            title = next((b["text"] for b in blocks if b["kind"] == "Header"), f"PDF page {page}")
+            title = display_pdf_text(next((b["text"] for b in blocks if b["kind"] == "Header"), f"PDF page {page}"))
             body = next((b for b in blocks if b["kind"] == "PDFPage"), None)
-            lines = body["text"].splitlines() if body else []
+            lines = display_pdf_text(body["text"]).splitlines() if body else []
             candidates = [a for a in assets if a["page"] == page and a["kind"] != "Page"]
             # These are reviewable source excerpts, not synthetic AI summaries.
             # Keep the title, captions and candidate equations separate from prose.
@@ -389,7 +392,7 @@ class ResearchRun:
             frame.margin_left = frame.margin_right = Pt(0)
             frame.margin_top = frame.margin_bottom = Pt(0)
             p = frame.paragraphs[0]
-            p.text = value
+            p.text = display_pdf_text(value)
             p.font.name = "DejaVu Sans"
             p.font.size = Pt(size)
             p.font.bold = bold
@@ -430,7 +433,7 @@ class ResearchRun:
             text(slide, f"Source: {plan['source']}  ·  PDF p. {item['page']}",
                  .65, 7.0, 11.5, .3, 12, muted)
             text(slide, str(index), 12.35, 7.0, .4, .3, 12, teal, True)
-            slide.notes_slide.notes_text_frame.text = item["notes"] + "\n\nDraft title: " + item["title"] + "\nDraft excerpt: " + item["body"]
+            slide.notes_slide.notes_text_frame.text = display_pdf_text(item["notes"] + "\n\nDraft title: " + item["title"] + "\nDraft excerpt: " + item["body"])
 
         presentation.save(str(pptx_path))
         report = folder / "report.json"

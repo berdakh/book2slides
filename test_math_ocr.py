@@ -90,6 +90,28 @@ class MathOCRTests(unittest.TestCase):
         self.assertNotIn("Reviewed LaTeX:", rejected.read_text())
         self.assertIn("Review the equation crop", rejected.read_text())
 
+    def test_native_recognizer_version_refreshes_only_unreviewed(self):
+        from b2s_math_ocr import PDF_RECOGNIZER_VERSION
+        from b2s_research_pipeline import write_json
+        self.run.recognize_math()
+        record = self.run.recognize_math()
+        state = read_json(record)
+        item = state["equations"][self.path]
+        self.assertEqual(item["recognizer_version"], PDF_RECOGNIZER_VERSION)
+        item.pop("recognizer_version")
+        item["latex"] = "old"
+        write_json(record, state)
+        self.run.recognize_math()
+        self.assertEqual(self.run.math_reviews()[self.path]["latex"], "y=mx+b")
+        self.run.review_equation(self.path, "y=mx+b")
+        state = read_json(record)
+        state["equations"][self.path].pop("recognizer_version")
+        write_json(record, state)
+        self.run.recognize_math(retry=True)
+        approved = self.run.math_reviews()[self.path]
+        self.assertEqual(approved["status"], "approved")
+        self.assertNotIn("recognizer_version", approved)
+
     def test_manual_region_and_reopen(self):
         self.run.review_equation(self.path, "y=mx+b")
         old = self.run.artifact("visuals")
@@ -193,6 +215,51 @@ class ScientificFixtureTests(unittest.TestCase):
             with pdf.open(root/"scan.pdf") as doc:
                 for page in doc:
                     self.assertFalse([b for k,b,_ in regions(page, lines_on(page), []) if k == "Equation"])
+
+    def test_advanced_reconstruction_and_attention_workflow(self):
+        from benchmark_math_ocr_v2 import generate, measure, normalize
+        from b2s_markdown import import_research, build
+        from zipfile import ZipFile
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            fixture=generate(root/"advanced")
+            result=measure(fixture)
+            group=result["groups"]["all"]
+            self.assertEqual(group["usable_crops"],25)
+            self.assertGreaterEqual(group["exact"],17)
+            self.assertEqual(group["wrong"],0,"Uncertain math must abstain")
+            rows={row["id"]:row for row in result["rows"]}
+            for name in ("scaled_dot_product","multihead","nested_scripts","attention_variant"):
+                self.assertTrue(rows[name]["exact"],name)
+            # Real pipeline using the digitally authored scaled-dot-product page.
+            target=rows["scaled_dot_product"]
+            run=ResearchRun.create(fixture/"advanced.pdf",root/"runs",str(target["page"]))
+            run.extract(); run.visuals(); run.recognize_math()
+            assets=[asset for asset in read_json(run.artifact("visuals"))["assets"]
+                    if asset["kind"]=="Equation"]
+            self.assertEqual(len(assets),1)
+            path=assets[0]["path"]
+            item=run.math_reviews()[path]
+            self.assertEqual(item["status"],"candidate")
+            self.assertEqual(normalize(item["latex"]),normalize(target["latex"]))
+            self.assertTrue((run.directory/path).is_file())
+            run.plan()
+            pending=import_research(run,root/"markdown")
+            self.assertNotIn("$$",pending.read_text())
+            run.review_equation(path,item["latex"])
+            run.plan()
+            approved=import_research(run,root/"markdown")
+            self.assertIn(item["latex"],approved.read_text())
+            self.assertNotRegex(approved.read_text(), r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+            # The research draft also exports its preserved image without XML
+            # failures from legacy PDF font codes in titles and speaker notes.
+            research_deck=run.export()
+            self.assertTrue(research_deck.is_file())
+            if shutil.which("pandoc"):
+                manifest=build(approved,root/"exports",preview=False)
+                with ZipFile(manifest.parent/read_json(manifest)["artifact"]) as pptx:
+                    self.assertTrue(any(b"oMath" in pptx.read(n) for n in pptx.namelist()
+                                        if re.fullmatch(r"ppt/slides/slide\d+\.xml",n)))
 
 
 if __name__ == "__main__":

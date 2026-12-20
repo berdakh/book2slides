@@ -3,6 +3,7 @@
 All outputs are candidates, not authoritative LaTeX. No automatic model downloads.
 """
 from collections import Counter
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -150,15 +151,225 @@ def _atom(ch):
     return mapped + (" " if mapped.startswith(chr(92)) else "")
 
 
-def native_candidate(page, box):
-    """Recover simple linear expressions, unambiguous scripts and single flat fractions.
 
-    Refuse complex stacking, stretchy glyphs, missing Unicode, multiple baselines and
-    unsupported symbols rather than silently inventing structural notation.
+# Computer Modern math encodings are font-specific. Do not apply these mappings
+# to arbitrary PDF fonts, which may reuse the same character codes differently.
+_TEX_BASIC = re.compile(r"^(?:CMR|CMMI|CMSY|CMBX|MSBM)\d+$")
+_TEX_EXTENSION = re.compile(r"^CMEX\d+$")
+_TEX_FAMILY = re.compile(r"^(?:CMR|CMMI|CMSY|CMBX|CMMIB|CMEX|MSBM|MSAM)\d+$")
+_PLAIN_MATH = re.compile(r"[A-Za-z0-9=+*/().,<>;:!\[\]|-]")
+_MAX_GLYPHS = 512
+PDF_RECOGNIZER_VERSION = 2
+
+
+@dataclass(frozen=True)
+class _Glyph:
+    char: str
+    font: str
+    x: float
+    y: float
+    size: float
+    right: float
+    token: str = ""
+
+
+def _fail_geometry():
+    raise ValueError("Ambiguous mathematical geometry or font encoding; use image OCR or review manually.")
+
+
+def _tex_atom(g):
+    if g.token:
+        return g.token
+    c = g.char
+    if not (_PLAIN_MATH.fullmatch(c) or c in SYMBOLS):
+        _fail_geometry()
+    if g.font.startswith("CMBX"):
+        if not c.isascii() or not c.isalnum():
+            _fail_geometry()
+        return r"\mathbf{" + c + "}"
+    if g.font.startswith("MSBM"):
+        # The standard AMS blackboard-bold encoding covers upper-case Latin.
+        if not re.fullmatch("[A-Z]", c):
+            _fail_geometry()
+        return r"\mathbb{" + c + "}"
+    if g.font.startswith("CMR") and c.isascii() and c.isalpha():
+        return r"\mathrm{" + c + "}"
+    return _atom(c)
+
+
+def _tex_line(glyphs, depth=0):
+    """Parse one baseline and explicitly nested, geometrically attached scripts."""
+    if not glyphs or depth > 2:
+        _fail_geometry()
+    size = max(g.size for g in glyphs)
+    main = sorted((g for g in glyphs if g.size >= size*.90), key=lambda g: g.x)
+    base = Counter(round(g.y, 1) for g in main).most_common(1)[0][0]
+    if any(abs(g.y-base) > size*.16 for g in main):
+        _fail_geometry()
+    if any(b.x < a.x + min(a.size, b.size)*.07 for a,b in zip(main,main[1:])):
+        _fail_geometry()
+    attachments = {g: {"_": [], "^": []} for g in main}
+    for g in sorted((g for g in glyphs if g not in attachments), key=lambda g: g.x):
+        # A proper script must be distinctly smaller and vertically displaced.
+        # Assign by horizontal position, not by the PDF span emission order.
+        if not size*.36 <= g.size <= size*.84 or abs(g.y-base) < size*.065:
+            _fail_geometry()
+        owners = [a for a in main if a.x < g.x and g.x >= a.right-size*.35]
+        if not owners:
+            _fail_geometry()
+        owner = owners[-1]
+        if owner.char in "=+-,;./(" and not owner.token:
+            _fail_geometry()
+        attachments[owner]["^" if g.y < base else "_"].append(g)
+    output = []
+    i = 0
+    while i < len(main):
+        atom = main[i]
+        # Upright named operators have one contiguous roman run. Canonicalize
+        # to \mathrm (source \operatorname cannot be inferred from glyphs).
+        j = i
+        while j < len(main):
+            g = main[j]
+            if (not g.font.startswith("CMR") or not g.char.isascii() or
+                    not g.char.isalpha() or g.token or any(attachments[g].values()) or
+                    (j > i and g.x-main[j-1].right > size*.25)):
+                break
+            j += 1
+        if j-i > 1:
+            word = "".join(g.char for g in main[i:j])
+            if word.lower() not in MATH_WORDS:
+                _fail_geometry()
+            output.append(r"\mathrm{" + word + "}")
+            i = j
+            continue
+        output.append(_tex_atom(atom))
+        for marker in ("_", "^"):
+            script = attachments[atom][marker]
+            if script:
+                if min(g.x for g in script) > atom.right+size*.55:
+                    _fail_geometry()
+                output.append(marker+"{"+_tex_line(script, depth+1)+"}")
+        i += 1
+    return "".join(output).strip()
+
+
+def _tex_candidate(page, box, spans):
+    """Bounded grammar: one fraction, one radical, paired CM parentheses.
+
+    All geometry is local to the crop. Every nonspace glyph and stroke must be
+    accounted for. Unsupported operators, accents and matrices still abstain.
+    """
+    import pymupdf as pdf
+    glyphs = []
+    for span in spans:
+        font = span["font"].split("+")[-1]
+        if not (_TEX_BASIC.fullmatch(font) or _TEX_EXTENSION.fullmatch(font)):
+            _fail_geometry()
+        for c in span["chars"]:
+            if c["c"] != " " and (not c["c"].isspace() or _TEX_EXTENSION.fullmatch(font)):
+                glyphs.append(_Glyph(c["c"], font, *c["origin"],
+                                     span["size"], c["bbox"][2]))
+    if not glyphs or len(glyphs) > _MAX_GLYPHS:
+        _fail_geometry()
+    size = max(g.size for g in glyphs)
+    rect = pdf.Rect(box)
+    drawings = []
+    for drawing in page.get_drawings():
+        bounds = drawing["rect"]
+        if rect.contains(bounds):
+            drawings.append(drawing)
+        elif rect.intersects(bounds+(-.25,-.25,.25,.25)):
+            _fail_geometry()
+    rules = []
+    for drawing in drawings:
+        r = drawing["rect"]
+        if (r.width <= 4 or r.height >= 1.5 or len(drawing["items"]) != 1
+                or drawing["items"][0][0] != "l"):
+            _fail_geometry()
+        rules.append(r)
+    if len(rules)>2:
+        _fail_geometry()
+    # A Computer Modern radical is allowed only when its own vinculum is
+    # present and the entire radicand fits below that rule.
+    roots = [g for g in glyphs if g.char == "√" and g.font.startswith("CMSY")]
+    if len(roots) > 1:
+        _fail_geometry()
+    if roots:
+        root = roots[0]
+        bars = [r for r in rules if abs(r.x0-root.right) <= size*.22
+                and abs(r.y0-root.y) <= size*.20]
+        if len(bars) != 1:
+            _fail_geometry()
+        bar = bars[0]
+        radicand = [g for g in glyphs if g != root and bar.x0-size*.07 <= g.x < bar.x1
+                    and bar.y0+size*.20 < g.y < bar.y0+size*1.8]
+        if not radicand or max(g.right for g in radicand) > bar.x1+size*.18:
+            _fail_geometry()
+        value = _tex_line(radicand)
+        baseline = Counter(round(g.y, 1) for g in radicand if g.size >= size*.90).most_common(1)
+        if not baseline:
+            _fail_geometry()
+        glyphs = [g for g in glyphs if g != root and g not in radicand]
+        glyphs.append(_Glyph("", "", root.x, baseline[0][0], root.size, bar.x1,
+                             r"\sqrt{" + value + "}"))
+        rules.remove(bar)
+    if rules:
+        if len(rules)!=1:
+            _fail_geometry()
+        rule = rules[0]
+        inside = [g for g in glyphs if rule.x0-size*.08 <= g.x < rule.x1]
+        upper = [g for g in inside if g.y < rule.y0-size*.065]
+        lower = [g for g in inside if g.y > rule.y1+size*.22]
+        if not upper or not lower or len(inside)!=len(upper)+len(lower):
+            _fail_geometry()
+        if max(g.right for g in inside) > rule.x1+size*.22:
+            _fail_geometry()
+        numerator, denominator = _tex_line(upper), _tex_line(lower)
+        outside = [g for g in glyphs if g not in inside]
+        extensions = [g for g in outside if _TEX_EXTENSION.fullmatch(g.font)]
+        outer_base = [g for g in outside if g not in extensions and g.size >= size*.90]
+        y = Counter(round(g.y,1) for g in outer_base).most_common(1)
+        base = y[0][0] if y else rule.y0+size*.25
+        if not rule.y0-size*.1 <= base <= rule.y1+size*.5:
+            _fail_geometry()
+        token = r"\frac{" + numerator + "}{" + denominator + "}"
+        left, right = rule.x0, rule.x1
+        if extensions:
+            # These are the specific Computer Modern fixed-size extension
+            # font codes for a left/right large parenthesis, not arbitrary
+            # controls. Require a matched pair enclosing exactly the fraction.
+            if len(extensions)!=2:
+                _fail_geometry()
+            a,b = sorted(extensions,key=lambda g:g.x)
+            if (a.char,b.char)!=("\x12","\x13") or a.right>rule.x0+size*.1 or (
+                    b.x<rule.x1-size*.1 or rule.x0-a.x>size*1.6 or
+                    b.x-rule.x1>size*.6 or abs(a.y-b.y)>size*.15):
+                _fail_geometry()
+            token = r"\left(" + token + r"\right)"
+            left,right = a.x,b.right
+            outside = [g for g in outside if g not in extensions]
+        glyphs = outside+[_Glyph("", "", left, base, size, right, token)]
+    if any(_TEX_EXTENSION.fullmatch(g.font) for g in glyphs):
+        _fail_geometry()
+    if not any(g.token or g.char in "=+−-*/<>≤≥≈" or g.char in SYMBOLS for g in glyphs):
+        _fail_geometry()
+    return safe_latex(_tex_line(glyphs))
+
+
+def native_candidate(page, box):
+    """Recover bounded math from glyph geometry and recognized font encodings.
+
+    Computer Modern supports styled vectors, nested scripts, a fraction and
+    a radical with a matched pair of large parentheses. Unsupported layouts
+    and ambiguous glyphs abstain; all predictions still require review.
     """
     import pymupdf as pdf
     raw = page.get_text("rawdict", clip=pdf.Rect(box),
                         flags=pdf.TEXTFLAGS_RAWDICT & ~pdf.TEXT_PRESERVE_IMAGES)
+    spans = [span for block in raw["blocks"] for line in block.get("lines", [])
+             for span in line["spans"]]
+    if any(_TEX_FAMILY.fullmatch(span["font"].split("+")[-1]) for span in spans):
+        return _tex_candidate(page, box, spans)
     chars = []
     for block in raw["blocks"]:
         for line in block.get("lines", []):
@@ -213,6 +424,9 @@ def native_candidate(page, box):
         raise ValueError("Multiple baselines (possibly fractions or matrices); use image OCR.")
     if not any(c[0] in "=+−-*/<>≤≥≈" or c[0] in SYMBOLS for c in main):
         raise ValueError("No clear linear math structure; use image OCR or manual review.")
+    smaller = [c[3] for c in chars if c[3] < largest*.92]
+    if smaller and min(smaller) < max(smaller)*.86:
+        raise ValueError("Nested or mixed-size indices require mathematical review.")
     components = []
     scripts = []
     def flush():

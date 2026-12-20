@@ -147,6 +147,7 @@ def import_research(run, destination):
     """Copy the current independent research plan to a new Markdown draft."""
     from b2s_research_pipeline import read_json
     from b2s_math_ocr import safe_latex
+    from b2s_pdf import display_pdf_text
     plan = read_json(run.artifact("plan"))
     reviews = run.math_reviews()
     provenance = []
@@ -165,8 +166,8 @@ def import_research(run, destination):
         notes = row["notes"]
         if not latex and equation.get("reviewed_latex"):
             notes = notes.replace("\nReviewed LaTeX: " + equation["reviewed_latex"], "")
-        parts = [_slide(row["title"], row["body"],
-                        notes+"\n\nSource: "+plan["source"]+f", PDF page {row['page']}.", math=latex)]
+        parts = [_slide(display_pdf_text(row["title"]), display_pdf_text(row["body"]),
+                        display_pdf_text(notes+"\n\nSource: "+plan["source"]+f", PDF page {row['page']}."), math=latex)]
         for kind in ("figure","equation"):
             if row.get(kind):
                 src = (run.directory/row[kind]["path"]).resolve(strict=True)
