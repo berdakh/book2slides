@@ -79,6 +79,12 @@ class ResearchWorkspace(QMainWindow):
         review_layout.addWidget(self.slide_preview, 4)
         review_layout.addWidget(self.slide_notes, 1)
         self.review_tab = self.tabs.addTab(review, "Slide Review")
+        for index, hint in enumerate((
+            "See the original PDF page selected by Preview page.",
+            "Edit the local Python snippet. Run Python sends its output to Console.",
+            "Preview generated slides and speaker notes while the course workflow is on Review.",
+        )):
+            self.tabs.setTabToolTip(index, hint)
         self.tabs.currentChanged.connect(self.refresh_review)
         self.slides.currentIndexChanged.connect(self.show_slide)
 
@@ -103,6 +109,8 @@ class ResearchWorkspace(QMainWindow):
         ]
         self.resizeDocks(self.docks[:2], [240, 320], Qt.Horizontal)
         self.resizeDocks(self.docks[2:], [175], Qt.Vertical)
+        help_menu = self.menuBar().addMenu("Help")
+        help_menu.addAction("Quick guide", self.show_quick_guide)
         self.view_menu.addSeparator()
         self.view_menu.addAction("Reset panel layout", lambda: self.restoreState(self.default_layout, 1))
 
@@ -110,15 +118,22 @@ class ResearchWorkspace(QMainWindow):
         bar.setObjectName("researchToolbar")
         bar.setMovable(False)
         self.default_layout = self.saveState(1)
-        bar.addAction("Import book", self.choose_book)
-        self.run_action = bar.addAction("Run Python", self.run_python)
-        self.stop_action = bar.addAction("Stop", self.stop_python)
+        def add_action(label, callback, hint):
+            action = bar.addAction(label, callback)
+            action.setToolTip(hint)
+            return action
+
+        add_action("Import book", self.choose_book, "Open a PDF and load its bookmarks in Book Explorer.")
+        self.run_action = add_action("Run Python", self.run_python,
+                                     "Run the editor script locally on the preview page. Output appears in Console.")
+        self.stop_action = add_action("Stop", self.stop_python, "Stop the running Python script.")
         self.stop_action.setEnabled(False)
-        self.plan_action = bar.addAction("Use selected pages", self.plan_selection)
-        bar.addAction("Open course workflow", self.show_studio)
-        self.page = self.add_number(bar, "Preview page")
-        self.first = self.add_number(bar, "From")
-        self.last = self.add_number(bar, "To")
+        self.plan_action = add_action("Use selected pages", self.plan_selection,
+                                      "Send the inclusive From–To range to the main course workflow.")
+        add_action("Open course workflow", self.show_studio, "Return to the main Book2Slides window.")
+        self.page = self.add_number(bar, "Preview page", "Choose the PDF page to inspect or pass to Python.")
+        self.first = self.add_number(bar, "From", "Set the first PDF page to send to the course workflow.")
+        self.last = self.add_number(bar, "To", "Set the last PDF page to send to the course workflow.")
         self.page.valueChanged.connect(self.show_page)
         self.first.valueChanged.connect(lambda value: self.last.setMinimum(value))
 
@@ -153,13 +168,25 @@ class ResearchWorkspace(QMainWindow):
         return dock
 
     @staticmethod
-    def add_number(bar, title):
+    def add_number(bar, title, hint):
         bar.addSeparator()
-        bar.addWidget(QLabel(title))
+        label = QLabel(title)
+        label.setToolTip(hint)
+        bar.addWidget(label)
         spin = QSpinBox()
         spin.setAccessibleName(title)
+        spin.setToolTip(hint)
         bar.addWidget(spin)
         return spin
+
+    def show_quick_guide(self):
+        QMessageBox.information(self, "Research Workspace quick guide",
+            "1. Import book and select a bookmark in Book Explorer, or enter From and To manually.\n\n"
+            "2. Change Preview page to inspect the PDF, extracted text and embedded images.\n\n"
+            "3. Open extract_page.py and click Run Python to inspect the selected page in Console.\n\n"
+            "4. Use selected pages to send the range to the course workflow. Generate slides there, "
+            "then return here to Slide Review while the course is on Review.\n\n"
+            "Hover over toolbar actions, page controls or tabs for hints. Use View to restore hidden panes.")
 
     def choose_book(self):
         name, _ = QFileDialog.getOpenFileName(
