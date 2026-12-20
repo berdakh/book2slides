@@ -1,4 +1,4 @@
-"""Read-only diagnostics for saved Book2Slides Colab preparation results."""
+"""Research workspace and read-only Colab diagnostics (CLI unchanged)."""
 import argparse
 import codecs
 from importlib.metadata import PackageNotFoundError, version
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QFormLayout, QHBoxLayout, Q
 
 import b2s_colab as colab
 from b2s_pdf import document
+from b2s_research_gui import ResearchWindow
 
 
 def environment():
@@ -68,7 +69,7 @@ def main():
 
 
 
-class DeveloperWorkspace(QDialog):
+class ColabDiagnostics(QDialog):
     def __init__(self, studio):
         super().__init__(studio)
         self.studio = studio
@@ -213,6 +214,28 @@ class DeveloperWorkspace(QDialog):
             self.stop()
             self.process.waitForFinished(2000)
         super().closeEvent(event)
+
+
+class DeveloperWorkspace(ResearchWindow):
+    """Studio entry point; the original diagnostics remain available as a dock."""
+
+    def __init__(self, studio):
+        diagnostics = ColabDiagnostics(studio)
+        source = diagnostics.pdf
+        workspace = studio.last_directory("research_output", Path.home() / "Book2Slides" / "Research")
+        super().__init__(studio, source=source, workspace=workspace, diagnostics=diagnostics)
+        self.diagnostics = diagnostics
+        self.studio = studio
+        # Preserve the previous diagnostic API for integrations and regression tests.
+        self.run_button = diagnostics.run_button
+        self.process = diagnostics.process
+        self.console = diagnostics.console
+
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        if event.isAccepted():
+            self.diagnostics.close()
+            self.studio.remember_directory("research_output", self.workspace)
 
 
 if __name__ == "__main__":
