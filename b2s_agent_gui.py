@@ -138,9 +138,10 @@ def formatted(role,value):
 
 
 class Studio(QDialog):
-    def __init__(self,parent,approved,index=0):
+    def __init__(self,parent,approved,index=0, *, course_managed=False):
         super().__init__(parent)
         self.host=parent
+        self.course_managed=course_managed
         self.plan=approved
         self.setWindowTitle("Book2Slides 3.0 · Agent Studio")
         self.setObjectName("base")
@@ -341,10 +342,10 @@ class Studio(QDialog):
         self.lesson.setDisabled(working)
         self.tabs.setTabEnabled(1,not working)
         self.stop.setVisible(working)
-        self.run.setEnabled(not working and len(results)<6)
+        self.run.setEnabled(not self.course_managed and not working and len(results)<6)
         self.run.setText("Team complete" if len(results)==6 else "Resume team" if results else "Run team")
         self.single.setText("Run again" if r in results else "Run agent")
-        self.single.setEnabled(not working and all(k in results for k in DEPS[r]))
+        self.single.setEnabled(not self.course_managed and not working and all(k in results for k in DEPS[r]))
         self.edit.setEnabled(not working and (r in results or bool(error and "result" in error)))
         self.edit.setText("Edit canvas" if "edited" in team.state and r in ("slides","notes","visuals") and not error else "Edit output")
         self.brief.setDisabled(working)
@@ -352,6 +353,9 @@ class Studio(QDialog):
         self.canvas.setEnabled(not working and all(k in results for k in ("slides","notes","visuals")))
         self.export.setEnabled(not working and len(results)==6)
         self.video.setEnabled(self.export.isEnabled())
+        if self.course_managed:
+            self.run.setText("Run from course production")
+            self.single.setToolTip("Use course production for budgeted API calls.")
 
     def configure(self,all_roles):
         model=(claude.PREFIX if self.api.currentIndex() else "")+self.model.text().strip()
@@ -397,6 +401,9 @@ class Studio(QDialog):
         dialog.exec()
 
     def start(self,single):
+        if self.course_managed:
+            self.notice.setText("Return to course production for budgeted generation.")
+            return
         if self.tabs.currentIndex()==1:
             self.configure(False)
             if self.team.route(self.role)["model"]!=((claude.PREFIX if self.api.currentIndex() else "")+self.model.text().strip()):
