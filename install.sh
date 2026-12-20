@@ -4,10 +4,11 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: ./install.sh [--no-launch] [--skip-apt] [--with-video]
+Usage: ./install.sh [--no-launch] [--skip-apt] [--with-video] [--with-markdown]
   --no-launch  Install and check the app without opening a desktop window.
   --skip-apt   Use existing Linux dependencies without running sudo or apt.
   --with-video Install standalone Kokoro narration and FFmpeg support.
+  --with-markdown  Install Pandoc and Beamer/TeX dependencies (Quarto installed separately).
   --help       Show this message.
 Set BOOK2SLIDES_PYTHON to choose a Python 3.10+ executable for a new environment.
 EOF
@@ -17,11 +18,13 @@ fail() { printf 'Book2Slides installation failed. %s\n' "$*" >&2; exit 1; }
 launch=yes
 apt=yes
 video=no
+markdown=no
 for arg in "$@"; do
     case "$arg" in
         --no-launch) launch=no ;;
         --skip-apt) apt=no ;;
         --with-video) video=yes ;;
+        --with-markdown) markdown=yes ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; fail "Unknown option $arg" ;;
     esac
@@ -40,6 +43,9 @@ if [[ $apt == yes ]]; then
         libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0
         libxcb-render-util0 libxcb-shape0 libxcb-xkb1 libxcb-randr0 libxcb-xfixes0)
     if [[ $video == yes ]]; then packages+=(ffmpeg); fi
+    if [[ $markdown == yes ]]; then
+        packages+=(pandoc texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended lmodern)
+    fi
     missing=()
     for package in "${packages[@]}"; do
         if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true) != installed ]]; then
@@ -107,6 +113,10 @@ if not link.exists() and not link.is_symlink():
     link.symlink_to(binary)
 PY
     check_reader || fail "Could not read the bundled Markdown sample."
+fi
+if [[ $markdown == yes ]]; then
+    "$py" -m b2s_markdown doctor
+    command -v quarto >/dev/null || echo "Optional Quarto: install from https://quarto.org/docs/get-started/ and restart the desktop."
 fi
 "$py" -m pip check
 QT_QPA_PLATFORM=offscreen "$py" -I - <<'PY'

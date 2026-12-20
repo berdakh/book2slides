@@ -322,6 +322,9 @@ class ProfessionalWorkspace:
         self.author_layout.itemAt(1).widget().setObjectName("primary")
         self.placeholder_action=self.author_layout.itemAt(1).widget()
         window.workspace_tabs.addTab(self.author,"Slide authoring")
+        from b2s_markdown_gui import MarkdownPanel
+        self.markdown=MarkdownPanel(window)
+        window.workspace_tabs.addTab(self.markdown,"Markdown studio")
 
         self.pdf=PDFViewer(window)
         self.pdf_dock=window.dock("Source PDF",self.pdf,Qt.RightDockWidgetArea)
@@ -333,7 +336,7 @@ class ProfessionalWorkspace:
         window.insertToolBar(window.toolbar,self.bar)
         window.insertToolBarBreak(window.toolbar)
         self.group=QActionGroup(window);self.group.setExclusive(True);self.actions={}
-        for mode,title in (("planning","Course planning"),("authoring","Slide authoring"),("research","Research IDE"),("production","AI production")):
+        for mode,title in (("planning","Course planning"),("authoring","Slide authoring"),("markdown","Markdown studio"),("research","Research IDE"),("production","AI production")):
             a=self.bar.addAction(title);a.setCheckable(True);self.group.addAction(a);self.actions[mode]=a
             a.triggered.connect(lambda checked=False,m=mode:self.set_mode(m))
         self.bar.addSeparator()
@@ -389,7 +392,7 @@ class ProfessionalWorkspace:
     def tab_changed(self,index):
         if self.switching:return
         current=self.w.workspace_tabs.currentWidget()
-        mode="research" if current is self.w.editors else "authoring" if current is self.author else (
+        mode="research" if current is self.w.editors else "authoring" if current is self.author else "markdown" if current is self.markdown else (
             "production" if self.panel.production and self.panel.tabs.currentWidget() is self.panel.production else "planning")
         self.set_mode(mode)
 
@@ -397,7 +400,7 @@ class ProfessionalWorkspace:
         if self.switching:return
         if mode!=self.mode and not self.panel.saved_or_discard():
             self.switching=True
-            previous=self.w.editors if self.mode=="research" else self.author if self.mode=="authoring" else self.panel
+            previous=self.w.editors if self.mode=="research" else self.author if self.mode=="authoring" else self.markdown if self.mode=="markdown" else self.panel
             self.w.workspace_tabs.setCurrentWidget(previous)
             if self.mode=="planning":self.panel.tabs.setCurrentWidget(self.panel.editor)
             elif self.mode=="production" and self.panel.production:self.panel.tabs.setCurrentWidget(self.panel.production)
@@ -416,6 +419,9 @@ class ProfessionalWorkspace:
             elif mode=="authoring":
                 w.workspace_tabs.setCurrentWidget(self.author)
                 self.open_author()
+            elif mode=="markdown":
+                w.workspace_tabs.setCurrentWidget(self.markdown)
+                self.markdown.refresh_tools()
             else:
                 w.workspace_tabs.setCurrentWidget(self.panel)
                 if mode=="production":
@@ -434,6 +440,9 @@ class ProfessionalWorkspace:
                 w.course_dock.show();w.course_dock.raise_();self.pdf_dock.show();self.pdf_dock.raise_()
                 w.resizeDocks([w.course_dock,self.pdf_dock],[290,333],Qt.Horizontal)
                 self.sync_pdf()
+            elif mode=="markdown":
+                w.course_dock.show();w.course_dock.raise_()
+                w.resizeDocks([w.course_dock],[225],Qt.Horizontal)
             elif mode=="authoring":
                 # Maximize the visual editor; source/explorer can be shown beside it from the toolbar/menu.
                 w.course_dock.show();w.course_dock.raise_()
@@ -568,14 +577,16 @@ class ProfessionalWorkspace:
     def save(self):
         if self.mode=="research":self.w.save_script()
         elif self.mode=="authoring" and self.editor:self.editor.save()
+        elif self.mode=="markdown":self.markdown.save()
         elif self.mode=="planning":self.panel.save_edit()
 
     def run(self):
         if self.mode=="research":self.w.run_file()
         elif self.mode=="authoring" and self.editor:self.editor.present()
+        elif self.mode=="markdown":self.markdown.build()
 
     def focus(self):
-        if self.mode=="authoring":
+        if self.mode in ("authoring","markdown"):
             for dock in (self.w.course_dock,self.pdf_dock,self.dashboard_dock):dock.hide()
         else:self.w.status.setText("Switch to Slide authoring to focus the canvas.")
 
@@ -586,6 +597,7 @@ class ProfessionalWorkspace:
         size=int(self.settings.value("font",12))
         css=LIGHT if mode=="light" else STYLE+DARK_EXTRAS
         self.w.setStyleSheet(css.replace("font-size: 12px",f"font-size:{size}px").replace("font-size:12px",f"font-size:{size}px"))
+        self.markdown.highlighter.set_theme(mode)
         for i in range(self.w.editors.count()):
             self.w.editors.widget(i).highlighter.set_theme(mode)
 
