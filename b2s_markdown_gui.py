@@ -115,7 +115,7 @@ class MarkdownPanel(QWidget):
         self.build_row=QHBoxLayout()
         self.engine=QComboBox();self.engine.addItems(["pandoc","quarto"])
         self.format=QComboBox()
-        for value,title in (("pptx","PowerPoint (.pptx)"),("beamer","Beamer PDF"),("revealjs","Reveal.js HTML")):
+        for value,title in (("pptx","PowerPoint (.pptx)"),("pptx-libreoffice","LibreOffice typeset (.pptx)"),("beamer","Beamer PDF"),("revealjs","Reveal.js HTML")):
             self.format.addItem(title,value)
         self.pdf_engine=QComboBox();self.pdf_engine.addItems(["pdflatex","xelatex","tectonic"])
         self.theme=QComboBox();self.theme.addItems(["Madrid","default","Boadilla","metropolis"])
@@ -142,7 +142,10 @@ class MarkdownPanel(QWidget):
     def format_changed(self,*_):
         beamer=self.format.currentData()=="beamer"
         self.pdf_engine.setVisible(beamer);self.theme.setVisible(beamer)
-        self.reference_btn.setVisible(self.format.currentData()=="pptx")
+        self.reference_btn.setVisible(self.format.currentData() in ("pptx","pptx-libreoffice"))
+        if self.format.currentData()=="pptx-libreoffice":
+            self.engine.setCurrentText("pandoc")
+        self.engine.setEnabled(self.format.currentData()!="pptx-libreoffice")
 
     def dirty(self):return self.editor.toPlainText()!=self.saved
 
@@ -268,7 +271,7 @@ class MarkdownPanel(QWidget):
         args=["-m","b2s_markdown","build",str(self.path),str(target),"--engine",self.engine.currentText(),
               "--format",self.format.currentData(),"--pdf-engine",self.pdf_engine.currentText(),
               "--theme",self.theme.currentText()]
-        if self.reference and self.format.currentData()=="pptx":args+=["--reference",self.reference]
+        if self.reference and self.format.currentData() in ("pptx","pptx-libreoffice"):args+=["--reference",self.reference]
         self.process.setProgram(sys.executable);self.process.setArguments(args);self.process.start()
 
     def read_output(self):

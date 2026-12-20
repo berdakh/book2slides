@@ -6,12 +6,12 @@ import json
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QEvent, QTimer, QProcess, QProcessEnvironment, Qt, QRegularExpression, QSize
+from PySide6.QtCore import QEvent, QTimer, QProcess, QProcessEnvironment, Qt, QRegularExpression, QSize, QRect, QPoint
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPixmap, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
-    QApplication, QDockWidget, QFileDialog, QHBoxLayout, QHeaderView,
+    QApplication, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QHBoxLayout, QHeaderView, QMenu,
     QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
-    QPushButton, QSizePolicy, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
+    QPushButton, QRubberBand, QSizePolicy, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
     QToolBar, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -124,6 +124,39 @@ def button(text, slot, primary=False):
     if primary:
         widget.setObjectName("primary")
     return widget
+
+
+class EquationSelector(QLabel):
+    """Draw a rectangle on a scaled original-page image."""
+    def __init__(self, image):
+        super().__init__()
+        self.setPixmap(image)
+        self.setFixedSize(image.size())
+        self.setCursor(Qt.CrossCursor)
+        self.rubber = QRubberBand(QRubberBand.Rectangle, self)
+        self.start = None
+        self.selection = QRect()
+
+    def point(self, event):
+        pos = event.position().toPoint()
+        return QPoint(min(max(pos.x(), 0), self.width()-1),
+                      min(max(pos.y(), 0), self.height()-1))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.start = self.point(event)
+            self.rubber.setGeometry(QRect(self.start, self.start))
+            self.rubber.show()
+
+    def mouseMoveEvent(self, event):
+        if self.start is not None:
+            self.rubber.setGeometry(QRect(self.start, self.point(event)).normalized())
+
+    def mouseReleaseEvent(self, event):
+        if self.start is not None:
+            self.selection = QRect(self.start, self.point(event)).normalized()
+            self.rubber.setGeometry(self.selection)
+            self.start = None
 
 
 class ResearchWindow(QMainWindow):
@@ -473,7 +506,143 @@ print(preview_path)
         layout.addWidget(split, 1)
         self.preview_caption = label("Source-linked artifacts appear after each stage.")
         layout.addWidget(self.preview_caption)
+        self.math_button = QPushButton("Math OCR / equation review ▾")
+        self.math_menu = QMenu(self.math_button)
+        self.math_menu.addAction("Recognize selected · PDF text", lambda: self.math_recognize("pdf"))
+        self.math_menu.addAction("Recognize selected · pix2tex CPU", lambda: self.math_recognize("pix2tex"))
+        self.math_menu.addAction("Recognize all pending · PDF text", lambda: self.math_recognize("pdf", True))
+        self.math_menu.addSeparator()
+        self.math_menu.addAction("Review / approve LaTeX…", self.math_review)
+        self.math_menu.addAction("Reject LaTeX (keep crop)", self.math_reject)
+        self.math_menu.addAction("Add equation crop from selected page…", self.math_crop)
+        self.math_menu.addAction("Export reviewed equations to Markdown", self.math_export)
+        self.math_menu.aboutToShow.connect(self.math_menu_state)
+        self.math_button.setMenu(self.math_menu)
+        self.math_button.setEnabled(False)
+        layout.addWidget(self.math_button)
         return widget
+
+    def math_asset(self, kind="Equation"):
+        selected = self.result_tree.currentItem()
+        asset = selected.data(0, Qt.UserRole+1) if selected else None
+        return asset if asset and asset.get("kind") == kind else None
+
+    def math_menu_state(self):
+        equation, page = self.math_asset(), self.math_asset("Page")
+        for action in self.math_menu.actions():
+            name = action.text()
+            if "selected" in name or name.startswith(("Review /", "Reject")):
+                action.setEnabled(bool(page if name.startswith("Add equation") else equation))
+
+    def math_recognize(self, backend, all_pending=False):
+        asset = self.math_asset()
+        if not all_pending and not asset:
+            return
+        path = None if all_pending else asset["path"]
+        self.execute(f"run = ResearchRun({str(self.run_dir)!r})\n"
+                     f"run.recognize_math({path!r}, backend={backend!r}, retry={not all_pending!r})",
+                     "<math OCR>")
+
+    def math_review(self):
+        asset = self.math_asset()
+        if not asset or self.busy:
+            return
+        try:
+            from b2s_math_ocr import safe_latex
+            run = ResearchRun(self.run_dir)
+            item = run.math_reviews().get(asset["path"], {})
+            dialog = QDialog(self)
+            dialog.setWindowTitle(f"Review equation · PDF p. {asset['page']}")
+            dialog.resize(690, 450)
+            layout = QVBoxLayout(dialog)
+            image = QLabel()
+            image.setAlignment(Qt.AlignCenter)
+            image.setPixmap(QPixmap(str(self.run_dir / asset["path"])).scaled(
+                640, 240, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            layout.addWidget(image)
+            explanation = label("Compare every symbol with the source crop. Enter math-only LaTeX (no $ delimiters). "
+                                "Approval affects new plans and Markdown; existing plans remain unchanged.")
+            layout.addWidget(explanation)
+            layout.addWidget(label(f"Status: {item.get('status', 'not recognized')} · "
+                                   + item.get("error", "")))
+            edit = editor_widget(item.get("latex", ""))
+            layout.addWidget(edit)
+            buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+            approve = buttons.addButton("Approve LaTeX", QDialogButtonBox.AcceptRole)
+            layout.addWidget(buttons)
+            buttons.rejected.connect(dialog.reject)
+            def accept():
+                try:
+                    safe_latex(edit.toPlainText())
+                except ValueError as error:
+                    QMessageBox.warning(dialog, "Review LaTeX", str(error))
+                    return
+                dialog.accept()
+            approve.clicked.connect(accept)
+            if dialog.exec() == QDialog.Accepted:
+                self.execute(f"run = ResearchRun({str(self.run_dir)!r})\n"
+                             f"run.review_equation({asset['path']!r}, {edit.toPlainText()!r})",
+                             "<approve equation>")
+        except (OSError, ValueError, KeyError) as error:
+            self.problem(error)
+
+    def math_reject(self):
+        asset = self.math_asset()
+        if asset and QMessageBox.question(self, "Reject candidate",
+                "Reject the LaTeX for this equation? The original crop will remain available.") == QMessageBox.Yes:
+            self.execute(f"run = ResearchRun({str(self.run_dir)!r})\n"
+                         f"run.review_equation({asset['path']!r}, approve=False)", "<reject equation>")
+
+    def math_crop(self):
+        asset = self.math_asset("Page")
+        if not asset:
+            return
+        try:
+            from b2s_pdf import document, engine
+            image = QPixmap(str(self.run_dir / asset["path"]))
+            screen = self.screen().availableGeometry()
+            image = image.scaled(min(850, screen.width()-100), min(720, screen.height()-180),
+                                 Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            if image.isNull():
+                raise ValueError("Cannot display original page.")
+            dialog = QDialog(self)
+            dialog.setWindowTitle(f"Select equation · PDF p. {asset['page']}")
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(label("Drag a rectangle around the entire equation. "
+                                   "Adding a crop creates a new visuals revision; earlier files are kept."))
+            selector = EquationSelector(image)
+            layout.addWidget(selector, alignment=Qt.AlignCenter)
+            buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+            add = buttons.addButton("Add crop", QDialogButtonBox.AcceptRole)
+            layout.addWidget(buttons)
+            buttons.rejected.connect(dialog.reject)
+            def accept():
+                if selector.selection.width() < 8 or selector.selection.height() < 8:
+                    QMessageBox.warning(dialog, "Select region", "Drag a rectangle around the equation first.")
+                else:
+                    dialog.accept()
+            add.clicked.connect(accept)
+            if dialog.exec() != QDialog.Accepted:
+                return
+            rect = selector.selection
+            run = ResearchRun(self.run_dir)
+            with document(run.source_path) as doc:
+                page = doc[asset["page"]-1]
+                # Preview is rotated like the original PDF. Convert back to unrotated points.
+                b = page.rect
+                scaled = engine().Rect(b.x0+rect.left()*b.width/image.width(),
+                    b.y0+rect.top()*b.height/image.height(),
+                    b.x0+(rect.right()+1)*b.width/image.width(),
+                    b.y0+(rect.bottom()+1)*b.height/image.height())
+                box = list(scaled * page.derotation_matrix)
+        except (OSError, ValueError, KeyError) as error:
+            self.problem(error)
+            return
+        self.execute(f"run = ResearchRun({str(self.run_dir)!r})\n"
+                     f"run.add_equation_crop({asset['page']!r}, {box!r})", "<manual equation crop>")
+
+    def math_export(self):
+        self.execute(f"run = ResearchRun({str(self.run_dir)!r})\nrun.math_markdown()", "<math Markdown>")
 
     def make_console(self):
         widget = QWidget()
@@ -587,6 +756,7 @@ print(preview_path)
                 stages = read_json(self.run_dir / "run.json")["stages"]
             except (OSError, ValueError, KeyError):
                 pass
+        self.math_button.setEnabled(active and "visuals" in stages)
         for i, stage in enumerate(STAGES):
             allowed = self.run_dir is not None and (i == 0 or STAGES[i-1] in stages)
             self.stage_buttons[stage].setEnabled(active and allowed)
@@ -733,10 +903,20 @@ print(preview_path)
                 top.setData(0, Qt.UserRole, str(artifact))
                 top.setExpanded(True)
                 if stage in ("visuals", "preview"):
+                    math_state = {}
+                    if stage == "visuals" and (artifact.parent / "math.json").exists():
+                        math_state = read_json(artifact.parent / "math.json").get("equations", {})
                     for asset in read_json(artifact)["assets"]:
                         item = QTreeWidgetItem(top, [asset["caption"] if asset["kind"] == "Slide" else f"{asset['kind']} · {asset['caption']}", str(asset["page"])])
                         item.setData(0, Qt.UserRole, str(self.run_dir / asset["path"]))
+                        if asset["kind"] == "Equation":
+                            record = math_state.get(asset["path"], {})
+                            item.setText(0, item.text(0) + " [" + record.get("status", "not recognized") + "]")
+                            asset = {**asset, "math_review": record}
                         item.setData(0, Qt.UserRole+1, asset)
+                    if stage == "visuals" and (artifact.parent / "equations.md").exists():
+                        child = QTreeWidgetItem(top, ["Reviewed equations · Markdown", ""])
+                        child.setData(0, Qt.UserRole, str(artifact.parent / "equations.md"))
                 if stage == "export":
                     child = QTreeWidgetItem(top, ["lecture.pptx", ""])
                     child.setData(0, Qt.UserRole, str(artifact))
@@ -792,7 +972,7 @@ print(preview_path)
                 if metadata:
                     self.preview_caption.setText(metadata["caption"] if metadata["kind"] == "Slide" else
                                                  f"{metadata['kind']} · PDF p. {metadata['page']} · {metadata['caption']}")
-            elif path.suffix.lower() in (".json", ".txt", ".py"):
+            elif path.suffix.lower() in (".json", ".txt", ".py", ".md"):
                 with path.open("r", encoding="utf-8") as fp:
                     contents = fp.read(250_001)
                 self.preview_text.setPlainText(contents[:250_000] + ("\n… preview truncated" if len(contents)>250_000 else ""))

@@ -148,6 +148,48 @@ class ResearchGuiTests(unittest.TestCase):
                 return self.w.variable_table.item(row, 3).text()
         return None
 
+    def test_math_ocr_review_actions_and_crop_selector(self):
+        from PySide6.QtCore import Qt, QPoint, QTimer
+        from PySide6.QtGui import QPixmap
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QDialog, QPushButton
+        from b2s_research_gui import EquationSelector
+        self.w.pages.setText("1")
+        self.w.create_run()
+        self.wait(lambda: not self.w.busy and self.w.run_dir is not None)
+        for stage in ("extract", "visuals"):
+            self.w.run_stage(stage)
+            self.wait(lambda: not self.w.busy)
+        self.assertTrue(self.w.math_button.isEnabled())
+        top = self.w.result_tree.topLevelItem(1)
+        equation = next(top.child(i) for i in range(top.childCount())
+                        if top.child(i).data(0, Qt.UserRole+1)["kind"] == "Equation")
+        self.w.result_tree.setCurrentItem(equation)
+        path = equation.data(0, Qt.UserRole+1)["path"]
+        self.w.math_recognize("pdf")
+        self.wait(lambda: not self.w.busy)
+        run = ResearchRun(self.w.run_dir)
+        self.assertEqual(run.math_reviews()[path]["status"], "candidate")
+        def approve_dialog():
+            dialog = self.app.activeModalWidget()
+            if isinstance(dialog, QDialog):
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == "Approve LaTeX").click()
+        QTimer.singleShot(100, approve_dialog)
+        self.w.math_review()
+        self.wait(lambda: not self.w.busy)
+        self.assertEqual(run.math_reviews()[path]["status"], "approved")
+        self.w.math_export()
+        self.wait(lambda: not self.w.busy)
+        self.assertTrue((run.artifact("visuals").parent/"equations.md").is_file())
+        selector = EquationSelector(QPixmap(200, 100))
+        selector.show()
+        QTest.mousePress(selector, Qt.LeftButton, pos=QPoint(20, 15))
+        QTest.mouseMove(selector, QPoint(130, 75))
+        QTest.mouseRelease(selector, Qt.LeftButton, pos=QPoint(130, 75))
+        self.assertGreater(selector.selection.width(), 100)
+        self.assertGreater(selector.selection.height(), 50)
+        selector.close()
+
     def test_editor_console_cell_and_recovery(self):
         from PySide6.QtGui import QTextCursor
         self.command("n = 7")

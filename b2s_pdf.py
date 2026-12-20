@@ -62,13 +62,23 @@ def render_page(path, number, box=None, width=1150):
         return page.get_pixmap(matrix=pdf.Matrix(scale,scale),clip=clip,annots=False).tobytes("png")
 
 
+def display_pdf_text(value):
+    """Replace non-text glyph codes forbidden in XML, leaving the raw PDF intact.
+
+    In particular, legacy math-extension fonts may expose C0 control codes for
+    visible delimiters. Keep their original geometry for math recognition, but
+    mark them as unreadable in plain extracted prose and slide notes.
+    """
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "\ufffd", value)
+
+
 def lines_on(page):
     pdf = engine()
     info = page.get_text("dict",flags=pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES,sort=True)
     lines = []
     for block in info["blocks"]:
         for line in block.get("lines",[]):
-            text = "".join(span["text"] for span in line["spans"]).strip()
+            text = display_pdf_text("".join(span["text"] for span in line["spans"])).strip()
             if text:
                 size = max(span["size"] for span in line["spans"])
                 lines.append((text,size,pdf.Rect(line["bbox"])))
@@ -101,12 +111,9 @@ def regions(page, lines, warnings):
             if any(re.match(r"^fig(?:ure)?\.?\s*\d",t,re.I) and abs(r.y0-box.y1)<48
                    and r.x1>box.x0 and r.x0<box.x1 for t,_,r in lines):
                 areas.append(("Figure",box,""))
-    for text,_,box in lines:
-        if (len(text)<=120 and re.search(r"[=≈∑∫≤≥]",text)
-                and not any(box.intersects(r) for _,r,_ in areas)
-                and (abs((box.x0+box.x1)/2-bounds.width/2)<bounds.width*.15
-                     or len(text.split())<=7)):
-            areas.append(("Equation",box,text))
+    from b2s_math_ocr import equation_regions
+    for box, caption in equation_regions(page, [r for _,r,_ in areas]):
+        areas.append(("Equation",box,caption))
     for kind, box, caption in sorted(areas,key=lambda area:area[1].y0):
         if not caption or kind=="Equation":
             pattern = {"Figure":r"^(?:fig(?:ure)?\.?|ill(?:ustration)?\.?)\s*\d",
@@ -115,7 +122,7 @@ def regions(page, lines, warnings):
                     if re.match(pattern,t,re.I) and rect.x1>box.x0 and rect.x0<box.x1]
             if near and min(near)[0] < 55:
                 caption = min(near)[1]
-        yield kind, list((box+(-3,-3,3,3)) & bounds), caption
+        yield kind, list((box+(-3,-3,3,3)) & bounds), display_pdf_text(caption)
 
 
 def read_pdf(path, expression=None):
@@ -126,7 +133,7 @@ def read_pdf(path, expression=None):
         toc = {}
         for level,title,number in doc.get_toc():
             if number>0 and title.strip():
-                toc.setdefault(number,[]).append((level,title.strip()))
+                toc.setdefault(number,[]).append((level,display_pdf_text(title.strip())))
         previous = 0
         structured = bool(toc)
         for number in pages:

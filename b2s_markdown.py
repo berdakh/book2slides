@@ -19,7 +19,7 @@ import sys
 import tempfile
 from urllib.parse import unquote, urlsplit
 
-FORMATS = {"pptx": ".pptx", "beamer": ".pdf", "revealjs": ".html"}
+FORMATS = {"pptx": ".pptx", "pptx-libreoffice": ".pptx", "beamer": ".pdf", "revealjs": ".html"}
 ENGINES = ("pandoc", "quarto")
 READER = "markdown+fenced_divs+tex_math_dollars-raw_html-raw_tex-raw_attribute"
 MAX_BYTES = 2_000_000
@@ -146,15 +146,28 @@ def seed_course(project, number, destination):
 def import_research(run, destination):
     """Copy the current independent research plan to a new Markdown draft."""
     from b2s_research_pipeline import read_json
+    from b2s_math_ocr import safe_latex
+    from b2s_pdf import display_pdf_text
     plan = read_json(run.artifact("plan"))
+    reviews = run.math_reviews()
+    provenance = []
     folder = Path(destination).resolve()
     folder.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="research-markdown-", dir=folder))
     (folder/"figures").mkdir()
     rows = []
     for index, row in enumerate(plan["slides"], 1):
-        parts = [_slide(row["title"], row["body"],
-                        row["notes"]+"\n\nSource: "+plan["source"]+f", PDF page {row['page']}.")]
+        equation = row.get("equation") or {}
+        review = reviews.get(equation.get("path"), {})
+        # Only a reviewed snapshot matching the CURRENT crop/review becomes editable math.
+        latex = None
+        if (review.get("status") == "approved" and equation.get("reviewed_latex") == review.get("latex")):
+            latex = safe_latex(review["latex"])
+        notes = row["notes"]
+        if not latex and equation.get("reviewed_latex"):
+            notes = notes.replace("\nReviewed LaTeX: " + equation["reviewed_latex"], "")
+        parts = [_slide(display_pdf_text(row["title"]), display_pdf_text(row["body"]),
+                        display_pdf_text(notes+"\n\nSource: "+plan["source"]+f", PDF page {row['page']}."), math=latex)]
         for kind in ("figure","equation"):
             if row.get(kind):
                 src = (run.directory/row[kind]["path"]).resolve(strict=True)
@@ -162,8 +175,14 @@ def import_research(run, destination):
                     raise ValueError("Research asset outside its run.")
                 rel = f"figures/{index:03}-{kind}.png"
                 shutil.copyfile(src, folder/rel)
-                parts[0] = parts[0].replace("::: notes", f"![Review the {kind} crop]({rel}){{width=65%}}\n\n::: notes",1)
+                if kind == "equation":
+                    provenance.append({"slide": index, "page": row["page"], "box": equation["box"],
+                                       "source_crop": rel, "latex": latex, "status": "approved" if latex else "crop"})
+                if kind != "equation" or not latex:
+                    parts[0] = parts[0].replace("::: notes", f"![Review the {kind} crop]({rel}){{width=65%}}\n\n::: notes",1)
         rows.append(parts[0])
+    atomic_text(folder/"equation-provenance.json", json.dumps({"source_sha256": run.manifest["sha256"],
+                "equations": provenance}, indent=2, ensure_ascii=False), new=True)
     return atomic_text(folder/"lecture.md", "\n".join(rows),new=True)
 
 
@@ -239,6 +258,10 @@ def build(source, destination, engine="pandoc", format="pptx", pdf_engine="pdfla
         raise ValueError("Unsupported renderer or format.")
     if theme not in ("Madrid","default","Boadilla","metropolis"):
         raise ValueError("Choose a supported Beamer theme.")
+    typeset = format == "pptx-libreoffice"
+    target_format = "pptx" if typeset else format
+    if typeset and engine != "pandoc":
+        raise ValueError("LibreOffice typeset PPTX uses the Pandoc engine.")
     source = Path(source).resolve(strict=True)
     if source.suffix.lower() not in (".md",".markdown",".qmd"):
         raise ValueError("Choose a Markdown (.md/.qmd) lecture.")
@@ -266,14 +289,19 @@ def build(source, destination, engine="pandoc", format="pptx", pdf_engine="pdfla
             if reference.suffix.lower()!=".pptx":
                 raise ValueError("Choose a PowerPoint reference template.")
             shutil.copyfile(reference,work/"reference.pptx")
+        if typeset:
+            from b2s_typeset_math import typeset_display_math
+            ast,math_stats=typeset_display_math(ast,work,engine_path("pdflatex"))
+            stats.update(math_stats)
+            log.append("LibreOffice typeset math: "+json.dumps(math_stats))
         file="lecture"+FORMATS[format]
         if engine=="pandoc":
-            args=[_tool("pandoc"),"--from=json","--to="+format,"--slide-level=2","--standalone","-o",file]
+            args=[_tool("pandoc"),"--from=json","--to="+target_format,"--slide-level=2","--standalone","-o",file]
             if format=="beamer":
                 _tool(pdf_engine)
                 args += ["-V","aspectratio=169","-V",f"theme={theme}","--pdf-engine="+pdf_engine]
                 if pdf_engine != "tectonic":args+=["--pdf-engine-opt=-no-shell-escape"]
-            if format=="pptx" and reference:args+=["--reference-doc=reference.pptx"]
+            if target_format=="pptx" and reference:args+=["--reference-doc=reference.pptx"]
             if format=="revealjs":args+=["--embed-resources","--mathjax"]
             out,err=_run(args,work,json.dumps(ast),timeout=240)
         else:
@@ -295,7 +323,7 @@ def build(source, destination, engine="pandoc", format="pptx", pdf_engine="pdfla
         artifact=work/file
         if not artifact.is_file() or not artifact.stat().st_size:
             raise RuntimeError("Renderer did not produce an output.")
-        if format=="pptx":
+        if target_format=="pptx":
             from b2s_pptx_math import add_fallbacks
             compatibility=add_fallbacks(artifact)
             stats.update(compatibility)
@@ -315,7 +343,7 @@ def build(source, destination, engine="pandoc", format="pptx", pdf_engine="pdfla
         preview_pdf = None
         if format=="beamer":
             preview_pdf=revision/file
-        elif preview and format=="pptx" and (engine_path("soffice") or engine_path("libreoffice")):
+        elif preview and target_format=="pptx" and (engine_path("soffice") or engine_path("libreoffice")):
             try:
                 lo=engine_path("soffice") or engine_path("libreoffice")
                 out,err=_run([lo,f"-env:UserInstallation={(work/'profile').as_uri()}","--headless",
