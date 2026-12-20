@@ -102,3 +102,54 @@ QT_QPA_PLATFORM=offscreen python -m unittest \
 
 Test native X11 docking and large textbook workflows on the target Pop!_OS
 installation before production release.
+
+## Unified textbook-to-course studio
+
+The Developer Workspace now opens on **Textbook course** in the same dockable
+window. The Python editor, console, variable inspector, source research stages and
+Colab diagnostics still work. Choose **View → Reset panel layout** to restore docks.
+
+1. Choose a PDF, LaTeX, Markdown or text textbook and an output folder. Select
+   `all` or a PDF page range. Build course outline (local, no API). The existing
+   Book planner detects headings, or uses page bands for unstructured PDFs;
+   it targets 1,050 words / 20 blocks / 18 KB per lecture. Large indivisible
+   passages and OCR needs are flagged rather than silently dropped.
+2. Expand chapters, choose a lecture, edit its title, objectives, prerequisites and
+   slide/minute targets, then **Save lecture**. Split, merge or move an adjacent
+   lecture boundary inside its chapter; the source order and coverage are checked.
+   Review draft warnings and verify/approve the outline.
+3. **Inspect selected PDF pages** to create a scoped research run and extract the
+   original figures/equations. It does not render all 500 pages. Use the Python
+   editor or independent stage buttons to draft, export and render offline.
+4. **Open production** and choose the selected lecture, chapter or whole course.
+   The existing six-agent pipeline estimates remaining requests, previews cited
+   cloud data, checks the persistent production budget and asks for consent before
+   calls. Provider keys are acquired through existing connection controls; no keys
+   are written to textbook projects. Prior course knowledge is bounded and reused
+   in sequential generation. The optional lower-cost routing uses the existing
+   model price table; estimates are not guaranteed bills.
+5. Pause after a request; stop interrupts a worker (its estimate may remain
+   reserved), and resume from checkpoints. Reset selected lecture archives the
+   old outputs without resetting spending or unrelated lectures. Inspect in Agent
+   Studio for manual review/editing; paid generation is routed through course
+   production to honor the same budget. Individual completed lectures can export
+   there. Full course export requires all six agents for all lectures, then emits
+   lecture and chapter decks, notes, knowledge index, QC and assessment packages.
+6. Reopen via **Open project** and select `textbook.json`. Approved revisions and
+   historical agent outputs remain separate; changes to an approved outline create
+   a new revision on approval. The current PDF must be unchanged. Existing research
+   runs and legacy projects are not migrated or overwritten.
+
+Direct launch (with the installed environment):
+
+```bash
+python -m b2s_research_gui --pdf /path/to/textbook.pdf --workspace ~/Book2SlidesCourses
+python -m b2s_research_gui --course ~/Book2SlidesCourses/textbook-EXAMPLE
+```
+
+The navigator reports approximate slide totals (six per automatic lecture) and
+Linux RSS for the GUI and direct workers, not total computer memory or GPU use.
+Chapter discovery and local objectives are heuristic; inspect before approving.
+Scanned pages need OCR. The planner does not generate model-quality teaching
+material without the existing AI generation workflow. The original PDF is
+never modified. Review source citations and scientific content before teaching.

@@ -1,0 +1,594 @@
+"""Book-mode course planner and embedded production inside the Research Workspace."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+    QFormLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+    QSpinBox, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+
+from b2s_textbook import TextbookProject, compress_pages
+from b2s_theme import Design, THEMES
+
+
+def label(text="", heading=False):
+    w=QLabel(text)
+    w.setWordWrap(True)
+    if heading:
+        w.setObjectName("heading")
+    return w
+
+
+def button(text, callback, primary=False):
+    value=QPushButton(text)
+    value.clicked.connect(callback)
+    if primary:
+        value.setObjectName("primary")
+    return value
+
+
+def memory_mib(pids):
+    """Linux current RSS for this process and listed direct workers; not whole-system usage."""
+    total=0
+    for pid in set(int(p) for p in pids if p):
+        try:
+            for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+                if line.startswith("VmRSS:"):
+                    total+=int(line.split()[1])
+                    break
+        except (OSError, ValueError):
+            continue
+    return total/1024 if total else None
+
+
+class CoursePanel(QWidget):
+    """Owns a new course directory instead of mutating the legacy Studio project."""
+
+    def __init__(self, window, source=None):
+        super().__init__(window)
+        self.window=window
+        self.source=Path(source) if source else None
+        self.project=None
+        self.production=None
+        self.worker=None
+        self.output=b""
+        self.worker_reply=None
+        self.selected=1
+        self.stage=1  # Host API compatibility for existing Agent Studio.
+        self.provider=None
+        self.studio=window.parentWidget()
+        from b2s_connection import PROVIDERS
+        self.keys=getattr(self.studio,"keys",None)
+        if self.keys is None:
+            self.keys={key:os.environ.get(key,"").strip() for key in PROVIDERS}
+        self.tabs=QTabWidget()
+        main=QVBoxLayout(self)
+        main.setContentsMargins(0,0,0,0)
+        main.addWidget(self.tabs)
+        self.editor=QWidget()
+        self.tabs.addTab(self.editor,"Course outline")
+        self.navigator=self.make_navigator()
+        self.make_editor()
+        self.timer=QTimer(self)
+        self.timer.timeout.connect(self.monitor)
+        self.timer.start(1000)
+        self.refresh()
+
+    @property
+    def root(self):
+        return self.project.root
+
+    @property
+    def data(self):
+        return {"source":str(self.project.source)}
+
+    def design(self):
+        return Design()
+
+    def design_text(self):
+        d=self.design()
+        return THEMES[d.theme].name+" / "+d.mode.title()
+
+    def ensure_key(self, provider):
+        if self.studio and hasattr(self.studio,"ensure_key"):
+            return self.studio.ensure_key(provider)
+        if not self.keys.get(provider):
+            from b2s_connection import ConnectionDialog
+            dialog=ConnectionDialog(self,provider,"",False,False)
+            result=dialog.exec()
+            if result and result!=2:
+                self.keys[provider]=dialog.key.text().strip() or dialog.current
+            dialog.current=""
+            dialog.key.clear()
+        return bool(self.keys.get(provider))
+
+    def check_current(self):
+        # Fail closed if another process edited the outline or the source PDF changed.
+        fresh=TextbookProject(self.root)
+        approved=fresh.approved()
+        if self.production and approved!=self.production.course.plan:
+            raise ValueError("The approved outline changed. Reopen production.")
+        if fresh.manifest["pdf_sha256"]:
+            from b2s_pdf import fingerprint
+            if fingerprint(fresh.source)!=fresh.manifest["pdf_sha256"]:
+                raise ValueError("The original PDF changed. Reimport before generating.")
+        else:
+            fresh.approved(True)
+
+    def make_navigator(self):
+        panel=QWidget()
+        layout=QVBoxLayout(panel)
+        layout.setContentsMargins(7,7,7,7)
+        layout.addWidget(label("TEXTBOOK PROJECT",True))
+        self.source_label=label()
+        layout.addWidget(self.source_label)
+        row=QHBoxLayout()
+        self.source_btn=button("Choose textbook…",self.choose_source)
+        self.open_btn=button("Open project…",self.open_project)
+        row.addWidget(self.source_btn)
+        row.addWidget(self.open_btn)
+        layout.addLayout(row)
+        self.folder_btn=button("Output folder…",self.choose_folder)
+        layout.addWidget(self.folder_btn)
+        self.pages=QLineEdit("all")
+        self.pages.setPlaceholderText("all or 1-20,25")
+        self.audience=QLineEdit("University students")
+        form=QFormLayout()
+        form.addRow("PDF pages",self.pages)
+        form.addRow("Audience",self.audience)
+        layout.addLayout(form)
+        self.create_btn=button("Build course outline",self.build,True)
+        self.stop_btn=button("Cancel local task",self.cancel)
+        layout.addWidget(self.create_btn)
+        layout.addWidget(self.stop_btn)
+        self.summary=label("No course open")
+        layout.addWidget(self.summary)
+        self.tree=QTreeWidget()
+        self.tree.setHeaderLabels(["Chapter / lecture","Source"])
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0,QHeaderView.Stretch)
+        self.tree.header().setSectionResizeMode(1,QHeaderView.ResizeToContents)
+        self.tree.setUniformRowHeights(True)
+        self.tree.currentItemChanged.connect(self.choose_item)
+        layout.addWidget(self.tree,1)
+        self.memory=label("Memory monitoring")
+        layout.addWidget(self.memory)
+        return panel
+
+    def make_editor(self):
+        layout=QVBoxLayout(self.editor)
+        layout.setContentsMargins(12,9,12,9)
+        self.heading=label("Create a textbook course",True)
+        layout.addWidget(self.heading)
+        self.range_label=label("Local planning creates chapter and lecture units without sending any source to AI.")
+        layout.addWidget(self.range_label)
+        self.title=QLineEdit()
+        self.objectives=QPlainTextEdit()
+        self.objectives.setPlaceholderText("One learning objective per line")
+        self.objectives.setMaximumHeight(82)
+        self.prerequisites=QPlainTextEdit()
+        self.prerequisites.setPlaceholderText("One prerequisite per line")
+        self.prerequisites.setMaximumHeight(62)
+        self.slides=QComboBox()
+        self.slides.addItem("Automatic",0)
+        for n in range(2,11):
+            self.slides.addItem(str(n),n)
+        self.minutes=QSpinBox()
+        self.minutes.setRange(0,20)
+        self.minutes.setSpecialValueText("Automatic")
+        form=QFormLayout()
+        form.addRow("Lecture title",self.title)
+        form.addRow("Objectives",self.objectives)
+        form.addRow("Prerequisites",self.prerequisites)
+        form.addRow("Slide target",self.slides)
+        form.addRow("Minutes",self.minutes)
+        layout.addLayout(form)
+        row=QHBoxLayout()
+        self.save_btn=button("Save lecture",self.save_edit,True)
+        self.split_btn=button("Split lecture…",lambda:self.repartition(False))
+        self.boundary_btn=button("Adjust next boundary…",lambda:self.repartition(True))
+        self.merge_btn=button("Merge next",self.merge)
+        for w in (self.save_btn,self.split_btn,self.boundary_btn,self.merge_btn):
+            row.addWidget(w)
+        layout.addLayout(row)
+        self.details=QPlainTextEdit()
+        self.details.setReadOnly(True)
+        layout.addWidget(self.details,1)
+        row=QHBoxLayout()
+        self.inspect_btn=button("Inspect selected PDF pages",self.inspect_research)
+        self.approve_btn=button("Approve outline",self.approve,True)
+        self.production_btn=button("Open production",self.open_production,True)
+        for w in (self.inspect_btn,self.approve_btn,self.production_btn):
+            row.addWidget(w)
+        layout.addLayout(row)
+        self.status=label("Select a textbook, then build its outline locally.")
+        layout.addWidget(self.status)
+
+    def is_busy(self):
+        return self.worker is not None or bool(self.production and self.production.proc)
+
+    def controls(self):
+        idle=not self.is_busy()
+        for w in (self.source_btn,self.open_btn,self.folder_btn,self.pages,self.audience):
+            w.setEnabled(idle)
+        self.create_btn.setEnabled(idle and self.source is not None)
+        self.stop_btn.setVisible(self.worker is not None)
+        self.tree.setEnabled(idle)
+        active=idle and self.project is not None
+        for w in (self.title,self.objectives,self.prerequisites,self.slides,self.minutes,
+                  self.save_btn,self.split_btn,self.boundary_btn,self.merge_btn,self.approve_btn):
+            w.setEnabled(active)
+        self.inspect_btn.setEnabled(active and self.project.source.suffix.lower()==".pdf" and self.window.ready and not self.window.busy)
+        self.production_btn.setEnabled(active and self.approved_now)
+        if active:
+            join=self.project.can_join(self.selected)
+            self.boundary_btn.setEnabled(join)
+            self.merge_btn.setEnabled(join)
+            self.split_btn.setEnabled(bool(self.project.boundary_choices(self.selected)))
+
+    def problem(self,error):
+        self.status.setText(str(error))
+        self.window.status.setText(str(error))
+
+    def choose_source(self):
+        if not self.saved_or_discard():
+            return
+        path,_=QFileDialog.getOpenFileName(self,"Choose textbook",str(self.source.parent if self.source else Path.home()),
+                                            "Textbooks (*.pdf *.tex *.md *.markdown *.txt)")
+        if path:
+            self.source=Path(path)
+            self.refresh()
+            self.status.setText("New source selected; the open course is unchanged until Build course outline.")
+
+    def choose_folder(self):
+        if not self.saved_or_discard():
+            return
+        path=QFileDialog.getExistingDirectory(self,"Textbook project output",str(self.window.workspace))
+        if path:
+            self.window.workspace=Path(path)
+            self.window.refresh_source()
+            self.refresh()
+
+    def open_project(self):
+        if not self.saved_or_discard():
+            return
+        path,_=QFileDialog.getOpenFileName(self,"Open textbook course",str(self.window.workspace),
+                                            "Textbook studio (textbook.json)")
+        if path:
+            try:
+                self.load(Path(path).parent)
+            except (ValueError,OSError,KeyError,TypeError) as error:
+                self.problem(error)
+
+    def build(self):
+        if not self.source or self.is_busy() or not self.saved_or_discard():
+            return
+        if self.project and QMessageBox.question(self,"Create a separate course",
+            "Start a new project folder? The open project and its results will be kept.")!=QMessageBox.Yes:
+            return
+        args=["create",str(self.source),str(self.window.workspace),"--pages",self.pages.text(),
+              "--audience",self.audience.text()]
+        if self.window.run_dir:
+            args+=["--research",str(self.window.run_dir)]
+        self.start_worker(args,"Created textbook outline",self.load)
+
+    def start_worker(self,args,summary,callback):
+        if self.is_busy():
+            return
+        self.worker_reply=None
+        self.output=b""
+        p=QProcess(self)
+        self.worker=p
+        env=QProcessEnvironment.systemEnvironment()
+        for key in ("OPENAI_API_KEY","ANTHROPIC_API_KEY","GEMINI_API_KEY","GOOGLE_API_KEY"):
+            env.remove(key)
+        p.setProcessEnvironment(env)
+        self.started=time.monotonic()
+        self.worker_summary=summary
+        self.worker_callback=callback
+        p.readyReadStandardOutput.connect(lambda:self.read_worker(p))
+        p.readyReadStandardError.connect(lambda:p.readAllStandardError())
+        p.finished.connect(lambda code,status:self.finished(p,code))
+        p.errorOccurred.connect(lambda error:self.finished(p,-1) if error==QProcess.FailedToStart else None)
+        self.status.setText("Starting local textbook task…")
+        p.start(sys.executable,["-u","-m","b2s_textbook",*args])
+        self.controls()
+
+    def read_worker(self,p):
+        self.output+=bytes(p.readAllStandardOutput())
+        while b"\n" in self.output:
+            line,self.output=self.output.split(b"\n",1)
+            try:
+                value=json.loads(line)
+            except (ValueError,TypeError):
+                continue
+            if "status" in value:
+                self.status.setText(value["status"])
+            elif "ok" in value:
+                self.worker_reply=value
+
+    def finished(self,p,code):
+        if self.worker!=p:
+            return
+        self.read_worker(p)
+        reply=self.worker_reply
+        self.worker=None
+        p.deleteLater()
+        try:
+            if code==0 and reply and reply.get("ok"):
+                self.worker_callback(Path(reply["root"]))
+                self.status.setText(self.worker_summary)
+            else:
+                self.problem(reply.get("error","Local task cancelled or failed.") if reply else "Local task cancelled or failed.")
+        except (ValueError,OSError,KeyError,TypeError,RuntimeError) as error:
+            self.problem(error)
+        self.controls()
+
+    def cancel(self):
+        if self.worker:
+            self.worker.kill()
+            self.status.setText("Cancelling local task…; committed files are preserved.")
+
+    def remove_production(self):
+        if self.production:
+            if self.production.proc:
+                raise ValueError("Pause or stop production before changing the outline.")
+            widget=self.production
+            self.production=None
+            self.tabs.removeTab(self.tabs.indexOf(widget))
+            widget.deleteLater()
+
+    def load(self,root):
+        project=TextbookProject(root)
+        self.remove_production()
+        self.project=project
+        self.source=project.source
+        self.window.workspace=project.root.parent
+        self.window.refresh_source()
+        self.pages.setText(compress_pages(project.manifest["pages"]) or "all")
+        self.audience.setText(project.outline["audience"])
+        self.selected=1
+        self.refresh()
+        self.tabs.setCurrentWidget(self.editor)
+        self.status.setText("Saved project opened. Review its outline or reopen production.")
+        self.monitor()
+
+    def refresh(self):
+        self.source_label.setText((self.source.name if self.source else "No source selected")+"\nOutput: "+self.window.workspace.name)
+        self.source_label.setToolTip(str(self.source or "")+"\n"+str(self.window.workspace))
+        self.approved_now=bool(self.project and self.project.is_approved())
+        if not self.project:
+            self.controls()
+            return
+        project=self.project
+        stats=project.stats()
+        self.summary.setText(f"{stats['chapters']} chapters · {stats['lectures']} lectures\n"
+                             f"{stats['pages']} PDF pages · {stats['words']:,} words\n"
+                             f"~{stats['slides']} target slides · {'Approved' if self.approved_now else 'Draft'}")
+        self.summary.setToolTip(str(project.root))
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        self.items={}
+        for group in project.chapter_info():
+            nums=group["lectures"]
+            chapter=QTreeWidgetItem(self.tree,[group["title"],f"{len(nums)} units"])
+            chapter.setExpanded(self.selected in nums)
+            for n in nums:
+                item=project.outline["lessons"][n-1]
+                blocks=project.range_info(n)
+                scope=compress_pages(b.start for b in blocks) if project.manifest["pages"] else f"{len(blocks)} blocks"
+                child=QTreeWidgetItem(chapter,[f"{n:03}  {item['title']}",scope])
+                child.setData(0,Qt.UserRole,n)
+                child.setToolTip(0,item["title"])
+                self.items[n]=child
+        self.selected=min(self.selected,len(project.targets))
+        self.tree.setCurrentItem(self.items[self.selected])
+        self.tree.blockSignals(False)
+        self.show_lecture()
+        self.update_tree_progress()
+        self.controls()
+
+    def unsaved(self):
+        if not self.project:
+            return False
+        lesson=self.project.outline["lessons"][self.selected-1]
+        lines=lambda w:[v.strip() for v in w.toPlainText().splitlines() if v.strip()]
+        return (self.title.text().strip()!=lesson["title"] or lines(self.objectives)!=lesson["objectives"]
+                or lines(self.prerequisites)!=lesson["prerequisites"] or self.slides.currentData()!=self.project.targets[self.selected-1]["slides"]
+                or self.minutes.value()!=self.project.targets[self.selected-1]["minutes"])
+
+    def saved_or_discard(self):
+        if not self.unsaved():
+            return True
+        ok=QMessageBox.question(self,"Unsaved lecture edits",
+            "Discard unsaved lecture edits? Choose No to return and click Save lecture.",
+            QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
+        if ok:
+            self.show_lecture()
+        return ok
+
+    def choose_item(self,item,previous=None):
+        if item is None:
+            return
+        number=item.data(0,Qt.UserRole)
+        if not number and item.childCount():
+            self.tree.setCurrentItem(item.child(0))
+            return
+        if number:
+            if number!=self.selected and not self.saved_or_discard():
+                self.tree.blockSignals(True)
+                self.tree.setCurrentItem(self.items[self.selected])
+                self.tree.blockSignals(False)
+                return
+            self.selected=int(number)
+            self.show_lecture()
+            if self.production:
+                self.production.choose_lecture(self.selected)
+            self.controls()
+
+    def show_lecture(self):
+        if not self.project:
+            return
+        p=self.project
+        n=self.selected
+        lesson=p.outline["lessons"][n-1]
+        blocks=p.range_info(n)
+        self.heading.setText(f"Lecture {n:03} · {lesson['title']}")
+        words=sum(len(b.text.split()) for b in blocks)
+        self.range_label.setText(f"{len(blocks)} source blocks · {words:,} words · "+
+            (f"PDF pages {p.lecture_pages(n)}" if p.manifest["pages"] else f"{blocks[0].file}"))
+        self.title.setText(lesson["title"])
+        self.objectives.setPlainText("\n".join(lesson["objectives"]))
+        self.prerequisites.setPlainText("\n".join(lesson["prerequisites"]))
+        target=p.targets[n-1]
+        self.slides.setCurrentIndex(self.slides.findData(target["slides"]))
+        self.minutes.setValue(target["minutes"])
+        parts=["SOURCE & KNOWLEDGE",f"Chapter: {p.chapter_by_id[blocks[0].id][1]}"]
+        if n>1:
+            parts+=["Previous lecture: "+p.outline["lessons"][n-2]["title"]]
+        if n<len(p.targets):
+            parts+=["Next lecture: "+p.outline["lessons"][n]["title"]]
+        if words>1050 or len(blocks)>20 or sum(len(b.text.encode()) for b in blocks)>18000:
+            parts+=["Review: this lecture exceeds one or more Book mode context targets; split if needed."]
+        parts+=list(lesson["review"])+list(lesson["warnings"])
+        parts+=["","SOURCE PASSAGES"]
+        for b in blocks:
+            parts.extend([f"{b.file} · {b.start}–{b.end} · {b.id}",b.text,""])
+        self.details.setPlainText("\n".join(parts))
+
+    def confirm_edit(self):
+        if self.approved_now:
+            return QMessageBox.question(self,"Revise approved outline",
+                "This edit invalidates the current approval. Existing course results and exports remain in their old revision. Approve the new outline before generating again.")==QMessageBox.Yes
+        return True
+
+    def edited(self,changed):
+        if changed:
+            self.remove_production()
+            self.refresh()
+            self.status.setText("Draft saved locally. Review and approve its current boundaries.")
+
+    def save_edit(self):
+        if self.is_busy() or not self.project or not self.confirm_edit():
+            return
+        lines=lambda w:[s.strip() for s in w.toPlainText().splitlines() if s.strip()]
+        try:
+            self.edited(self.project.edit(self.selected,self.title.text(),lines(self.objectives),
+                                          lines(self.prerequisites),self.slides.currentData(),self.minutes.value()))
+        except (ValueError,KeyError,TypeError,OSError) as error:
+            self.problem(error)
+
+    def repartition(self,with_next):
+        if self.is_busy() or not self.project or not self.saved_or_discard():
+            return
+        try:
+            choices=self.project.boundary_choices(self.selected,with_next)
+            if not choices:
+                self.problem("No available boundary.")
+                return
+            dialog=QDialog(self)
+            dialog.setWindowTitle("Adjust next lecture boundary" if with_next else "Split lecture")
+            layout=QVBoxLayout(dialog)
+            layout.addWidget(label("Choose the first source block of the second lecture. All source blocks are retained in order."))
+            combo=QComboBox()
+            for index,block in choices:
+                combo.addItem(f"{block.file} · {block.start} · {(block.title or block.text)[:68]}",index)
+            layout.addWidget(combo)
+            controls=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
+            controls.accepted.connect(dialog.accept)
+            controls.rejected.connect(dialog.reject)
+            layout.addWidget(controls)
+            if dialog.exec() and self.confirm_edit():
+                self.edited(self.project.repartition(self.selected,combo.currentData(),with_next))
+        except (ValueError,KeyError,OSError) as error:
+            self.problem(error)
+
+    def merge(self):
+        if self.is_busy() or not self.project or not self.saved_or_discard() or not self.confirm_edit():
+            return
+        try:
+            self.edited(self.project.merge_next(self.selected))
+        except (ValueError,OSError,KeyError) as error:
+            self.problem(error)
+
+    def approve(self):
+        if not self.project or self.is_busy() or not self.saved_or_discard():
+            return
+        if QMessageBox.question(self,"Approve course outline",
+            "Verify the source and approve the saved lecture sequence? This does not send any API requests.")!=QMessageBox.Yes:
+            return
+        self.start_worker(["approve",str(self.root)],"Outline approved; open production to estimate and review requests.",self.after_approval)
+
+    def after_approval(self,root):
+        self.project=TextbookProject(root)
+        self.refresh()
+
+    def open_production(self):
+        if not self.project or self.is_busy() or not self.saved_or_discard():
+            return
+        if self.production:
+            self.tabs.setCurrentWidget(self.production)
+            return
+        self.start_worker(["verify",str(self.root)],"Verified course source; review generation scope and budget.",self.show_production)
+
+    def show_production(self,root):
+        self.project=TextbookProject(root)
+        from b2s_batch_gui import Production
+        production=Production(self,self.project.approved(),embedded=True,selected=self.selected,on_update=self.update_tree_progress)
+        production.setWindowFlags(Qt.Widget)
+        self.production=production
+        self.tabs.addTab(production,"Course production")
+        self.tabs.setCurrentWidget(production)
+        # The canvas needs width; all research docks remain accessible from View.
+        for dock in (self.window.variables_dock,self.window.results_dock,self.window.console_dock):
+            dock.hide()
+        self.update_tree_progress()
+
+    def update_tree_progress(self):
+        if self.production and self.project:
+            for t in self.production.course.teams:
+                item=self.items.get(t.number)
+                if item:
+                    item.setText(0,f"{t.number:03}  {t.lesson['title']}  ·  {len(t.results)}/6")
+        self.controls()
+
+    def inspect_research(self):
+        if not self.project or self.is_busy() or not self.window.ready or self.window.busy:
+            return
+        try:
+            pages=self.project.lecture_pages(self.selected)
+            w=self.window
+            w.source=self.project.source
+            w.pages.setText(pages)
+            w.refresh_source()
+            w.pipeline_dock.show()
+            w.pipeline_dock.raise_()
+            w.variables_dock.show()
+            w.console_dock.show()
+            w.results_dock.show()
+            w.results_dock.raise_()
+            w.workspace_tabs.setCurrentWidget(w.editors)
+            # New run, scoped only to the selected lecture. Avoid rendering the entire textbook.
+            w.execute(f"run = ResearchRun.create({str(w.source)!r}, {str(w.workspace)!r}, {pages!r})\n"
+                      "blocks_path = run.extract()\nblocks = read_json(blocks_path)['blocks']\n"
+                      "visuals_path = run.visuals()\nassets = read_json(visuals_path)['assets']",
+                      "<inspect lecture>",bind_run=True)
+        except (ValueError,OSError,KeyError) as error:
+            self.problem(error)
+
+    def monitor(self):
+        pids=[os.getpid(),self.window.kernel_process.processId()]
+        if self.worker:
+            pids.append(self.worker.processId())
+        if self.production and self.production.proc:
+            pids.append(self.production.proc.processId())
+        mib=memory_mib(pids)
+        task=" · local task running" if self.worker else " · production running" if self.production and self.production.proc else ""
+        self.memory.setText((f"Studio + direct workers RSS: {mib:.0f} MiB" if mib is not None
+                             else "Process memory unavailable")+task)
+        self.controls()

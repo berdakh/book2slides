@@ -125,7 +125,7 @@ class ResearchWindow(QMainWindow):
     def __init__(self, parent=None, source=None, workspace=None, diagnostics=None):
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setWindowTitle("Book2Slides · Research Workspace")
+        self.setWindowTitle("Book2Slides · Textbook-to-Course Studio")
         self.resize(1450, 900)
         self.setMinimumSize(960, 690)
         self.setStyleSheet(STYLE)
@@ -170,9 +170,18 @@ class ResearchWindow(QMainWindow):
         self.editors = QTabWidget()
         self.editors.setTabsClosable(True)
         self.editors.tabCloseRequested.connect(self.close_tab)
-        self.setCentralWidget(self.editors)
+        self.workspace_tabs=QTabWidget()
+        self.setCentralWidget(self.workspace_tabs)
+        from b2s_textbook_gui import CoursePanel
+        current=source or (getattr(parent,"data",{}).get("source") if parent else None)
+        self.course_panel=CoursePanel(self,current)
+        self.workspace_tabs.addTab(self.course_panel,"Textbook course")
+        self.workspace_tabs.addTab(self.editors,"Python editor")
         self.add_editor("research.py", self.template(), None)
-        self.pipeline_dock = self.dock("Pipeline", self.make_pipeline(), Qt.LeftDockWidgetArea)
+        self.pipeline_dock = self.dock("PDF research pipeline", self.make_pipeline(), Qt.LeftDockWidgetArea)
+        self.course_dock = self.dock("Course navigator",self.course_panel.navigator,Qt.LeftDockWidgetArea)
+        self.tabifyDockWidget(self.pipeline_dock,self.course_dock)
+        self.course_dock.raise_()
         self.variables_dock = self.dock("Variable inspector", self.make_variables(), Qt.RightDockWidgetArea)
         self.results_dock = self.dock("Intermediate results", self.make_results(), Qt.RightDockWidgetArea)
         self.console_dock = self.dock("Python console", self.make_console(), Qt.BottomDockWidgetArea)
@@ -186,13 +195,15 @@ class ResearchWindow(QMainWindow):
             self.diagnostics_dock = self.dock("Colab ZIP diagnostics", diagnostics, Qt.BottomDockWidgetArea)
             self.tabifyDockWidget(self.console_dock, self.diagnostics_dock)
             self.console_dock.raise_()
-        self.resizeDocks([self.pipeline_dock, self.variables_dock], [244, 490], Qt.Horizontal)
+        self.resizeDocks([self.course_dock,self.variables_dock], [300,430], Qt.Horizontal)
         self.resizeDocks([self.console_dock], [215], Qt.Vertical)
         self.resizeDocks([self.variables_dock, self.results_dock], [240, 460], Qt.Vertical)
         self.default_layout = self.saveState()
+        self.workspace_tabs.currentChanged.connect(self.workspace_changed)
+        self.workspace_changed(0)
         self.status = QLabel("Starting local Python…")
         self.statusBar().addWidget(self.status, 1)
-        self.statusBar().addPermanentWidget(QLabel("Offline stages  ·  trusted local code"))
+        self.statusBar().addPermanentWidget(QLabel("Local research · AI requests require approval"))
         self.refresh_source()
         self.refresh_controls()
         self.start_kernel()
@@ -222,10 +233,22 @@ class ResearchWindow(QMainWindow):
 
     def reset_layout(self):
         self.restoreState(self.default_layout)
-        for dock in (self.pipeline_dock, self.variables_dock, self.results_dock, self.console_dock):
+        for dock in (self.pipeline_dock,self.course_dock,self.variables_dock,self.results_dock,self.console_dock):
             dock.setFloating(False)
             dock.show()
         self.console_dock.raise_()
+        self.course_dock.raise_()
+
+    def workspace_changed(self, index):
+        if self.workspace_tabs.currentWidget() is self.editors:
+            for dock in (self.pipeline_dock,self.variables_dock,self.results_dock,self.console_dock):
+                dock.show()
+            self.pipeline_dock.raise_()
+        else:
+            self.course_dock.show()
+            self.course_dock.raise_()
+            for dock in (self.variables_dock,self.results_dock,self.console_dock):
+                dock.hide()
 
     @staticmethod
     def template():
@@ -467,9 +490,14 @@ print(preview_path)
         self.workspace_label.setToolTip(str(self.workspace))
 
     def choose_source(self):
+        if not self.course_panel.saved_or_discard():
+            return
         file, _ = QFileDialog.getOpenFileName(self, "Choose PDF textbook", str(self.source.parent if self.source else Path.home()), "PDF (*.pdf)")
         if file:
             self.source = Path(file)
+            if hasattr(self,"course_panel"):
+                self.course_panel.source=self.source
+                self.course_panel.refresh()
             self.refresh_source()
             self.refresh_controls()
             if self.run_dir:
@@ -549,6 +577,8 @@ print(preview_path)
             self.stage_states[stage].setText(f"Complete · {stages[stage]['count']} item(s)" if stage in stages
                                              else "Ready" if allowed else "Pending")
             self.stage_states[stage].setStyleSheet("color: #79d4bf;" if stage in stages else "color: #a9b9c3;")
+        if hasattr(self,"course_panel"):
+            self.course_panel.controls()
 
     def start_kernel(self):
         self.ready = False
@@ -772,6 +802,13 @@ print(preview_path)
         self.scale_image()
 
     def closeEvent(self, event):
+        if self.course_panel.is_busy():
+            self.problem("Pause or stop course production / local planning before closing this window.")
+            event.ignore()
+            return
+        if not self.course_panel.saved_or_discard():
+            event.ignore()
+            return
         for index in range(self.editors.count()):
             if not self.confirm_script(self.editors.widget(index)):
                 event.ignore()
@@ -788,11 +825,16 @@ def main():
     parser.add_argument("--pdf", type=Path)
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--run", type=Path)
+    parser.add_argument("--course",type=Path,help="Open a textbook studio project directory")
     args = parser.parse_args()
     app = QApplication(sys.argv[:1])
     window = ResearchWindow(source=args.pdf, workspace=args.workspace)
     if args.run:
         window.load_run(args.run)
+        window.workspace_tabs.setCurrentWidget(window.editors)
+        window.pipeline_dock.raise_()
+    if args.course:
+        window.course_panel.load(args.course)
     window.show()
     return app.exec()
 

@@ -82,8 +82,14 @@ class Course:
     def spent(self):
         return self.ledger.summary()["spent"]
 
-    def pending(self):
-        return [(team,role) for team in self.teams for role in agents.ROLES if role not in team.results]
+    def pending(self, scope=None):
+        """Scope is an optional collection of one-based lecture numbers."""
+        if scope is not None:
+            scope = set(scope)
+            if not scope or not scope <= set(range(1,len(self.teams)+1)):
+                raise ValueError("Choose a valid lecture or chapter scope.")
+        return [(team,role) for team in self.teams if scope is None or team.number in scope
+                for role in agents.ROLES if role not in team.results]
 
     def snapshot(self):
         return digest([t.state for t in self.teams])
@@ -115,11 +121,11 @@ class Course:
         _,job["consent"]=agents.plan.Cloud(job["model"]).request(job["prompt"],job["payload"])
         return job
 
-    def forecast(self):
-        return [(team.number,role,agents.estimate(self.job(team,role,True))) for team,role in self.pending()]
+    def forecast(self,scope=None):
+        return [(team.number,role,agents.estimate(self.job(team,role,True))) for team,role in self.pending(scope)]
 
-    def next_call(self,limit=0):
-        queue=self.pending()
+    def next_call(self,limit=0,scope=None):
+        queue=self.pending(scope)
         if not queue:
             return None
         team,role=queue[0]
@@ -190,7 +196,8 @@ class Course:
 
     def release(self,chapter,design,progress=lambda n:None):
         agents.require(not self.pending(),"Finish all six agents for every lecture.")
-        agents.require(agents.draft.approved(chapter,self.root/"approved.json")==self.plan,"Outline changed.")
+        verified_plan=agents.draft.approved(chapter,self.root/"approved.json")
+        agents.require(verified_plan==self.plan,"Outline changed.")
         payload=dict(revision=self.plan["revision"],teams=self.snapshot(),design=design.metadata,version=2)
         cache=self.base/"cache"
         cache.mkdir(exist_ok=True)
@@ -211,7 +218,7 @@ class Course:
                         and inventory(previous)==stored["files"]):
                         package=previous
                 if not package:
-                    package=t.export(chapter,design)
+                    package=t.export(chapter,design,verified_plan=verified_plan)
                     atomic(receipt,encode(dict(name=package.name,files=inventory(package))))
                 name=f"lecture-{t.number:03}"
                 shutil.copytree(package,bundle/name)

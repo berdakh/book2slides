@@ -294,8 +294,30 @@ class Team:
         self.results=self.state["results"]
 
     @property
+    def default_brief(self):
+        values = teaching.defaults(self.plan)
+        targets = self.plan.get("studio_targets")
+        if targets is not None:
+            values.update(targets[self.number-1])
+        teaching.validate(values)
+        return values
+
+    @property
     def brief(self):
-        return self.state.get("brief",teaching.defaults(self.plan))
+        return self.state.get("brief", self.default_brief)
+
+    def regenerate(self):
+        """Archive only this lecture's results; retain teaching brief, routes and billing history."""
+        if not self.results and not self.state.get("edited") and not any(k.startswith("failed_") for k in self.state):
+            return None
+        backup = self.folder / ("regenerate-" + __import__("uuid").uuid4().hex + ".json")
+        atomic(backup, encode(self.state))
+        self.results.clear()
+        self.state.pop("edited", None)
+        for role in ROLES:
+            self.state.pop("failed_"+role, None)
+        self.save()
+        return backup
 
     def set_brief(self,values):
         teaching.validate(values)
@@ -314,7 +336,7 @@ class Team:
     def restore_brief(self):
         backup=self.folder/"previous-brief.json"
         previous=draft.load(backup)
-        teaching.validate(previous.get("brief",teaching.defaults(self.plan)))
+        teaching.validate(previous.get("brief",self.default_brief))
         previous["history"]=self.state["history"]
         atomic(backup,encode(self.state))
         self.state=previous
@@ -502,10 +524,11 @@ class Team:
             self.state.pop("failed_review",None)
             self.save()
 
-    def export(self,chapter,design):
+    def export(self,chapter,design, *, verified_plan=None):
         from b2s_materials import write
         require(all(k in self.results for k in ROLES),"Finish the agent run first.")
-        require(draft.approved(chapter,self.folder.parents[2]/"approved.json")==self.plan,
+        require((verified_plan if verified_plan is not None else
+                 draft.approved(chapter,self.folder.parents[2]/"approved.json")) == self.plan,
                 "The approved lecture changed.")
         board=self.board()
         with TemporaryDirectory(dir=self.folder) as tmp:
