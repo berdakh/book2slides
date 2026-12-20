@@ -146,15 +146,27 @@ def seed_course(project, number, destination):
 def import_research(run, destination):
     """Copy the current independent research plan to a new Markdown draft."""
     from b2s_research_pipeline import read_json
+    from b2s_math_ocr import safe_latex
     plan = read_json(run.artifact("plan"))
+    reviews = run.math_reviews()
+    provenance = []
     folder = Path(destination).resolve()
     folder.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="research-markdown-", dir=folder))
     (folder/"figures").mkdir()
     rows = []
     for index, row in enumerate(plan["slides"], 1):
+        equation = row.get("equation") or {}
+        review = reviews.get(equation.get("path"), {})
+        # Only a reviewed snapshot matching the CURRENT crop/review becomes editable math.
+        latex = None
+        if (review.get("status") == "approved" and equation.get("reviewed_latex") == review.get("latex")):
+            latex = safe_latex(review["latex"])
+        notes = row["notes"]
+        if not latex and equation.get("reviewed_latex"):
+            notes = notes.replace("\nReviewed LaTeX: " + equation["reviewed_latex"], "")
         parts = [_slide(row["title"], row["body"],
-                        row["notes"]+"\n\nSource: "+plan["source"]+f", PDF page {row['page']}.")]
+                        notes+"\n\nSource: "+plan["source"]+f", PDF page {row['page']}.", math=latex)]
         for kind in ("figure","equation"):
             if row.get(kind):
                 src = (run.directory/row[kind]["path"]).resolve(strict=True)
@@ -162,8 +174,14 @@ def import_research(run, destination):
                     raise ValueError("Research asset outside its run.")
                 rel = f"figures/{index:03}-{kind}.png"
                 shutil.copyfile(src, folder/rel)
-                parts[0] = parts[0].replace("::: notes", f"![Review the {kind} crop]({rel}){{width=65%}}\n\n::: notes",1)
+                if kind == "equation":
+                    provenance.append({"slide": index, "page": row["page"], "box": equation["box"],
+                                       "source_crop": rel, "latex": latex, "status": "approved" if latex else "crop"})
+                if kind != "equation" or not latex:
+                    parts[0] = parts[0].replace("::: notes", f"![Review the {kind} crop]({rel}){{width=65%}}\n\n::: notes",1)
         rows.append(parts[0])
+    atomic_text(folder/"equation-provenance.json", json.dumps({"source_sha256": run.manifest["sha256"],
+                "equations": provenance}, indent=2, ensure_ascii=False), new=True)
     return atomic_text(folder/"lecture.md", "\n".join(rows),new=True)
 
 

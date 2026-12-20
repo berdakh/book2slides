@@ -1,0 +1,107 @@
+# CPU math OCR pilot (Linux first)
+
+No model or API is required for the default path. Existing research stages, saved
+course projects, Colab and SlideStudio remain unchanged. Equation detection groups
+PDF glyph fragments into source crops, including stacked math and formulas without
+an equals sign. It is heuristic and display-oriented, not a general layout model.
+
+## In the Research Workspace
+
+1. Choose a PDF, create a run, **Extract PDF blocks**, **Render source visuals**.
+2. In Results select an Equation and open **Math OCR / equation review**. Choose
+   **Recognize selected · PDF text** (or recognize all pending PDF-text candidates).
+   Simple linear equations, clear indices and single flat fractions can be
+   recovered without neural inference. Complex layouts abstain.
+3. On image-only pages select the original Page, choose **Add equation crop from
+   selected page**, and drag around the full expression. A new visuals revision
+   preserves previous files; current downstream stages are invalidated as usual.
+4. Optionally use **Recognize selected · pix2tex CPU** on a crop. See setup below.
+5. **Review / approve LaTeX** opens the source crop and editable math. Compare every
+   token and correct it, then approve explicitly. Reject retains the crop. No
+   recognition output is automatically approved, and rerunning recognition does
+   not overwrite approved/rejected records.
+6. **Export reviewed equations to Markdown** saves a standalone companion
+   `equations.md` next to visuals.json; every equation retains a relative crop link.
+   Keep the research directory intact. Rerun **Draft slide plan** to incorporate
+   approvals; the standard research PPTX still shows the original crop, with
+   approved LaTeX in notes. Existing plans remain snapshots until deliberately
+   regenerated or revised.
+7. In Markdown Studio, **From research** copies the new plan to an editable
+   lecture. Approved, still-current formulas become display math; other formulas
+   are crops. The original equation images and equation-provenance.json are kept.
+   Pandoc can export native Office Math with the existing linear fallback, or
+   Beamer; not every expression is supported by every renderer.
+
+Review states are checkpointed atomically in `math.json` with page, crop
+coordinates, SHA-256, backend, runtime, status, error and reviewed LaTeX. A new
+automatic visuals run starts new crop reviews; adding a manual crop carries forward
+valid earlier reviews. Do not delete old revision folders; they may hold crops
+referenced by newer revisions. Source and crop fingerprints prevent accidental
+reuse of stale approvals. This is not a cryptographic signature of authorship.
+
+## Optional image reader: pix2tex
+
+The pilot deliberately does not add PyTorch/pix2tex to Book2Slides' mandatory
+requirements. Install in a **separate** Python environment from the upstream
+pix2tex project, selecting CPU PyTorch. The adapter was exercised with
+pix2tex 0.1.4, torch 2.5.1+cpu, torchvision 0.20.1+cpu, transformers 5.27.1
+and tokenizers 0.23.3 on a Linux Python 3.12 host, not Pop!_OS 22.04. This is
+an experimental backend, not a validated dependency lock or an accuracy claim.
+Prefer a tested environment; do not upgrade existing Book2Slides/SlideStudio
+dependencies for this pilot. Independently verify provenance/license and integrity
+of official weights before using them; do not load random checkpoints.
+Set these variables before launching Book2Slides or running the CLI:
+
+```bash
+export B2S_MATH_PYTHON="$HOME/.venvs/b2s-math/bin/python"
+export B2S_MATH_WEIGHTS="$HOME/models/pix2tex/weights.pth"
+```
+
+An optional trusted image_resizer.pth can be placed next to weights.pth.
+The worker uses restricted tensor-only checkpoint loading, CPU thread caps,
+120-second per-crop timeout (CLI configurable), disables the clipboard and
+Python-level outgoing connections, and removes common API tokens. The Python
+network guard is not an OS sandbox; use only trusted code and model files.
+No setup or weight downloads are triggered by Book2Slides. An error, timeout,
+invalid or blank prediction remains needs_review. Do not use full-book pix2tex
+batching until a real acceptance test demonstrates adequate accuracy and speed.
+
+## Reproducible CPU checks
+
+From the Book2Slides checkout, after the normal install. The original synthetic
+scientific fixture needs a working TeX Live pdflatex with amsmath/amssymb and
+font maps (on Ubuntu/Pop!_OS, texlive-latex-base and texlive-latex-recommended).
+The tests require the normal PDF, GUI and test dependencies, plus Pandoc for
+the conditional native Office Math check.
+
+```bash
+python math_ocr_fixture.py /tmp/b2s-math-fixture
+python benchmark_math_ocr.py /tmp/b2s-math-fixture --output /tmp/b2s-math-results.json
+QT_QPA_PLATFORM=offscreen python -m unittest -v test_math_ocr test_pdf test_research test_markdown
+```
+
+A direct CLI exercise on the fixture:
+
+```bash
+RUN=$(python -m b2s_research_pipeline create /tmp/b2s-math-fixture/digital.pdf /tmp/b2s-runs --pages 1-4)
+python -m b2s_research_pipeline extract "$RUN"
+python -m b2s_research_pipeline visuals "$RUN"
+python -m b2s_research_pipeline math-recognize "$RUN"
+# Inspect the active visuals.json in the run's run.json manifest.
+# Use the relative path of a particular Equation asset.
+python -m b2s_research_pipeline math-review "$RUN" "$ASSET" --latex 'y=mx+b'
+python -m b2s_research_pipeline math-markdown "$RUN"
+python -m b2s_research_pipeline plan "$RUN"
+```
+
+For a scan, use math-crop RUN PAGE X0 Y0 X1 Y1 (unrotated PDF points, top-left).
+For image inference: math-recognize RUN --asset ASSET --backend pix2tex
+--threads 4 --timeout 120. No external services are used.
+
+The benchmark counts a crop as usable when it covers at least 90% of its
+ground-truth box and is at most twice its area. LaTeX exact match ignores spaces
+and braces around one-character indices only; this is not symbolic equivalence.
+The synthetic fixture is a small regression sample, not independent textbook
+validation. Multi-column displays, unusual fonts, broken text maps, noisy scans,
+and equation numbering require further tests. Automatic scan localization and
+general complex-math OCR are not claimed.

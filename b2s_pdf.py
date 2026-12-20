@@ -101,12 +101,9 @@ def regions(page, lines, warnings):
             if any(re.match(r"^fig(?:ure)?\.?\s*\d",t,re.I) and abs(r.y0-box.y1)<48
                    and r.x1>box.x0 and r.x0<box.x1 for t,_,r in lines):
                 areas.append(("Figure",box,""))
-    for text,_,box in lines:
-        if (len(text)<=120 and re.search(r"[=≈∑∫≤≥]",text)
-                and not any(box.intersects(r) for _,r,_ in areas)
-                and (abs((box.x0+box.x1)/2-bounds.width/2)<bounds.width*.15
-                     or len(text.split())<=7)):
-            areas.append(("Equation",box,text))
+    from b2s_math_ocr import equation_regions
+    for box, caption in equation_regions(page, [r for _,r,_ in areas]):
+        areas.append(("Equation",box,caption))
     for kind, box, caption in sorted(areas,key=lambda area:area[1].y0):
         if not caption or kind=="Equation":
             pattern = {"Figure":r"^(?:fig(?:ure)?\.?|ill(?:ustration)?\.?)\s*\d",

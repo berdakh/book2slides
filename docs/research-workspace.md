@@ -81,10 +81,11 @@ windows, LSP completion or full Jupyter/IPython magic. Matplotlib uses Agg;
 save a PNG and use View → Preview local file.
 
 The built-in offline research path reuses Book2Slides' PDF region detection and
-does not invoke paid agents. Equation candidates use the original image crop with
-a plain-text extraction for review; they are not reliably reconstructed editable
-LaTeX/OMML. Scans need OCR first; complex layouts and long books require spot
-checking and page-range batches. Draft slides are a deterministic source-excerpt
+does not invoke paid agents. Equation candidates retain their original crop.
+Optional CPU math recovery and explicit LaTeX review are available after rendering
+source visuals; see [CPU math OCR](math-ocr.md). Complex structures may need image
+recognition or manual editing, and scans require manually selected equation regions.
+Complex layouts and long books require spot checking and page-range batches. Draft slides are a deterministic source-excerpt
 baseline, not the main AI lecture-generation pipeline; their editable PowerPoint
 text and notes are separate from the PDF-derived picture objects. Text is shortened
 on slides to fit the template; full source lines and the draft wording are retained
