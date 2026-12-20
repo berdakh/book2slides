@@ -125,6 +125,34 @@ class MathOCRTests(unittest.TestCase):
         self.assertIn("Configure", record["error"])
         self.assertTrue((self.run.directory/self.path).is_file())
 
+    def test_code_blocks_and_styled_vectors(self):
+        from b2s_math_ocr import equation_regions
+        with pdf.open() as d:
+            page = d.new_page(width=600, height=800)
+            page.insert_text((200, 80), "shape = X.shape", fontname="cour", fontsize=12)
+            page.insert_text((240, 150), "y = x", fontname="hebo", fontsize=12)
+            candidates = list(equation_regions(page, []))
+            self.assertEqual(len(candidates), 1)
+            with self.assertRaisesRegex(ValueError, "Styled mathematical"):
+                native_candidate(page, candidates[0][0])
+
+    def test_standalone_math_operator_and_numbered_multiline(self):
+        from b2s_math_ocr import equation_regions
+        with pdf.open() as d:
+            page = d.new_page(width=600, height=800)
+            page.insert_text((220, 100), "softmax", fontsize=12)
+            page.insert_text((267, 104), "(x) = y", fontsize=12)
+            for i in range(8):
+                page.insert_text((250, 220 + i*19), "= x + y", fontsize=12)
+            page.insert_text((510, 290), "(10.6.3)", fontsize=12)
+            candidates = list(equation_regions(page, []))
+            self.assertEqual(len(candidates), 2)
+            top, tall = sorted(candidates, key=lambda item: item[0].y0)
+            self.assertLess(top[0].x0, 222)
+            self.assertIn("softmax", top[1])
+            self.assertGreater(tall[0].height, 130)
+            self.assertLess(tall[0].x1, 510)
+
     def test_math_only(self):
         for formula in (r"\frac{a}{a+b}", r"A=\begin{pmatrix}1&2\\3&4\end{pmatrix}",
                         r"\sigma_{i}^{2}=\alpha_i+\beta_i"):

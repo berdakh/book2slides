@@ -13,6 +13,10 @@ import sys
 MATH_FONT = re.compile(r"CM(?:MI|SY|EX|R)\d|(?:STIX|Math|MSAM|MSBM|LMMath)", re.I)
 STRONG_FONT = re.compile(r"CM(?:MI|SY|EX)\d|(?:Math|MSAM|MSBM|LMMath)", re.I)
 MATH_MARK = re.compile(r"[=≈∑∫≤≥√∂∞±∥≠]")
+CODE_FONT = re.compile(r"mono|courier|inconsolata|consolas|menlo|typewriter|cmtt|lmtt|sourcecode", re.I)
+MATH_WORDS = {"softmax", "sin", "cos", "tan", "sinh", "cosh", "tanh", "exp", "log", "ln",
+              "lim", "min", "max", "argmax", "argmin", "det"}
+EQ_NUMBER = re.compile(r"\(\d+(?:\.\d+)*[a-z]?\)")
 SYMBOLS = dict(zip("αβγδεζηθικλμνξοπρστυφχψωΓΔΘΛΞΠΣΦΨΩ",
                    [chr(92) + name for name in
                     "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi o pi rho sigma tau upsilon phi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Phi Psi Omega".split()]))
@@ -40,27 +44,49 @@ def equation_regions(page, exclusions):
     bounds = page.rect * page.derotation_matrix
     flags = pdf.TEXTFLAGS_DICT & ~pdf.TEXT_PRESERVE_IMAGES
     candidates = []
+    lines = []
+    numbers = []
+    prose = []
     for block in page.get_text("dict", flags=flags)["blocks"]:
         for line in block.get("lines", []):
             spans = line["spans"]
             value = "".join(s["text"] for s in spans).strip()
             box = pdf.Rect(line["bbox"])
-            if not value or len(value) > 120 or any(box.intersects(r) for r in exclusions):
+            if not value or any(box.intersects(r) for r in exclusions):
                 continue
-            size = max(s["size"] for s in spans)
-            math_font = any(MATH_FONT.search(s["font"]) for s in spans)
-            strong = any(STRONG_FONT.search(s["font"]) for s in spans)
-            centered = abs((box.x0 + box.x1) / 2 - (bounds.x0 + bounds.x1) / 2) < bounds.width * .23
-            # Roman prose (including TeX body fonts) with an inline equation is
-            # not a display region. Short function names and cases still qualify.
+            # Fixed-pitch code is not the same as display math. Some PDFs omit
+            # the fixed-pitch flag, so inspect the font name as well.
+            if all(s["flags"] & 8 or CODE_FONT.search(s["font"]) for s in spans):
+                continue
+            if EQ_NUMBER.fullmatch(value) and box.x0 > bounds.width * .72 + bounds.x0:
+                numbers.append(box)
+                continue
             roman = " ".join(s["text"] for s in spans if not STRONG_FONT.search(s["font"]))
-            if len(re.findall(r"[A-Za-z]{3,}", roman)) >= 3:
+            words = [w for w in re.findall(r"[A-Za-z]{3,}", roman) if w.lower() not in MATH_WORDS]
+            if len(value) > 120 or len(words) >= 3:
+                prose.append(box)
                 continue
-            # Ordinary prose containing = or a symbol is not a display equation.
-            symbol = bool(MATH_MARK.search(value)) and len(value.split()) <= 16
-            if (math_font and centered and len(value.split()) <= 16) or (symbol and
-                    (centered or (len(value.split()) <= 7 and len(value) <= 42))):
-                candidates.append((box, value, size, strong or symbol))
+            lines.append((spans, value, box))
+    for spans, value, box in lines:
+        size = max(s["size"] for s in spans)
+        math_font = any(MATH_FONT.search(s["font"]) for s in spans)
+        strong = any(STRONG_FONT.search(s["font"]) for s in spans)
+        centered = abs((box.x0 + box.x1) / 2 - (bounds.x0 + bounds.x1) / 2) < bounds.width * .23
+        symbol = bool(MATH_MARK.search(value)) and len(value.split()) <= 16
+        named = value.lower() in MATH_WORDS
+        # Reject inline radicals and math fragments sitting on a prose baseline.
+        # A math line touching another formula is permitted; this guard uses
+        # only long prose lines, never other math fragments.
+        if any(min(r.y1, box.y1)-max(r.y0, box.y0) >= min(r.height, box.height)*.25
+               and (r.width > bounds.width*.20 or
+                    max(0, r.x0-box.x1, box.x0-r.x1) < size*1.0)
+               or (abs((r.y0+r.y1-box.y0-box.y1)/2) < size*1.1
+                   and max(0, r.x0-box.x1, box.x0-r.x1) < size*.5)
+               for r in prose):
+            continue
+        if ((math_font or named) and centered and len(value.split()) <= 16) or (symbol and
+                (centered or (len(value.split()) <= 7 and len(value) <= 42))):
+            candidates.append((box, value, size, strong or symbol))
     groups = []
     for box, value, size, seed in sorted(candidates, key=lambda item: item[0].y0):
         matches = []
@@ -77,7 +103,9 @@ def equation_regions(page, exclusions):
                         combined[3] or active)
         groups.append(combined)
     for box, values, size, seed in groups:
-        if seed and box.height <= max(100, 6*size):
+        numbered = any(box.y0-size <= (number.y0+number.y1)/2 <= box.y1+size
+                       and number.x0 > box.x1 for number in numbers)
+        if seed and box.height <= (max(180, 12*size) if numbered else max(100, 6*size)):
             # Extra margin protects large brackets, fraction rules and accent ink.
             padded = (box + (-2,-2,2,2)) & bounds
             if not any(padded.intersects(r) for r in exclusions):
@@ -137,6 +165,10 @@ def native_candidate(page, box):
             for span in line["spans"]:
                 if re.search(r"CMEX|MathExtension", span["font"], re.I):
                     raise ValueError("Stretchy or structural math glyphs require image OCR or manual LaTeX.")
+                font = span["font"]
+                if re.search(r"MSBM|Blackboard|DoubleStruck|MathScript|MathFraktur", font, re.I) or (
+                        span["flags"] & 16 and any(ch["c"].isalpha() for ch in span["chars"])):
+                    raise ValueError("Styled mathematical vectors or number sets require review to preserve their notation.")
                 for ch in span["chars"]:
                     if not ch["c"].isspace():
                         chars.append((ch["c"], ch["origin"][0], ch["origin"][1], span["size"]))
