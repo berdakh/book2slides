@@ -3,7 +3,7 @@ import json
 import sys
 from base64 import b64encode
 from pathlib import Path
-from PySide6.QtCore import QProcess,QUrl
+from PySide6.QtCore import QProcess,QUrl,Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QComboBox,QDoubleSpinBox,QLineEdit,QListWidget,
                                QPlainTextEdit,QProgressBar,QMessageBox,QCheckBox,QPushButton)
@@ -54,16 +54,25 @@ class Production(QDialog):
         main=box(layout,horizontal=True,stretch=1)
         left=box(main,"card",pad=8 if embedded else 16,stretch=5)
         left.addWidget(label("APPROVED SEQUENCE","eyebrow"))
+        if embedded:
+            self.lecture_search = QLineEdit()
+            self.lecture_search.setPlaceholderText("Find a lecture or chapter…")
+            self.lecture_search.setAccessibleName("Find a lecture or chapter")
+            self.lecture_search.setClearButtonEnabled(True)
+            left.addWidget(self.lecture_search)
         self.list=QListWidget()
+        if embedded:
+            self.lecture_search.textChanged.connect(self.filter_lectures)
         if not embedded:
             self.list.setStyleSheet("QListWidget{border:0} QListWidget::item{padding:11px 4px} QListWidget::item:selected{background:#dcf5ec;color:#00675e}")
         left.addWidget(self.list,1)
         if embedded:
             self.scope=QComboBox()
             self.scope.addItems(["Selected lecture", "Selected chapter", "Whole course"])
-            self.scope.setCurrentIndex(1)
             left.addWidget(label("Generation scope","eyebrow"))
             left.addWidget(self.scope)
+            self.scope_summary = label("", "muted", True)
+            left.addWidget(self.scope_summary)
             self.regenerate_btn=button("Reset selected lecture…",self.regenerate_selected)
         advanced = box(left, gap=8) if embedded else left
         if embedded:
@@ -168,6 +177,12 @@ class Production(QDialog):
         else:
             self.route(0)
 
+    def filter_lectures(self, text):
+        query = text.casefold().split()
+        for index in range(self.list.count()):
+            item = self.list.item(index)
+            item.setHidden(not all(word in item.data(Qt.UserRole) for word in query))
+
     def scope_numbers(self):
         if not self.embedded or self.scope.currentIndex()==2:
             return None
@@ -250,12 +265,27 @@ class Production(QDialog):
         for t in teams:
             flag="   • Review" if self.flags.get(t.number) else ""
             self.list.addItem(f'{t.number:02}    {t.lesson["title"][:35]}     {len(t.results)}/6{flag}' + ("\n"+chapter_by_lecture[t.number][:48] if self.course.plan.get("model")=="offline-book" else ""))
+            if self.embedded:
+                item = self.list.item(self.list.count() - 1)
+                title, chapter = t.lesson["title"], chapter_by_lecture[t.number]
+                item.setData(Qt.UserRole, f"{t.number:02} {t.number} {title} {chapter}".casefold())
+                item.setToolTip(f"{t.number:02} · {title}\n{chapter}")
         self.list.setCurrentRow(idx)
+        if self.embedded:
+            self.filter_lectures(self.lecture_search.text())
         self.list.blockSignals(False)
         self.select(idx)
         all_left=len(self.course.pending())
         scope=self.active_scope if self.active_scope is not None else self.scope_numbers()
         left=len(self.course.pending(scope))
+        if self.embedded:
+            count = len(teams) if scope is None else len(scope)
+            selected = teams[idx].lesson["title"]
+            scope_name = f"{count} lecture{'s' if count != 1 else ''}"
+            if self.scope.currentIndex() == 0:
+                scope_name = f"Lecture {self.selected} · {selected}"
+            calls = f"{left} pending call{'s' if left != 1 else ''}" if left else "No pending calls"
+            self.scope_summary.setText(f"{scope_name} · {calls}")
         total=len(teams)*len(a.ROLES)
         self.progress.setRange(0,total)
         self.progress.setValue(total-all_left)
@@ -269,7 +299,7 @@ class Production(QDialog):
         for b in (self.close_btn,self.studio,self.provider,self.model,self.limit,self.smart):
             b.setEnabled(idle)
         if self.embedded:
-            for widget in (self.list,self.scope,self.regenerate_btn):
+            for widget in (self.list,self.lecture_search,self.scope,self.regenerate_btn):
                 widget.setEnabled(idle)
             self.pause_btn.setVisible(not idle and bool(self.task))
             self.files.setVisible(bool(self.destination))
