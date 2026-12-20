@@ -205,7 +205,7 @@ class Preparation(QDialog):
             self.list.clear()
             for page in self.manifest["pages"]:
                 for equation in page.get("equations", []):
-                    row = dict(page=page["page"], value=equation.get("latex", ""),
+                    row = dict(page=page["page"], value=colab.initial_equation_value(equation),
                                id=equation.get("id", ""), original=equation.get("latex", ""),
                                review=equation.get("review", False),crop=equation.get("crop", ""))
                     self.equation_rows.append(row)
