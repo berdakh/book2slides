@@ -58,6 +58,26 @@ class TextbookTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.edit(1,"Invalid",["Explain"],[],1,12)
 
+    def test_outline_exclusion_preserves_source_and_previous_revision(self):
+        project = TextbookProject.create(self.source, self.root)
+        old = project.approve()
+        first = set(old["lessons"][0]["source_ids"])
+        project.edit(1, "Brief contents", ["Review the contents"], [], 0, 0)
+        self.assertIn((1, True, ["Possible front matter"]), list(project.outline_review()))
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            project.exclude_lectures(range(1, len(project.targets) + 1))
+        self.assertTrue(project.exclude_lectures([1]))
+        project = TextbookProject(project.root)
+        self.assertFalse(project.is_approved())
+        project.approve()
+        approved = project.approved(True)
+        self.assertEqual(old["sources"], approved["sources"])
+        self.assertTrue(first.isdisjoint(key for lesson in approved["lessons"] for key in lesson["source_ids"]))
+        course = Course(project.root, approved)
+        self.assertEqual(len(course.teams), len(old["lessons"]) - 1)
+        self.assertTrue(first.isdisjoint(course.teams[0].lesson["source_ids"]))
+        self.assertTrue((project.root / "revisions" / f"approved-{old['revision']}.json").exists())
+
     def test_pdf_reuse_and_fingerprint(self):
         pdf=make_sample(self.root/"source")
         original=fingerprint(pdf)
@@ -153,8 +173,59 @@ class UnifiedGuiTests(unittest.TestCase):
     setUp=test_research.ResearchGuiTests.setUp
     close_window=test_research.ResearchGuiTests.close_window
     wait=test_research.ResearchGuiTests.wait
+    def test_interactive_workflow_assistant(self):
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QPushButton, QLabel
+        panel=self.w.course_panel
+        controller=self.w.professional
+        controller.tips_action.setChecked(True)
+        self.assertEqual(list(controller.steps),list(range(1,7)))
+        self.assertTrue(controller.steps[2].isChecked())  # Source supplied at startup.
+        self.assertFalse(controller.steps[3].isEnabled())
+        self.assertFalse(controller.steps[4].isEnabled())
+        def guide_title(text):
+            dialog=controller.guide_dialog
+            self.assertIsNotNone(dialog)
+            self.assertTrue(dialog.isVisible())
+            self.assertIn(text,[widget.text() for widget in dialog.findChildren(QLabel)])
+            return next(widget for widget in dialog.findChildren(QPushButton)
+                        if widget.property("workflowContinue"))
+        with patch("b2s_textbook_gui.QFileDialog.getOpenFileName",return_value=(str(self.pdf),"PDF")):
+            panel.choose_source()
+        self.assertTrue(controller.steps[2].isChecked())
+        guide_title("Plan your course").click()
+        self.assertIsNone(controller.guide_dialog)
+        self.assertIsNone(panel.worker)  # Setup is not an automatic build.
+        panel.build()
+        self.wait(lambda:not panel.worker)
+        self.assertIsNotNone(panel.project,panel.status.text())
+        self.assertTrue(controller.steps[3].isChecked())
+        self.assertFalse(controller.steps[4].isEnabled())
+        def approve_dialog(dialog):
+            controls=dialog.findChild(QDialogButtonBox)
+            next(b for b in controls.buttons() if controls.buttonRole(b)==QDialogButtonBox.AcceptRole).click()
+            return dialog.result()
+        with patch.object(QDialog,"exec",approve_dialog):
+            guide_title("Review the course outline").click()
+        self.wait(lambda:not panel.worker)
+        self.assertTrue(panel.approved_now,panel.status.text())
+        self.assertTrue(controller.steps[4].isEnabled())
+        with patch("b2s_batch_gui.Production.begin",side_effect=AssertionError("AI dispatch")):
+            guide_title("Generate slides by chapter").click()
+            self.wait(lambda:not panel.worker)
+        self.assertIsNotNone(panel.production)
+        self.assertTrue(controller.steps[4].isChecked())
+        self.assertEqual(panel.production.scope.currentText(),"Selected chapter")
+        self.assertEqual(len(panel.production.course.pending()),12)
+        controller.tips_action.setChecked(False)
+        controller.workflow_notice(5)
+        self.assertIsNone(controller.guide_dialog)
+        controller.show_guide()
+        guide_title("Generate slides by chapter")
+        controller.dismiss_guide()
+        controller.tips_action.setChecked(True)
+
     def test_course_import_approve_scope_and_research(self):
-        from PySide6.QtWidgets import QMessageBox
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox
         panel=self.w.course_panel
         panel.build()
         self.wait(lambda: not panel.worker)
@@ -163,7 +234,12 @@ class UnifiedGuiTests(unittest.TestCase):
         panel.slides.setCurrentIndex(panel.slides.findData(4))
         panel.minutes.setValue(12)
         panel.save_edit()
-        with patch.object(QMessageBox,"question",return_value=QMessageBox.Yes):
+        def approve_dialog(dialog):
+            controls = dialog.findChild(QDialogButtonBox)
+            next(b for b in controls.buttons() if controls.buttonRole(b) == QDialogButtonBox.AcceptRole).click()
+            return dialog.result()
+
+        with patch.object(QDialog, "exec", approve_dialog):
             panel.approve()
         self.wait(lambda:not panel.worker)
         self.assertTrue(panel.approved_now,panel.status.text())
@@ -171,6 +247,7 @@ class UnifiedGuiTests(unittest.TestCase):
         self.wait(lambda:not panel.worker)
         self.assertIsNotNone(panel.production,panel.status.text())
         production=panel.production
+        self.assertEqual(production.scope.currentText(), "Selected chapter")
         production.scope.setCurrentIndex(0)
         self.assertEqual(production.scope_numbers(),(1,))
         self.assertEqual(len(production.estimates),6)

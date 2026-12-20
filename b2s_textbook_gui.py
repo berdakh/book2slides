@@ -228,7 +228,7 @@ class CoursePanel(QWidget):
         layout.addWidget(self.details,1)
         row=QHBoxLayout()
         self.inspect_btn=button("Inspect PDF pages",self.inspect_research)
-        self.approve_btn=button("Approve outline",self.approve,True)
+        self.approve_btn=button("Review and approve outline",self.approve,True)
         self.production_btn=button("Open production",self.open_production,True)
         for w in (self.inspect_btn,self.approve_btn,self.production_btn):
             row.addWidget(w)
@@ -257,6 +257,12 @@ class CoursePanel(QWidget):
             self.boundary_btn.setEnabled(join)
             self.merge_btn.setEnabled(join)
             self.split_btn.setEnabled(bool(self.project.boundary_choices(self.selected)))
+        professional=getattr(self.window,"professional",None)
+        if professional:professional.refresh_steps()
+
+    def workflow_notice(self, number):
+        professional=getattr(self.window,"professional",None)
+        if professional:professional.workflow_notice(number)
 
     def problem(self,error):
         self.status.setText(str(error))
@@ -270,7 +276,9 @@ class CoursePanel(QWidget):
         if path:
             self.source=Path(path)
             self.refresh()
-            self.status.setText("New source selected; the open course is unchanged until Build course outline.")
+            self.status.setText("Textbook selected. Set pages and audience, then build the course outline. "
+                                "An existing open course is unchanged.")
+            self.workflow_notice(2)
 
     def choose_folder(self):
         if not self.saved_or_discard():
@@ -302,11 +310,17 @@ class CoursePanel(QWidget):
               "--audience",self.audience.text()]
         if self.window.run_dir:
             args+=["--research",str(self.window.run_dir)]
-        self.start_worker(args,"Created textbook outline",self.load)
+        self.start_worker(args,"Created textbook outline",self.after_build)
+
+    def after_build(self,root):
+        self.load(root)
+        self.workflow_notice(3)
 
     def start_worker(self,args,summary,callback):
         if self.is_busy():
             return
+        professional=getattr(self.window,"professional",None)
+        if professional:professional.dismiss_guide()
         self.worker_reply=None
         self.output=b""
         p=QProcess(self)
@@ -566,14 +580,85 @@ class CoursePanel(QWidget):
     def approve(self):
         if not self.project or self.is_busy() or not self.saved_or_discard():
             return
-        if QMessageBox.question(self,"Approve course outline",
-            "Verify the source and approve the saved lecture sequence? This does not send any API requests.")!=QMessageBox.Yes:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Review course outline")
+        dialog.resize(820, 570)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("Check lectures to exclude from production. Suggestions are shown beside their source ranges."))
+        if self.approved_now:
+            layout.addWidget(label("Excluding lectures creates a new production revision. Earlier slides and exports stay with the previous revision."))
+        review = {n: (skip, reasons) for n, skip, reasons in self.project.outline_review()}
+        tree = QTreeWidget()
+        tree.setHeaderLabels(["Exclude lecture", "Source", "Review"])
+        tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        tree.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        for n, lesson in enumerate(self.project.outline["lessons"], 1):
+            suggested, reasons = review.get(n, (False, []))
+            blocks = self.project.range_info(n)
+            source = self.project.lecture_pages(n) if self.project.manifest["pages"] else str(blocks[0].start)
+            item = QTreeWidgetItem(tree, [f"{n:03}  {lesson['title']}", source, " · ".join(reasons)])
+            item.setData(0, Qt.UserRole, n)
+            item.setCheckState(0, Qt.Unchecked)
+            item.setToolTip(0, lesson["title"])
+            item.setData(0, Qt.UserRole + 1, suggested)
+        tree.setCurrentItem(tree.topLevelItem(self.selected - 1))
+        layout.addWidget(tree)
+
+        def mark_front_matter():
+            for i in range(tree.topLevelItemCount()):
+                item = tree.topLevelItem(i)
+                if item.data(0, Qt.UserRole + 1):
+                    item.setCheckState(0, Qt.Checked)
+
+        def open_pdf():
+            from b2s_professional import PDFViewer
+            n = tree.currentItem().data(0, Qt.UserRole)
+            preview = QDialog(dialog)
+            preview.setWindowTitle("Original PDF")
+            preview.resize(820, 740)
+            viewer = PDFViewer(preview)
+            QVBoxLayout(preview).addWidget(viewer)
+            viewer.set_source(self.project.source, self.project.range_info(n)[0].start)
+            preview.exec()
+
+        def edit_selected():
+            n = tree.currentItem().data(0, Qt.UserRole)
+            dialog.reject()
+            self.tree.setCurrentItem(self.items[n])
+
+        row = QHBoxLayout()
+        row.addWidget(button("Mark suggested front matter", mark_front_matter))
+        source_btn = button("View source PDF", open_pdf)
+        source_btn.setEnabled(bool(self.project.manifest["pages"]))
+        row.addWidget(source_btn)
+        row.addWidget(button("Edit selected lecture", edit_selected))
+        layout.addLayout(row)
+        controls = QDialogButtonBox(QDialogButtonBox.Cancel)
+        approve = controls.addButton("Approve outline", QDialogButtonBox.AcceptRole)
+        layout.addWidget(controls)
+        controls.rejected.connect(dialog.reject)
+
+        def apply():
+            excluded = [i + 1 for i in range(tree.topLevelItemCount())
+                        if tree.topLevelItem(i).checkState(0) == Qt.Checked]
+            try:
+                if excluded:
+                    self.edited(self.project.exclude_lectures(excluded))
+            except (ValueError, OSError, KeyError) as error:
+                QMessageBox.warning(dialog, "Outline review", str(error))
+                return
+            dialog.accept()
+
+        approve.clicked.connect(apply)
+        if not dialog.exec():
             return
         self.start_worker(["approve",str(self.root)],"Outline approved; open production to estimate and review requests.",self.after_approval)
 
     def after_approval(self,root):
         self.project=TextbookProject(root)
         self.refresh()
+        self.workflow_notice(4)
 
     def open_production(self):
         if not self.project or self.is_busy() or not self.saved_or_discard():
@@ -592,8 +677,10 @@ class CoursePanel(QWidget):
         self.tabs.addTab(production,"Course production")
         self.tabs.setCurrentWidget(production)
         # The canvas needs width; all research docks remain accessible from View.
-        for dock in (self.window.variables_dock,self.window.results_dock,self.window.console_dock):
-            dock.hide()
+        for dock in (self.window.variables_dock, self.window.results_dock,
+                     self.window.console_dock, self.window.diagnostics_dock):
+            if dock is not None:
+                dock.hide()
         self.update_tree_progress()
 
     def update_tree_progress(self):

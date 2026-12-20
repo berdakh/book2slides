@@ -11,7 +11,7 @@ from PySide6.QtGui import QActionGroup, QBrush, QColor, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QWidget, QLabel, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox, QSpinBox,
     QLineEdit, QGraphicsView, QGraphicsScene, QFileDialog, QMessageBox, QPlainTextEdit,
-    QProgressBar, QToolBar, QTreeWidgetItem, QFormLayout, QScrollArea, QFrame,
+    QProgressBar, QToolBar, QTreeWidgetItem, QFormLayout, QScrollArea, QFrame, QDialog, QCheckBox,
 )
 from PySide6.QtGui import QKeySequence
 from b2s_textbook_gui import label, button
@@ -33,6 +33,7 @@ QPushButton,QToolButton {background:#e4ebf2;border:1px solid #bacbd8;border-radi
 QPushButton:hover,QToolButton:hover {background:#d2e3ee}
 QPushButton:disabled,QToolButton:disabled {color:#8999a8}
 QPushButton#primary,QPushButton#main,QToolButton:checked {background:#087f86;color:white;font-weight:600}
+QPushButton#primary:disabled,QPushButton#main:disabled {background:#e4ebf2;color:#8999a8}
 QTabBar::tab {padding:7px 12px;color:#52697b;background:#e3eaf1}
 QTabBar::tab:selected {background:white;color:#086e72;border-top:2px solid #0c9696}
 QLabel#heading {color:#087478;font-size:16px;font-weight:600}
@@ -46,6 +47,7 @@ QProgressBar::chunk {background:#0b9696}
 DARK_EXTRAS = """
 QComboBox,QSpinBox,QDoubleSpinBox {background:#172129;color:#dbe7f0;border:1px solid #3a4b59;padding:4px}
 QToolButton:checked,QPushButton#main {background:#087f86;color:white;font-weight:600}
+QPushButton#primary:disabled,QPushButton#main:disabled {background:#293641;color:#8a9aa8}
 QLabel#section {font-size:15px;font-weight:600;color:#dce9ef}
 QLabel#eyebrow {font-size:11px;font-weight:600;color:#a8bac8}
 QFrame#card {border:1px solid #3b4a55;border-radius:5px;background:#242e37}
@@ -314,6 +316,7 @@ class ProfessionalWorkspace:
         self.switching=False;self.updating=False
         self.states={}
         self.project_token=None
+        self.step_focus=None;self.guide_dialog=None
         self.author=QWidget();self.author_layout=QVBoxLayout(self.author)
         self.author_layout.setContentsMargins(0,0,0,0)
         self.placeholder=label("Approve a course outline and generate the selected lecture’s slides, notes and visuals in AI production.",True)
@@ -339,12 +342,27 @@ class ProfessionalWorkspace:
         self.group=QActionGroup(window);self.group.setExclusive(True);self.actions={}
         tools = window.menuBar().addMenu("&Tools")
         window.workspace_tabs.tabBar().hide()
-        for mode,title in (("planning","Course planning"),("authoring","Slide authoring"),("markdown","Markdown studio"),("research","Research IDE"),("production","AI production")):
-            menu = tools if mode in ("markdown", "research") else self.bar
-            a=menu.addAction(title);a.setCheckable(True);self.group.addAction(a);self.actions[mode]=a
+        self.steps={}
+        for number, title, hint in (
+            (1, "Import", "Choose a textbook or open an existing project."),
+            (2, "Outline", "Set page range and audience, then build the outline locally."),
+            (3, "Approve", "Review lecture titles, scope and sources before approval."),
+            (4, "Generate", "Choose a chapter or lecture and review costs before generating."),
+            (5, "Review", "Inspect and edit generated slides, equations, visuals and narration."),
+            (6, "Export", "Export the completed course and optionally produce narrated videos."),
+        ):
+            a=self.bar.addAction(f"Step {number} · {title}")
+            a.setCheckable(True);a.setToolTip(hint)
+            self.group.addAction(a);self.steps[number]=a
+            a.triggered.connect(lambda checked=False,n=number:self.open_step(n))
+        self.actions.update(planning=self.steps[1], production=self.steps[4], authoring=self.steps[5])
+        for mode,title in (("markdown","Markdown studio"),("research","Research IDE")):
+            a=tools.addAction(title);a.setCheckable(True);self.group.addAction(a);self.actions[mode]=a
             a.triggered.connect(lambda checked=False,m=mode:self.set_mode(m))
         self.bar.addSeparator()
         self.bar.addAction("Source PDF",lambda:self.toggle(self.pdf_dock))
+        guide=self.bar.addAction("What’s next?",self.show_guide)
+        guide.setToolTip("Open the interactive workflow assistant for the current course.")
         tools.addAction("Save",self.save)
         tools.addAction("Focus canvas",self.focus)
         options=window.menuBar().addMenu("&Settings")
@@ -355,6 +373,10 @@ class ProfessionalWorkspace:
         for n in (12, 14, 15, 16, 18):
             font.addAction(f"{n} px",lambda n=n:self.font(n))
         options.addAction("Slide design…",self.choose_design)
+        self.tips_action=options.addAction("Show workflow assistant automatically")
+        self.tips_action.setCheckable(True)
+        self.tips_action.setChecked(self.settings.value("workflow_tips",True,type=bool))
+        self.tips_action.toggled.connect(lambda value:self.settings.setValue("workflow_tips",value))
         # Existing research keyboard controls remain, but are mode-specific.
         for a in window.toolbar.actions():
             if a.text() in ("Save script","Run file","Run cell / selection"):
@@ -367,6 +389,151 @@ class ProfessionalWorkspace:
         self.panel.tabs.currentChanged.connect(self.course_tab_changed)
         self.set_mode("planning",force=True)
         self.project_changed()
+
+    def source_waiting(self):
+        p=self.panel
+        return bool(p.source and (not p.project or p.source!=p.project.source))
+
+    def slide_ready(self, number):
+        return all(role in self.states.get(number,{}).get("results",{})
+                   for role in ("slides","notes","visuals"))
+
+    def recommended_step(self):
+        """Suggest the next useful action without sending requests or changing a project."""
+        p=self.panel
+        if not p.source:return 1
+        if self.source_waiting():return 2
+        if not p.project:return 2
+        if not p.approved_now:return 3
+        from b2s_agents import ROLES
+        complete=all(all(r in self.states.get(n,{}).get("results",{}) for r in ROLES)
+                     for n in range(1,len(p.project.targets)+1))
+        if self.mode=="authoring":return 6 if complete else 4
+        if p.production and p.production.destination and p.production.video.isEnabled():return 6
+        if self.step_focus==6 and complete:return 6
+        if self.slide_ready(p.selected):return 5
+        return 4
+
+    def refresh_steps(self):
+        """Keep the numbered bar aligned with real state, including resumed projects."""
+        p=self.panel
+        if not hasattr(self,"steps"):return
+        ready=bool(p.project and p.approved_now); idle=not p.is_busy()
+        for n,enabled in ((1,idle),(2,idle and bool(p.source)),(3,idle and bool(p.project)),
+                          (4,ready),(5,idle and ready),(6,idle and ready)):
+            self.steps[n].setEnabled(enabled)
+        if self.mode=="planning":
+            number=self.step_focus if self.step_focus in (1,2,3) else (
+                2 if self.source_waiting() else 3 if p.project else 1)
+        elif self.mode=="production":number=6 if self.step_focus==6 else 4
+        elif self.mode=="authoring":number=5
+        else:
+            self.actions[self.mode].setChecked(True)
+            return
+        self.steps[number].setChecked(True)
+
+    def open_step(self, number):
+        if number in (1,2,3):
+            if self.set_mode("planning"):
+                self.step_focus=number;self.refresh_steps()
+                self.show_guide(number)
+        elif number in (4,5):
+            self.step_focus=None
+            self.set_mode("production" if number==4 else "authoring")
+        elif number==6:
+            self.show_guide(6)
+            self.refresh_steps()
+
+    def dismiss_guide(self):
+        if self.guide_dialog:self.guide_dialog.close()
+
+    def workflow_notice(self, number):
+        self.step_focus=None
+        self.refresh_steps()
+        if self.tips_action.isChecked():
+            self.show_guide(number)
+
+    def show_guide(self, number=None):
+        """A single non-modal assistant; next actions use existing guarded UI controls."""
+        if number is None or isinstance(number,bool):number=self.recommended_step()
+        p=self.panel
+        if not p.source and number>1:number=1
+        elif not p.project and number>2:number=2
+        elif not p.approved_now and number>3:number=3
+        self.dismiss_guide()
+        d=QDialog(self.w);self.guide_dialog=d
+        d.setObjectName("WorkflowAssistant")
+        d.setWindowTitle("Book2Slides · Workflow assistant")
+        d.setAttribute(Qt.WA_DeleteOnClose)
+        d.setMinimumWidth(430);d.setMaximumWidth(520)
+        layout=QVBoxLayout(d);layout.setContentsMargins(19,16,19,16);layout.setSpacing(11)
+        layout.addWidget(label(f"Step {number} of 6"))
+        def setup_outline():
+            if self.set_mode("planning"):
+                self.step_focus=2;self.refresh_steps();p.pages.setFocus();p.pages.selectAll()
+        def approval():
+            if self.set_mode("planning"):
+                self.step_focus=3;self.refresh_steps();p.approve()
+        def export_workspace():
+            if self.set_mode("production"):
+                self.step_focus=6;self.refresh_steps()
+                if p.production and p.production.publish.isEnabled():p.production.publish.setFocus()
+                return True
+            return False
+        def export_action(name):
+            if export_workspace() and p.production:
+                control=getattr(p.production,name)
+                if control.isEnabled():control.click()
+        if number==1:
+            title="Import your textbook"
+            detail="Choose a PDF, LaTeX, Markdown or text source. You can also open a saved project to continue where you left off."
+            action="Choose textbook"; callback=lambda: p.choose_source() if self.set_mode("planning") else None
+        elif number==2:
+            title="Plan your course"
+            detail="Textbook selected. Decide which PDF pages to teach and who the audience is. Then click Build course outline. This is local and does not use API credits."
+            if p.source and p.source.suffix.lower()!=".pdf":
+                detail="Textbook selected. Choose your audience, then click Build course outline. This is local and does not use API credits."
+            action="Set up outline";callback=setup_outline
+        elif number==3:
+            title="Review the course outline"
+            detail="The outline is available. Check chapter boundaries, lecture titles, learning objectives and slide targets. Mark front matter for exclusion if needed, then approve the outline."
+            action="Review outline";callback=approval
+        elif number==4:
+            title="Generate slides by chapter"
+            detail="Your outline is approved. Choose a lecture, chapter or the whole course. Claude is the default; switch to OpenAI in AI provider if desired. Review the cost before clicking Review and run."
+            action="Open generation";callback=lambda:self.set_mode("production")
+        elif number==5:
+            title="Review your generated slides"
+            detail="Select a lecture with a completed slide draft. Check equations and figures against the PDF, edit the slides and speaker notes, then save your changes."
+            action="Review slides";callback=lambda:self.set_mode("authoring")
+        else:
+            title="Export slides and optional video"
+            production=p.production
+            if production and production.destination and production.video.isEnabled():
+                detail="Course materials are exported. Produce narrated videos from the saved slides and speaker notes, or open the materials folder."
+                action="Produce videos";callback=lambda:export_action("video")
+            elif production and production.publish.isEnabled():
+                detail="All required production stages are complete. Export the course with its speaker notes and study materials. Review the export confirmation first."
+                action="Export course";callback=lambda:export_action("publish")
+            else:
+                detail="Open the production workspace. Export course is available after all required lecture generation and review stages are complete. Video production becomes available after export."
+                action="Open export workspace";callback=export_workspace
+        layout.addWidget(label(title,True))
+        detail_label=label(detail);detail_label.setObjectName("WorkflowDetail")
+        layout.addWidget(detail_label)
+        later=QCheckBox("Show these tips automatically");later.setChecked(self.tips_action.isChecked())
+        later.toggled.connect(self.tips_action.setChecked);layout.addWidget(later)
+        row=QHBoxLayout();row.addWidget(button("Later",d.close));row.addStretch()
+        def proceed():
+            d.close()
+            callback()
+        primary=button(action,proceed,True);primary.setProperty("workflowContinue",True)
+        primary.setEnabled(not p.is_busy() or number==4)
+        row.addWidget(primary);layout.addLayout(row)
+        d.finished.connect(lambda _:setattr(self,"guide_dialog",None) if self.guide_dialog is d else None)
+        # Non-modal means users can compare the instruction with the main window.
+        d.show();d.raise_();d.activateWindow()
+        return d
 
     def toggle(self,dock):
         if dock.isVisible():dock.hide()
@@ -409,12 +576,16 @@ class ProfessionalWorkspace:
             elif self.mode=="production" and self.panel.production:self.panel.tabs.setCurrentWidget(self.panel.production)
             self.actions[self.mode].setChecked(True)
             self.switching=False
+            self.refresh_steps()
             return False
         if mode=="production" and (not self.panel.project or not self.panel.approved_now):
             self.w.status.setText("Approve the course outline before opening AI production.")
             mode="planning"
         self.switching=True
         try:
+            if mode!=self.mode:
+                self.step_focus=None
+                self.dismiss_guide()
             self.mode=mode
             self.actions[mode].setChecked(True)
             w=self.w
@@ -457,6 +628,7 @@ class ProfessionalWorkspace:
                 self.update_dashboard()
             self.actions[mode].setChecked(True)
         finally:self.switching=False
+        self.refresh_steps()
         return True
 
     def project_changed(self):
@@ -464,7 +636,9 @@ class ProfessionalWorkspace:
         token=(str(p.root),p.outline.get("source_hash"),p.approved()["revision"] if p.is_approved() else None) if p else None
         if token!=self.project_token:
             self.clear_editor();self.project_token=token
+            self.step_focus=None
         self.refresh_tree()
+        self.refresh_steps()
         if self.mode in ("planning","authoring"):self.sync_pdf()
 
     def refresh_tree(self):
@@ -495,6 +669,7 @@ class ProfessionalWorkspace:
                     self.panel.filter_tree(self.panel.search.text())
             self.update_dashboard()
         finally:self.updating=False
+        self.refresh_steps()
 
     def update_dashboard(self):
         self.dashboard.update_data(self.panel.project,self.states,self.panel.production)
