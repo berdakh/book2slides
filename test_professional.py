@@ -173,6 +173,31 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(str(title.text_frame.paragraphs[0].runs[0].font.color.rgb),"006D69")
         self.assertIn("selected measurements",deck.slides[0].notes_slide.notes_text_frame.text)
 
+    def test_production_starts_focused_and_tools_remain_available(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QWidget
+        self.w.diagnostics_dock = self.w.dock("Colab diagnostics", QWidget(), Qt.BottomDockWidgetArea)
+        self.w.diagnostics_dock.show()
+        panel = self.w.course_panel
+        panel.show_production(panel.root)
+        self.p.set_mode("production")
+        self.app.processEvents()
+        prod = panel.production
+        self.assertFalse(self.w.diagnostics_dock.isVisible())
+        self.assertFalse(self.p.dashboard_dock.isVisible())
+        self.assertTrue(prod.list.isVisible())
+        self.assertTrue(prod.scope.isVisible())
+        self.assertTrue(prod.run.isVisible())
+        self.assertIn("font-size:15px", self.w.styleSheet())
+        self.assertFalse(prod.provider.isVisible())
+        self.assertFalse(prod.stages[0].isVisible())
+        prod.more_controls.setChecked(True)
+        self.assertTrue(prod.provider.isVisible())
+        self.assertTrue(prod.limit.isVisible())
+        self.assertTrue(prod.stages[0].isVisible())
+        self.p.dashboard_dock.toggleViewAction().trigger()
+        self.assertTrue(self.p.dashboard_dock.isVisible())
+
     def test_budgeted_single_agent_and_selection(self):
         from PySide6.QtWidgets import QDialog
         panel=self.w.course_panel
