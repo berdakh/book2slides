@@ -66,7 +66,12 @@ def formula(source):
 def font(bold, serif=False):
     try:
         family = "DejaVuSerif" if serif else "DejaVuSans"
-        return ImageFont.truetype(family + ("-Bold" if bold else "") + ".ttf", 100)
+        name = family + ("-Bold" if bold else "") + ".ttf"
+        try:
+            return ImageFont.truetype(name, 100)
+        except OSError:
+            from matplotlib import get_data_path
+            return ImageFont.truetype(str(Path(get_data_path()) / "fonts" / "ttf" / name), 100)
     except OSError as exc:
         raise ValueError("Install DejaVu Sans and Serif regular and bold") from exc
 

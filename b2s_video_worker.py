@@ -371,7 +371,7 @@ def main(job):
 
 if __name__=="__main__":
     try:
-        if os.getpid()!=os.getpgrp():
+        if os.name != "nt" and os.getpid()!=os.getpgrp():
             os.setsid()
         with contextlib.redirect_stdout(Progress()):
             request = dict(action="open",project=sys.argv[1]) if len(sys.argv)==2 else json.load(sys.stdin)

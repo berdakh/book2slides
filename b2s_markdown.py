@@ -31,7 +31,7 @@ def engine_path(name):
     # Match the existing reader's private Pandoc fallback on Ubuntu 22.04;
     # desktop launchers may not add their virtual environment to PATH.
     if name=="pandoc" and sys.prefix!=sys.base_prefix:
-        private=Path(sys.prefix)/"bin"/"pandoc"
+        private=(Path(sys.prefix)/"Scripts"/"pandoc.exe" if os.name=="nt" else Path(sys.prefix)/"bin"/"pandoc")
         if private.is_file() and os.access(private,os.X_OK):
             return str(private)
     return shutil.which(name)

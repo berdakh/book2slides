@@ -5,7 +5,7 @@ from b2s_progress import emit
 import b2s_quality as quality
 import b2s_ollama as ollama
 import b2s_claude as claude
-import fcntl
+from contextlib import contextmanager
 from hashlib import sha256
 from html import escape
 from math import ceil
@@ -21,6 +21,29 @@ from b2s_draft import (slide_prompt, VERSION, approved, check, generate, lesson_
 from b2s_theme import Design, options
 from b2s_plan import Cloud, digest, encode, save, strings
 from book2slides import verify
+
+
+@contextmanager
+def course_lock(root):
+    """Exclusive non-blocking course lock; close releases it even after failure."""
+    if os.name == "nt":
+        import msvcrt
+        # Keep the lock file: deleting it could let another writer acquire a different inode.
+        fd = os.open(Path(root)/".book2slides-course.lock", os.O_RDWR | os.O_CREAT | os.O_BINARY, 0o600)
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            yield
+        finally:
+            os.close(fd)
+    else:
+        import fcntl
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
 
 
 def checksum(path):
@@ -161,9 +184,7 @@ def transfer_context(chapter, outline, root, number):
 
 def accept_lecture(chapter, outline, root, number, result, kind):
     """Validate and save a missing course draft without contacting a provider."""
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with course_lock(root):
         plan, board, data, identity = transfer_context(chapter, outline, root, number)
         if not isinstance(result, dict):
             raise ValueError("Expected a JSON object for this lecture.")
@@ -194,8 +215,6 @@ def accept_lecture(chapter, outline, root, number, result, kind):
         generate(SimpleNamespace(model=model, consent=None), board, plan, *data, imported=response)
         save(path, board)
         return path
-    finally:
-        os.close(fd)
 
 
 def execute(a, plan):
@@ -326,12 +345,8 @@ def run(args):
         claude.normalize(a)
         plan = approved(a.chapter, a.plan)
         a.output.mkdir(parents=True, exist_ok=True)
-        fd = os.open(a.output, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with course_lock(a.output):
             execute(a, plan)
-        finally:
-            os.close(fd)
     except KeyboardInterrupt:
         p.exit(130, "Stopped. Repeat the command to reuse completed lectures.\n")
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.TimeoutExpired) as exc:

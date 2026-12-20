@@ -1,5 +1,6 @@
 """Read-only, asynchronous checks for cloud API keys."""
 import json
+import sys
 
 from PySide6.QtCore import QTimer,QUrl,QProcess,QProcessEnvironment
 from PySide6.QtNetwork import QNetworkAccessManager,QNetworkRequest
@@ -44,7 +45,8 @@ def keyring(parent,provider,action,callback,value=""):
         ok=status==QProcess.NormalExit and code==0
         if action=="lookup":
             # secret-tool exits 1 without diagnostics for a missing item.
-            if status==QProcess.NormalExit and code==1 and not error and not output:
+            if status==QProcess.NormalExit and not error and not output and (
+                    code==0 or (sys.platform != "win32" and code==1)):
                 ok=True
             elif key_error(provider,output):
                 ok=False
@@ -53,7 +55,10 @@ def keyring(parent,provider,action,callback,value=""):
 
     proc.finished.connect(finish)
     proc.errorOccurred.connect(lambda error: finish(-1,QProcess.CrashExit) if error==QProcess.FailedToStart else None)
-    proc.start(SECRET_TOOL,args)
+    if sys.platform == "win32":
+        proc.start(sys.executable, ["-I", "-m", "b2s_windows_credentials", action, provider])
+    else:
+        proc.start(SECRET_TOOL,args)
     if action=="store":
         proc.write(value.encode("ascii"))
     proc.closeWriteChannel()

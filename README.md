@@ -712,3 +712,11 @@ or Reveal.js. No model call is needed for rendering.
 
 See [Markdown Studio](docs/markdown-studio.md) for the optional Linux installation,
 supported syntax, CLI, render revisions and equation compatibility.
+
+### Windows x64 (preview)
+
+Use the separately prepared Windows setup ZIP with `Install-Book2Slides.cmd`.
+Its wheel and checksum must be alongside the PowerShell scripts.
+See [Windows installation](windows/README-Windows.txt) for the prerequisites,
+optional video/Ollama switches, and validation and recovery instructions.
+Native Windows validation is required; the Linux installer is unchanged.
