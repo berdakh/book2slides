@@ -28,6 +28,7 @@ class Production(QDialog):
         self.course=batch.Course(host.root,plan)
         self.proc=None
         self.destination=None
+        self.provider_path=self.course.root/"production-provider.json" if embedded else None
         self.setObjectName("base")
         self.setWindowTitle("Course production")
         self.resize(1340,810)
@@ -75,16 +76,21 @@ class Production(QDialog):
             self.scope_summary = label("", "muted", True)
             left.addWidget(self.scope_summary)
             self.regenerate_btn=button("Reset selected lecture…",self.regenerate_selected)
-        advanced = box(left, gap=8) if embedded else left
-        if embedded:
-            advanced.addWidget(self.regenerate_btn)
-        advanced.addWidget(label("Model and budget","section" if embedded else "eyebrow"))
+        # Provider selection stays visible even when advanced production tools are hidden.
+        left.addWidget(label("AI provider","eyebrow"))
         self.provider=QComboBox()
-        self.provider.addItems(["Agent Studio settings","OpenAI","Claude"])
+        self.provider.addItems(["Agent Studio settings","OpenAI API","Claude AI API"])
+        self.provider.setAccessibleName("AI provider")
+        self.provider.setToolTip("Choose Claude or OpenAI for remaining requests. Completed work and billing records are preserved.")
         self.model=QLineEdit()
         self.model.setPlaceholderText("Model ID")
-        advanced.addWidget(self.provider)
-        advanced.addWidget(self.model)
+        self.model.setAccessibleName("AI model ID")
+        self.model.setToolTip("Model name used for remaining calls; never paste an API key here.")
+        left.addWidget(self.provider)
+        left.addWidget(self.model)
+        advanced = box(left, gap=8) if embedded else left
+        if embedded:advanced.addWidget(self.regenerate_btn)
+        advanced.addWidget(label("Model and budget","section" if embedded else "eyebrow"))
         self.smart=QCheckBox("Use lower-cost models for planning and assessment")
         advanced.addWidget(self.smart)
         self.smart.toggled.connect(self.refresh)
@@ -171,12 +177,54 @@ class Production(QDialog):
         self.list.currentRowChanged.connect(self.selection_changed)
         if embedded:
             self.scope.currentIndexChanged.connect(self.refresh)
-        self.model.editingFinished.connect(self.refresh)
+        self.model.editingFinished.connect(self.commit_model)
         self.provider.currentIndexChanged.connect(self.route)
-        if getattr(host,"provider",None) and host.provider.currentData()=="claude" and not any(t.results for t in self.course.teams):
+        if embedded:
+            index,model=self.saved_provider()
+            self.provider.blockSignals(True)
+            self.provider.setCurrentIndex(index)
+            self.provider.blockSignals(False)
+            self.route(index,model,remember=False)
+        elif getattr(host,"provider",None) and host.provider.currentData()=="claude" and not any(t.results for t in self.course.teams):
             self.provider.setCurrentIndex(2)
         else:
             self.route(0)
+
+    def saved_provider(self):
+        """Project preference is only a provider/model ID, never a credential."""
+        if self.provider_path:
+            try:
+                data=json.loads(self.provider_path.read_text(encoding="utf-8"))
+                index=("agents","openai","claude").index(data["provider"])
+                model=data["model"]
+                if not isinstance(model,str):raise ValueError("Invalid model")
+                if index:
+                    expected=claude.KEY if index==2 else a.OPENAI
+                    if a.provider((claude.PREFIX if index==2 else "")+model)!=expected:
+                        raise ValueError("Provider and model do not match")
+                return index,model if index else ""
+            except (OSError,ValueError,KeyError,TypeError):
+                pass
+        return 2,claude.DEFAULT
+
+    def remember_provider(self):
+        if not self.provider_path or self.proc:return
+        index=self.provider.currentIndex()
+        model=self.model.text().strip() if index else ""
+        try:
+            if index:
+                expected=claude.KEY if index==2 else a.OPENAI
+                if a.provider((claude.PREFIX if index==2 else "")+model)!=expected:return
+            from b2s_course import atomic
+            atomic(self.provider_path,json.dumps(dict(provider=("agents","openai","claude")[index],model=model)))
+        except (ValueError,TypeError,IndexError):
+            return  # Invalid model stays in the editable field, not the project preference.
+        except OSError:
+            self.status.setText("Provider selected for this session; could not save the project preference.")
+
+    def commit_model(self):
+        self.refresh()
+        self.remember_provider()
 
     def filter_lectures(self, text):
         query = text.casefold().split()
@@ -228,10 +276,11 @@ class Production(QDialog):
             self.pause_btn.setEnabled(False)
             self.status.setText("Pausing after the current request completes…")
 
-    def route(self,i):
+    def route(self,i,model=None,remember=True):
         self.model.setVisible(bool(i))
-        self.model.setText(["","gpt-4o-mini",claude.DEFAULT][i])
+        self.model.setText(["","gpt-4o-mini",claude.DEFAULT][i] if model is None else model)
         self.refresh()
+        if remember:self.remember_provider()
 
     def refresh(self):
         if self.proc:
@@ -467,6 +516,8 @@ class Production(QDialog):
                 self.active_scope=None
                 self.refresh()
                 self.status.setText("Selected scope complete. " + ("Inspect reviews before exporting." if not self.course.pending() else "Choose another lecture or chapter."))
+                if self.embedded and hasattr(self.host,"workflow_notice"):
+                    self.host.workflow_notice(5)
                 return
             t,job=pending
             self.list.blockSignals(True)
@@ -527,6 +578,8 @@ class Production(QDialog):
                         raise ValueError(reply["error"])
                     self.refresh()
                     self.status.setText("Exported slides, batch QA, knowledge index, study materials, Moodle XML and IMS course. Choose Produce videos for narration.")
+                    if self.embedded and hasattr(self.host,"workflow_notice"):
+                        self.host.workflow_notice(6)
             except (ValueError,OSError,KeyError,TypeError,IndexError) as exc:
                 if task:
                     self.course.abandon(task[1])

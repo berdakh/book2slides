@@ -257,6 +257,12 @@ class CoursePanel(QWidget):
             self.boundary_btn.setEnabled(join)
             self.merge_btn.setEnabled(join)
             self.split_btn.setEnabled(bool(self.project.boundary_choices(self.selected)))
+        professional=getattr(self.window,"professional",None)
+        if professional:professional.refresh_steps()
+
+    def workflow_notice(self, number):
+        professional=getattr(self.window,"professional",None)
+        if professional:professional.workflow_notice(number)
 
     def problem(self,error):
         self.status.setText(str(error))
@@ -270,7 +276,9 @@ class CoursePanel(QWidget):
         if path:
             self.source=Path(path)
             self.refresh()
-            self.status.setText("New source selected; the open course is unchanged until Build course outline.")
+            self.status.setText("Textbook selected. Set pages and audience, then build the course outline. "
+                                "An existing open course is unchanged.")
+            self.workflow_notice(2)
 
     def choose_folder(self):
         if not self.saved_or_discard():
@@ -302,11 +310,17 @@ class CoursePanel(QWidget):
               "--audience",self.audience.text()]
         if self.window.run_dir:
             args+=["--research",str(self.window.run_dir)]
-        self.start_worker(args,"Created textbook outline",self.load)
+        self.start_worker(args,"Created textbook outline",self.after_build)
+
+    def after_build(self,root):
+        self.load(root)
+        self.workflow_notice(3)
 
     def start_worker(self,args,summary,callback):
         if self.is_busy():
             return
+        professional=getattr(self.window,"professional",None)
+        if professional:professional.dismiss_guide()
         self.worker_reply=None
         self.output=b""
         p=QProcess(self)
@@ -644,6 +658,7 @@ class CoursePanel(QWidget):
     def after_approval(self,root):
         self.project=TextbookProject(root)
         self.refresh()
+        self.workflow_notice(4)
 
     def open_production(self):
         if not self.project or self.is_busy() or not self.saved_or_discard():

@@ -173,6 +173,57 @@ class UnifiedGuiTests(unittest.TestCase):
     setUp=test_research.ResearchGuiTests.setUp
     close_window=test_research.ResearchGuiTests.close_window
     wait=test_research.ResearchGuiTests.wait
+    def test_interactive_workflow_assistant(self):
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QPushButton, QLabel
+        panel=self.w.course_panel
+        controller=self.w.professional
+        controller.tips_action.setChecked(True)
+        self.assertEqual(list(controller.steps),list(range(1,7)))
+        self.assertTrue(controller.steps[2].isChecked())  # Source supplied at startup.
+        self.assertFalse(controller.steps[3].isEnabled())
+        self.assertFalse(controller.steps[4].isEnabled())
+        def guide_title(text):
+            dialog=controller.guide_dialog
+            self.assertIsNotNone(dialog)
+            self.assertTrue(dialog.isVisible())
+            self.assertIn(text,[widget.text() for widget in dialog.findChildren(QLabel)])
+            return next(widget for widget in dialog.findChildren(QPushButton)
+                        if widget.property("workflowContinue"))
+        with patch("b2s_textbook_gui.QFileDialog.getOpenFileName",return_value=(str(self.pdf),"PDF")):
+            panel.choose_source()
+        self.assertTrue(controller.steps[2].isChecked())
+        guide_title("Plan your course").click()
+        self.assertIsNone(controller.guide_dialog)
+        self.assertIsNone(panel.worker)  # Setup is not an automatic build.
+        panel.build()
+        self.wait(lambda:not panel.worker)
+        self.assertIsNotNone(panel.project,panel.status.text())
+        self.assertTrue(controller.steps[3].isChecked())
+        self.assertFalse(controller.steps[4].isEnabled())
+        def approve_dialog(dialog):
+            controls=dialog.findChild(QDialogButtonBox)
+            next(b for b in controls.buttons() if controls.buttonRole(b)==QDialogButtonBox.AcceptRole).click()
+            return dialog.result()
+        with patch.object(QDialog,"exec",approve_dialog):
+            guide_title("Review the course outline").click()
+        self.wait(lambda:not panel.worker)
+        self.assertTrue(panel.approved_now,panel.status.text())
+        self.assertTrue(controller.steps[4].isEnabled())
+        with patch("b2s_batch_gui.Production.begin",side_effect=AssertionError("AI dispatch")):
+            guide_title("Generate slides by chapter").click()
+            self.wait(lambda:not panel.worker)
+        self.assertIsNotNone(panel.production)
+        self.assertTrue(controller.steps[4].isChecked())
+        self.assertEqual(panel.production.scope.currentText(),"Selected chapter")
+        self.assertEqual(len(panel.production.course.pending()),12)
+        controller.tips_action.setChecked(False)
+        controller.workflow_notice(5)
+        self.assertIsNone(controller.guide_dialog)
+        controller.show_guide()
+        guide_title("Generate slides by chapter")
+        controller.dismiss_guide()
+        controller.tips_action.setChecked(True)
+
     def test_course_import_approve_scope_and_research(self):
         from PySide6.QtWidgets import QDialog, QDialogButtonBox
         panel=self.w.course_panel

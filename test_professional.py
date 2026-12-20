@@ -189,7 +189,8 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(prod.scope.isVisible())
         self.assertTrue(prod.run.isVisible())
         self.assertIn("font-size:15px", self.w.styleSheet())
-        self.assertFalse(prod.provider.isVisible())
+        self.assertTrue(prod.provider.isVisible())
+        self.assertEqual(prod.provider.currentText(),"Claude AI API")
         self.assertFalse(prod.stages[0].isVisible())
         prod.more_controls.setChecked(True)
         self.assertTrue(prod.provider.isVisible())
@@ -216,6 +217,68 @@ class StudioTests(unittest.TestCase):
         prod.scope.setCurrentIndex(2)
         self.assertIsNone(prod.scope_numbers())
         self.assertIn("2 lectures", prod.scope_summary.text())
+
+    def test_provider_switch_is_visible_persisted_and_checkpoint_safe(self):
+        from b2s_claude import DEFAULT, PREFIX
+        panel=self.w.course_panel
+        panel.show_production(panel.root)
+        prod=panel.production
+        prod.scope.setCurrentIndex(0)
+        prod.choose_lecture(2)
+        saved=deepcopy(prod.course.teams[0].state)
+        self.assertTrue(prod.provider.isVisible())
+        self.assertEqual(prod.provider.currentText(),"Claude AI API")
+        self.assertEqual(prod.model.text(),DEFAULT)
+        self.assertEqual(prod.course.model,PREFIX+DEFAULT)
+        self.assertTrue(all(e.model==PREFIX+DEFAULT for _,_,e in prod.estimates))
+        with patch.object(prod,"start",side_effect=AssertionError("unexpected dispatch")):
+            prod.provider.setCurrentIndex(prod.provider.findText("OpenAI API"))
+            self.assertEqual(prod.course.model,"gpt-4o-mini")
+            self.assertTrue(all(e.model=="gpt-4o-mini" for _,_,e in prod.estimates))
+            self.assertEqual(prod.course.teams[0].state,saved)
+            # Reject a mismatched provider/model without replacing the saved preference.
+            prod.model.setText(PREFIX+DEFAULT)
+            prod.commit_model()
+            self.assertIsNone(prod.estimates)
+            self.assertFalse(prod.run.isEnabled())
+            self.assertEqual(prod.saved_provider(),(1,"gpt-4o-mini"))
+        panel.remove_production()
+        panel.show_production(panel.root)
+        reopened=panel.production
+        self.assertEqual(reopened.provider.currentText(),"OpenAI API")
+        self.assertEqual(reopened.course.model,"gpt-4o-mini")
+        self.assertEqual(reopened.course.teams[0].state,saved)
+        reopened.provider.setCurrentIndex(reopened.provider.findText("Claude AI API"))
+        self.assertEqual(reopened.course.model,PREFIX+DEFAULT)
+
+    def test_workflow_resumes_and_routes_review_export(self):
+        from PySide6.QtWidgets import QPushButton, QLabel
+        panel=self.w.course_panel
+        controller=self.p
+        controller.tips_action.setChecked(True)
+        self.assertIsNone(controller.guide_dialog)  # Reopening a project is not an import.
+        self.assertTrue(controller.steps[3].isChecked())
+        panel.show_production(panel.root)
+        prod=panel.production
+        prod.active_scope=(1,)
+        with patch.object(prod,"start",side_effect=AssertionError("unexpected dispatch")):
+            prod.advance()
+        guide=controller.guide_dialog
+        self.assertIsNotNone(guide)
+        self.assertIn("Review your generated slides",[w.text() for w in guide.findChildren(QLabel)])
+        next(w for w in guide.findChildren(QPushButton) if w.property("workflowContinue")).click()
+        self.assertEqual(controller.mode,"authoring")
+        self.assertTrue(controller.steps[5].isChecked())
+        self.assertIsNotNone(controller.editor)
+        self.assertEqual(controller.recommended_step(),4)  # The second lecture remains unfinished.
+        controller.steps[6].trigger()
+        guide=controller.guide_dialog
+        self.assertIn("Export slides and optional video",[w.text() for w in guide.findChildren(QLabel)])
+        with patch.object(prod,"release",side_effect=AssertionError("unexpected export")):
+            next(w for w in guide.findChildren(QPushButton) if w.property("workflowContinue")).click()
+        self.assertEqual(controller.mode,"production")
+        self.assertTrue(controller.steps[6].isChecked())
+        self.assertFalse(prod.publish.isEnabled())
 
     def test_budgeted_single_agent_and_selection(self):
         from PySide6.QtWidgets import QDialog
