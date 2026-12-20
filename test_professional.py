@@ -198,6 +198,25 @@ class StudioTests(unittest.TestCase):
         self.p.dashboard_dock.toggleViewAction().trigger()
         self.assertTrue(self.p.dashboard_dock.isVisible())
 
+    def test_search_does_not_change_production_scope(self):
+        panel = self.w.course_panel
+        panel.show_production(panel.root)
+        prod = panel.production
+        self.assertEqual(prod.scope_numbers(), (1,))
+        self.assertIn("No pending calls", prod.scope_summary.text())
+        prod.lecture_search.setText("energy window")
+        self.assertTrue(prod.list.item(0).isHidden())
+        self.assertFalse(prod.list.item(1).isHidden())
+        self.assertEqual(prod.scope_numbers(), (1,))
+        prod.list.setCurrentRow(1)
+        self.assertEqual(prod.scope_numbers(), (2,))
+        self.assertIn("4 pending calls", prod.scope_summary.text())
+        prod.refresh()
+        self.assertTrue(prod.list.item(0).isHidden())
+        prod.scope.setCurrentIndex(2)
+        self.assertIsNone(prod.scope_numbers())
+        self.assertIn("2 lectures", prod.scope_summary.text())
+
     def test_budgeted_single_agent_and_selection(self):
         from PySide6.QtWidgets import QDialog
         panel=self.w.course_panel
