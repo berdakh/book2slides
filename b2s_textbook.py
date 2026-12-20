@@ -6,6 +6,7 @@ No model calls occur here. Course production uses the existing agent engine.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
@@ -153,22 +154,67 @@ class TextbookProject:
                                                  pages=selected, research=str(research or "")))
         return cls(root)
 
-    def _validate_coverage(self, lessons):
+    def outline_review(self):
+        """Suggest changes conservatively and leave inclusion decisions to the reviewer."""
+        lessons = self.outline["lessons"]
+        titles = [" ".join(re.findall(r"\w+", lesson["title"].casefold())) for lesson in lessons]
+        counts = Counter(titles)
+        front_matter = {
+            "brief contents", "contents", "table of contents", "preface",
+            "copyright", "dedication", "acknowledgments", "acknowledgements",
+            "title page", "about this book", "how to use this book",
+            "how this book is organized", "livebook discussion forum",
+        }
+        for number, (lesson, title) in enumerate(zip(lessons, titles), 1):
+            reasons = []
+            skip = title in front_matter
+            if skip:
+                reasons.append("Possible front matter")
+            if title and counts[title] > 1:
+                reasons.append("Repeated title")
+            if lesson["title"].rstrip().endswith(("…", "...")) or title.split()[-1:] in (
+                    ["with"], ["of"], ["the"], ["and"], ["for"], ["to"]):
+                reasons.append("Possibly incomplete title")
+            blocks = self.range_info(number)
+            if self.can_join(number) and sum(len(b.text.split()) for b in blocks) < 200:
+                reasons.append("Short section — consider merging with the next lecture")
+            if reasons:
+                yield number, skip, reasons
+
+    def exclude_lectures(self, numbers):
+        numbers = set(numbers)
+        lessons = canonical_lessons(self.outline)
+        if not numbers:
+            return False
+        if not numbers < set(range(1, len(lessons) + 1)):
+            raise ValueError("Keep at least one lecture in the course.")
+        ids = [key for n in numbers for key in lessons[n - 1]["source_ids"]]
+        excluded = set(self.outline.get("excluded_source_ids", ())).union(ids)
+        keep = [i for i in range(len(lessons)) if i + 1 not in numbers]
+        return self._commit([lessons[i] for i in keep], [self.targets[i] for i in keep], excluded)
+
+    def _validate_coverage(self, lessons, excluded=None):
         ids = [key for lesson in lessons for key in lesson["source_ids"]]
-        if ids != [b.id for b in self.blocks]:
+        if excluded is None:
+            excluded = set(self.outline.get("excluded_source_ids", ()))
+        if excluded - self.index.keys() or ids != [b.id for b in self.blocks if b.id not in excluded]:
             raise ValueError("Lecture boundaries must cover each source block once, in source order.")
         for lesson in lessons:
             if not lesson["source_ids"] or len({self.chapter_by_id[key][0] for key in lesson["source_ids"]}) != 1:
                 raise ValueError("A lecture must stay inside a single chapter.")
 
-    def _commit(self, lessons, targets):
+    def _commit(self, lessons, targets, excluded=None):
         if len(lessons) != len(targets):
             raise ValueError("Lecture targets must match the outline.")
-        self._validate_coverage(lessons)
+        self._validate_coverage(lessons, excluded)
         for target in targets:
             validate_target(target)
         updated = {**self.outline, "studio_targets": deepcopy(targets)}
-        updated["lessons"] = plan.validate({"lessons": deepcopy(lessons)}, self.blocks, self.outline["wpm"], draft=True)
+        if excluded is not None:
+            updated["excluded_source_ids"] = [b.id for b in self.blocks if b.id in excluded]
+        excluded_ids = set(updated.get("excluded_source_ids", ()))
+        eligible = [b for b in self.blocks if b.id not in excluded_ids]
+        updated["lessons"] = plan.validate({"lessons": deepcopy(lessons)}, eligible, self.outline["wpm"], draft=True)
         if updated == self.outline:
             return False
         history = self.root / "revisions"
@@ -272,8 +318,10 @@ class TextbookProject:
         notify("Validating lecture boundaries, sources and objectives…")
         lessons = canonical_lessons(self.outline)
         self._validate_coverage(lessons)
+        excluded = set(self.outline.get("excluded_source_ids", ()))
+        eligible = [b for b in self.blocks if b.id not in excluded]
         approved = {**deepcopy(self.outline), "status": "approved",
-                    "lessons": plan.validate({"lessons": lessons}, self.blocks, self.outline["wpm"])}
+                    "lessons": plan.validate({"lessons": lessons}, eligible, self.outline["wpm"])}
         approved["revision"] = plan.digest(approved)
         if plan.digest(read_json(self.root/"outline.json")) != plan.digest(self.outline):
             raise ValueError("The draft changed while approval was running. Reopen it.")

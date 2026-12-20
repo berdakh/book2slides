@@ -92,8 +92,9 @@ def hierarchy(plan):
 
 def coverage(plan, teams):
     """Citations are traceability, not proof that each passage is taught correctly."""
+    excluded = set(plan.get("excluded_source_ids", ()))
     mapping = {b["id"]:dict(file=b["file"],start=b["start"],end=b["end"],slides=[])
-               for b in plan["sources"]}
+               for b in plan["sources"] if b["id"] not in excluded}
     for t in teams:
         if "edited" in t.state:
             rows = [r["source_ids"] for r in t.state["edited"]]

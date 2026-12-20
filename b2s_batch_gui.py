@@ -69,6 +69,7 @@ class Production(QDialog):
         if embedded:
             self.scope=QComboBox()
             self.scope.addItems(["Selected lecture", "Selected chapter", "Whole course"])
+            self.scope.setCurrentIndex(1)
             left.addWidget(label("Generation scope","eyebrow"))
             left.addWidget(self.scope)
             self.scope_summary = label("", "muted", True)
@@ -282,6 +283,11 @@ class Production(QDialog):
             count = len(teams) if scope is None else len(scope)
             selected = teams[idx].lesson["title"]
             scope_name = f"{count} lecture{'s' if count != 1 else ''}"
+            if self.scope.currentIndex() == 1:
+                scope_name = f"{chapter_by_lecture[self.selected]} · {scope_name}"
+            members = teams if scope is None else [teams[n - 1] for n in scope]
+            self.scope_summary.setToolTip("\n".join(f"{t.number:03}  {t.lesson['title']}" for t in members)
+                                          if scope is not None and len(scope) > 1 else "")
             if self.scope.currentIndex() == 0:
                 scope_name = f"Lecture {self.selected} · {selected}"
             calls = f"{left} pending call{'s' if left != 1 else ''}" if left else "No pending calls"
@@ -427,7 +433,9 @@ class Production(QDialog):
         layout.addWidget(label("Listed providers receive cited text, figure descriptions, teaching instructions, relevant earlier outputs and neighboring lecture outlines and slide titles. Generated material may cross providers. Images stay local. Estimates can change with generated content.","muted",True))
         preview=QPlainTextEdit()
         preview.setReadOnly(True)
-        preview.setPlainText("\n".join(f"{n:02} · {a.NAMES[r]} · {e.model} · {e.describe()}" for n,r,e in self.estimates))
+        members = self.course.teams if scope is None else [self.course.teams[n - 1] for n in scope]
+        included = "\n".join(f"{t.number:03}  {t.lesson['title']}" for t in members)
+        preview.setPlainText("Lectures in scope\n" + included + "\n\nPending requests\n" + "\n".join(f"{n:02} · {a.NAMES[r]} · {e.model} · {e.describe()}" for n,r,e in self.estimates))
         layout.addWidget(preview)
         def show_context():
             preview.setPlainText(a.encode([dict(number=t.number,preview=self.course.job(t,r,True)) for t,r in self.course.pending(scope)]))
