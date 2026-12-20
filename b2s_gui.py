@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 import book2slides
 import b2s_claude as claude
-from b2s_connection import ConnectionDialog, OPENAI, PROVIDERS, keyring
+from b2s_connection import ConnectionDialog, DesktopCredentials, OPENAI, PROVIDERS, keyring
 import b2s_progress as progress
 from PySide6.QtCore import QProcessEnvironment
 import b2s_quality as quality
@@ -428,7 +428,7 @@ def cloud_environment(proc,studio,provider=None):
     proc.setProcessEnvironment(env)
 
 
-class Studio(QMainWindow):
+class Studio(QMainWindow, DesktopCredentials):
     steps = ["Import", "Plan", "Generate", "Review", "Export"]
 
     def __init__(self, *, session_settings=None):
@@ -470,10 +470,7 @@ class Studio(QMainWindow):
         self.recent_btn.setMenu(self.recent_menu)
         self.recent_menu.aboutToShow.connect(self.refresh_recent_projects)
         self.models_btn = button("Local models",self.manage_models,"dark")
-        self.keys = {variable:os.environ.get(variable,"").strip() for variable in PROVIDERS}
-        self.saved_keys=set()
-        self.key_errors=set()
-        self.loading_keys=set()
+        self.init_credentials()
         self.openai_btn = button("OpenAI API",lambda:self.configure_api(OPENAI),"dark")
         head.addWidget(self.openai_btn)
         self.claude_btn = button("Claude API",lambda:self.configure_api(claude.KEY),"dark")
@@ -515,54 +512,9 @@ class Studio(QMainWindow):
         bottom.addWidget(self.next)
         self.reset()
 
-    def restore_keys(self):
-        def loaded(provider,ok,value):
-            self.loading_keys.discard(provider)
-            if not ok:
-                self.key_errors.add(provider)
-            elif value:
-                self.keys[provider]=value
-                self.saved_keys.add(provider)
-                if self.stage==2:
-                    self.provider_hint()
-        for provider in PROVIDERS:
-            self.loading_keys.add(provider)
-            keyring(self,provider,"lookup",lambda ok,value,p=provider:loaded(p,ok,value))
-
-    def ensure_key(self,provider):
-        if provider in self.loading_keys:
-            self.status.setText("Waiting for your login keyring. Try again after it unlocks.")
-            return False
-        if not self.keys[provider]:
-            self.configure_api(provider)
-        return bool(self.keys[provider])
-
-    def configure_api(self,provider):
-        if provider in self.loading_keys:
-            self.status.setText("Waiting for your login keyring. Try again after it unlocks.")
-            return
-        dialog = ConnectionDialog(self,provider,self.keys[provider],provider in self.saved_keys,
-                                  provider in self.key_errors)
-        result = dialog.exec()
-        if result:
-            name = PROVIDERS[provider][0]
-            if result==2:
-                self.saved_keys.discard(provider)
-                self.keys[provider]=""
-                message=" key cleared." if provider not in self.key_errors else " session cleared. Keyring unavailable."
-            else:
-                self.keys[provider]=dialog.key.text().strip() or dialog.current
-                message=" key set for this session."
-                if result==3:
-                    self.saved_keys.add(provider)
-                    self.key_errors.discard(provider)
-                    message=" key saved in your desktop keyring."
-            self.status.setText(name+message)
-            if self.stage==2:
-                self.provider_hint()
-        dialog.current = ""
-        dialog.key.clear()
-        dialog.deleteLater()
+    def credentials_changed(self):
+        if self.stage == 2:
+            self.provider_hint()
 
     def manage_models(self):
         current = ""
@@ -2172,15 +2124,28 @@ class Studio(QMainWindow):
                      ready, "Rendering and narrating slides locally…")
 
 
+def create_desktop_window(*, legacy=False):
+    """One visible main window. The old wizard is available only on explicit request."""
+    if legacy:
+        return Studio()
+    from b2s_developer import DeveloperWorkspace
+    return DeveloperWorkspace()
+
+
 def main():
-    app = QApplication(sys.argv)
+    import argparse
+    parser = argparse.ArgumentParser(description="Book2Slides desktop")
+    parser.add_argument("--legacy-wizard", action="store_true",
+                        help="Open the original wizard for project.b2s compatibility")
+    args = parser.parse_args()
+    app = QApplication(sys.argv[:1])
     app.setApplicationName("Book2Slides")
     app.setStyle("Fusion")
     if "Inter" in QFontDatabase.families():
         font = app.font()
         font.setFamily("Inter")
         app.setFont(font)
-    window = Studio()
+    window = create_desktop_window(legacy=args.legacy_wizard)
     sys.excepthook = lambda kind,value,tb: window.problem(value)
     window.show()
     window.restore_keys()

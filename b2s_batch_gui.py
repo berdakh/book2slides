@@ -8,6 +8,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QComboBox,QDoubleSpinBox,QLineEdit,QListWidget,
                                QPlainTextEdit,QProgressBar,QMessageBox,QCheckBox,QPushButton)
 from b2s_gui import label,box,button,cloud_environment
+from b2s_textbook_gui import enable_dialog_maximize
 import b2s_agents as a
 import b2s_batch as batch
 import b2s_price as price
@@ -19,15 +20,20 @@ class Production(QDialog):
         super().__init__(host)
         self.host=host
         self.embedded=embedded
+        if not embedded:enable_dialog_maximize(self)
         self.on_update=on_update
         self.active_scope=None
         self.pause_requested=False
+        self.auto_retry=False
         self.selected=max(1, min(selected, len(plan["lessons"])))
         self.chapters=batch.book.hierarchy(plan)
         self.chapter_numbers={n:g["lectures"] for g in self.chapters for n in g["lectures"]}
         self.course=batch.Course(host.root,plan)
         self.proc=None
         self.destination=None
+        self.intermediate_destination=None
+        self.session_path=self.course.base/"session.json" if embedded else None
+        self.saved_scope,self.selected,self.saved_smart=self.saved_session(self.selected)
         self.provider_path=self.course.root/"production-provider.json" if embedded else None
         self.setObjectName("base")
         self.setWindowTitle("Course production")
@@ -70,7 +76,7 @@ class Production(QDialog):
         if embedded:
             self.scope=QComboBox()
             self.scope.addItems(["Selected lecture", "Selected chapter", "Whole course"])
-            self.scope.setCurrentIndex(1)
+            self.scope.setCurrentIndex(self.saved_scope)
             left.addWidget(label("Generation scope","eyebrow"))
             left.addWidget(self.scope)
             self.scope_summary = label("", "muted", True)
@@ -92,6 +98,7 @@ class Production(QDialog):
         if embedded:advanced.addWidget(self.regenerate_btn)
         advanced.addWidget(label("Model and budget","section" if embedded else "eyebrow"))
         self.smart=QCheckBox("Use lower-cost models for planning and assessment")
+        self.smart.setChecked(self.saved_smart)
         advanced.addWidget(self.smart)
         self.smart.toggled.connect(self.refresh)
         row=box(advanced,horizontal=True)
@@ -158,25 +165,36 @@ class Production(QDialog):
         self.close_btn=button("Close",self.reject)
         self.cancel=button("Stop",self.stop)
         self.files=button("Open materials",self.open_folder)
+        self.partial_files=button("Open intermediate export",self.open_intermediate_folder)
+        self.partial_files.setToolTip("Open the most recent intermediate snapshot; earlier exports remain on disk.")
         self.run=button("Review and run / resume",self.begin,"main")
         self.pause_btn=button("Pause after call",self.pause)
         if not embedded:
             self.pause_btn.hide()
+        self.partial=button("Export available slides…",self.release_intermediate,"dark")
+        self.partial.setToolTip("Export saved slide drafts without waiting for notes, visuals, assessment or review. No AI calls.")
         self.publish=button("Export course",self.release,"dark")
         self.video=button("Produce videos",self.videos,"main")
-        for b in (self.close_btn,self.cancel,self.pause_btn,self.files):
+        export_links=box(bottom,horizontal=True,gap=6)
+        self.export_links=export_links.parentWidget()
+        export_links.addWidget(self.files)
+        export_links.addWidget(self.partial_files)
+        export_links.addStretch()
+        for b in (self.close_btn,self.cancel,self.pause_btn):
             actions.addWidget(b)
         if embedded:
             self.close_btn.hide()
         actions.addStretch()
-        for b in (self.run,self.publish,self.video):
+        for b in (self.run,self.partial,self.publish,self.video):
             actions.addWidget(b)
         if embedded:
-            self.run.setText("Review and run")
+            self.run.setText("Review and run / resume")
             self.run.setToolTip("Review the estimated cost, then start or resume the selected scope.")
         self.list.currentRowChanged.connect(self.selection_changed)
         if embedded:
             self.scope.currentIndexChanged.connect(self.refresh)
+            self.scope.currentIndexChanged.connect(self.remember_session)
+            self.smart.toggled.connect(self.remember_session)
         self.model.editingFinished.connect(self.commit_model)
         self.provider.currentIndexChanged.connect(self.route)
         if embedded:
@@ -189,6 +207,28 @@ class Production(QDialog):
             self.provider.setCurrentIndex(2)
         else:
             self.route(0)
+        if self.course.repaired_on_open:
+            self.status.setText(f"Automatically repaired {len(self.course.repaired_on_open)} saved stage(s). No additional API calls.")
+
+    def saved_session(self, selected):
+        if self.session_path:
+            try:
+                data=a.draft.load(self.session_path)
+                scope,number,smart=data["scope"],data["lecture"],data.get("smart",False)
+                if type(scope) is int and 0<=scope<=2 and type(number) is int and 1<=number<=len(self.course.teams) and type(smart) is bool:
+                    return scope,number,smart
+            except (OSError,ValueError,KeyError,TypeError):
+                pass
+        return 1,selected,False
+
+    def remember_session(self,*_):
+        if self.session_path:
+            try:
+                from b2s_course import atomic
+                atomic(self.session_path,a.encode(dict(scope=self.scope.currentIndex(),
+                                                     lecture=self.selected,smart=self.smart.isChecked())))
+            except OSError:
+                self.status.setText("Checkpoints remain saved; unable to remember the current scope.")
 
     def saved_provider(self):
         """Project preference is only a provider/model ID, never a credential."""
@@ -243,6 +283,7 @@ class Production(QDialog):
             return
         previous=self.selected
         self.selected=i+1
+        if not self.proc:self.remember_session()
         if self.embedded and not self.proc and hasattr(self.host,"select_from_production"):
             self.host.select_from_production(self.selected)
         if self.embedded and not self.proc and (
@@ -298,6 +339,7 @@ class Production(QDialog):
         except (ValueError,KeyError,TypeError) as exc:
             self.status.setText(str(exc))
         self.destination=self.course.latest(self.host.design())
+        self.intermediate_destination=self.course.latest_intermediate()
         self.update_view()
 
     def update_view(self):
@@ -364,6 +406,12 @@ class Production(QDialog):
                 self.retry_btn.setEnabled(idle and bool(self.agent_role) and all(r in self.course.teams[self.selected-1].results for r in a.DEPS.get(self.agent_role,())))
         self.run.setEnabled(idle and bool(self.estimates) and bool(self.course.pending(self.scope_numbers())))
         self.publish.setEnabled(idle and not self.course.pending())
+        self.partial.setEnabled(idle and bool(self.course.available()))
+        self.partial_files.setVisible(bool(self.intermediate_destination))
+        self.files.setVisible(bool(self.destination))
+        self.export_links.setVisible(bool(self.destination or self.intermediate_destination))
+        self.partial_files.setEnabled(idle and bool(self.intermediate_destination))
+        self.partial.setToolTip(f"Export saved slides from {len(self.course.available())} of {len(self.course.teams)} lectures. No AI calls; unfinished stages are marked.")
         for b in (self.video,self.files):
             b.setEnabled(idle and bool(self.destination))
         self.cancel.setVisible(not idle)
@@ -418,7 +466,9 @@ class Production(QDialog):
         stage="Running" if self.proc and self.task and self.task[0].number==team.number and self.task[1]["role"]==role else "Failed" if error else "Completed" if result is not None else "Pending"
         rows=[a.NAMES[role]+" · "+stage,team.lesson["title"],""]
         if missing:rows.append("Requires: "+", ".join(missing))
-        if error:rows.extend(["Last error:",str(error.get("reason","Unknown error")),""])
+        if error:rows.extend(["Last error:",str(error.get("reason","Unknown error")),"Local repair could not validate this response. Review the saved output or approve a corrective request.",""])
+        notice=team.repair_notice(role)
+        if notice: rows.extend([notice,""])
         if result is not None:rows.extend(["Saved result",json.dumps(result,indent=2,ensure_ascii=False)])
         if not missing:
             try:rows.extend(["","Next call estimate: "+a.estimate(self.course.job(team,role,True)).describe()])
@@ -433,7 +483,7 @@ class Production(QDialog):
             self.host.check_current()
             team,job=self.course.prepare_call(team,role,self.limit.value())
             estimate=a.estimate(job)
-            d=QDialog(self);d.setWindowTitle("Approve one agent request");d.resize(810,570)
+            d=enable_dialog_maximize(QDialog(self));d.setWindowTitle("Approve one agent request");d.resize(810,570)
             layout=QVBoxLayout(d)
             layout.addWidget(label(f"{a.NAMES[role]} · {estimate.describe()}","heading",True))
             layout.addWidget(label("Only this agent will run. Its cited text and context are shown below. A changed result may invalidate dependent stages or a saved canvas; prior state is archived. The production budget applies.","muted",True))
@@ -448,7 +498,7 @@ class Production(QDialog):
             atomic(team.folder/("retry-"+uuid.uuid4().hex+".json"),a.encode(team.state))
             job["retry"]=True
             self.course.reserve(team,job,self.limit.value())
-            self.active_scope=(team.number,);self.single_stage=True;self.pause_requested=False
+            self.active_scope=(team.number,);self.single_stage=True;self.pause_requested=False;self.auto_retry=False
             self.status.setText("Running "+a.NAMES[role]+" for the selected lecture…")
             self.start(job,(team,job))
         except (ValueError,OSError,KeyError,TypeError) as exc:self.status.setText(str(exc))
@@ -474,7 +524,7 @@ class Production(QDialog):
         if self.limit.value() and (any(e.amount is None for e in estimates) or self.course.spent+sum(e.amount for e in estimates)>self.limit.value()):
             self.status.setText("Estimate unknown or over your limit. Review models and budget.")
             return
-        d=QDialog(self)
+        d=enable_dialog_maximize(QDialog(self))
         d.setWindowTitle("Approve course requests")
         d.resize(870,660)
         layout=QVBoxLayout(d)
@@ -486,6 +536,11 @@ class Production(QDialog):
         included = "\n".join(f"{t.number:03}  {t.lesson['title']}" for t in members)
         preview.setPlainText("Lectures in scope\n" + included + "\n\nPending requests\n" + "\n".join(f"{n:02} · {a.NAMES[r]} · {e.model} · {e.describe()}" for n,r,e in self.estimates))
         layout.addWidget(preview)
+        repair=QCheckBox("Automatically retry an invalid response once with the same provider (extra API cost)")
+        repair.setEnabled(self.limit.value()>0)
+        repair.setToolTip("Set a positive production budget first. Local repair remains free and enabled. A corrective request is budgeted separately and may cost up to another call per failed stage.")
+        layout.addWidget(repair)
+        layout.addWidget(label("Formatting errors are repaired locally first. Optional corrective calls use the same cited context, are checked against your budget estimate, and stop after one failed retry. Actual charges may differ.", "muted",True))
         def show_context():
             preview.setPlainText(a.encode([dict(number=t.number,preview=self.course.job(t,r,True)) for t,r in self.course.pending(scope)]))
         row=box(layout,horizontal=True)
@@ -499,6 +554,8 @@ class Production(QDialog):
             if not self.host.ensure_key(key):
                 return
         self.active_scope=scope
+        self.remember_session()
+        self.auto_retry=repair.isChecked() and self.limit.value()>0
         self.single_stage=False
         self.pause_requested=False
         self.advance()
@@ -508,14 +565,16 @@ class Production(QDialog):
             if self.pause_requested:
                 self.pause_requested=False
                 self.active_scope=None
+                self.remember_session()
                 self.refresh()
                 self.status.setText("Paused. Completed results are saved. Review and resume when ready.")
                 return
             pending=self.course.next_call(self.limit.value(), self.active_scope)
             if not pending:
                 self.active_scope=None
+                self.remember_session()
                 self.refresh()
-                self.status.setText("Selected scope complete. " + ("Inspect reviews before exporting." if not self.course.pending() else "Choose another lecture or chapter."))
+                self.status.setText("Selected scope complete. Export available slides, or choose another lecture or chapter.")
                 if self.embedded and hasattr(self.host,"workflow_notice"):
                     self.host.workflow_notice(5)
                 return
@@ -535,6 +594,8 @@ class Production(QDialog):
 
     def start(self,data,task=None):
         self.task=task
+        partial_export=not task and bool(data.get("intermediate"))
+        export_total=(len(self.course.available(data.get("scope"))) if partial_export else len(self.course.teams))
         p=self.proc=QProcess(self)
         self.controls()
         if self.embedded and task:self.select(task[0].number-1)
@@ -549,7 +610,7 @@ class Production(QDialog):
                 except ValueError:
                     continue
                 if "completed" in obj:
-                    self.status.setText(f'Exported {obj["completed"]} of {len(self.course.teams)} lectures')
+                    self.status.setText(f'Exported {obj["completed"]} of {export_total} lectures')
                 else:
                     self.output=line+b"\n"+self.output
                     break
@@ -564,7 +625,17 @@ class Production(QDialog):
             try:
                 reply=json.loads(self.output)
                 if task:
-                    self.course.record(*task,reply)
+                    try:
+                        self.course.record(*task,reply)
+                    except a.OutputValidationError:
+                        team,job=task
+                        if not (self.auto_retry and not self.pause_requested and not job.get("repair_retry")):
+                            raise
+                        if self.embedded:self.host.check_current()
+                        retry=self.course.corrective_call(team,job,self.limit.value(),approved=True)
+                        self.status.setText(f"Lecture {team.number} · {a.NAMES[job['role']]} · one approved corrective request")
+                        self.start(retry,(team,retry))
+                        return
                     if self.single_stage:
                         self.single_stage=False
                         self.active_scope=None
@@ -577,8 +648,11 @@ class Production(QDialog):
                     if "error" in reply:
                         raise ValueError(reply["error"])
                     self.refresh()
-                    self.status.setText("Exported slides, batch QA, knowledge index, study materials, Moodle XML and IMS course. Choose Produce videos for narration.")
-                    if self.embedded and hasattr(self.host,"workflow_notice"):
+                    if partial_export:
+                        self.status.setText("Intermediate slides exported. Open the snapshot, then review and resume missing stages at any time.")
+                    else:
+                        self.status.setText("Exported slides, batch QA, knowledge index, study materials, Moodle XML and IMS course. Choose Produce videos for narration.")
+                    if not partial_export and self.embedded and hasattr(self.host,"workflow_notice"):
                         self.host.workflow_notice(6)
             except (ValueError,OSError,KeyError,TypeError,IndexError) as exc:
                 if task:
@@ -586,6 +660,7 @@ class Production(QDialog):
                 self.single_stage=False
                 self.active_scope=None
                 self.pause_requested=False
+                if task:self.remember_session()
                 self.refresh()
                 self.status.setText("Paused · "+str(exc)[:240]+" · Completed work is saved.")
         p.finished.connect(finish)
@@ -607,14 +682,66 @@ class Production(QDialog):
                 p.finished.connect(p.deleteLater)
             self.active_scope=None
             self.pause_requested=False
+            self.remember_session()
             self.refresh()
-            self.status.setText("Stopped. Resume from the first unfinished step. An in-flight request may be billed; its estimate remains reserved.")
+            self.status.setText("Stopped. Resume from the first unfinished step. An in-flight request may be billed; its estimate remains reserved." if self.task
+                                else "Local export stopped. Previously saved exports and checkpoints are preserved.")
 
     def reject(self):
         if not self.proc:
             super().reject()
 
+    def release_intermediate(self):
+        if self.proc or not self.course.available():
+            return
+        try:
+            if self.embedded:self.host.check_current()
+        except (ValueError,OSError,KeyError) as error:
+            self.status.setText(str(error));return
+        d=enable_dialog_maximize(QDialog(self))
+        d.setWindowTitle("Export available slides")
+        d.resize(760,540)
+        layout=QVBoxLayout(d)
+        layout.addWidget(label("Intermediate PowerPoint export","heading"))
+        layout.addWidget(label("Export saved slide content now. Missing notes, visuals and review stages are marked; lectures with no saved slides are skipped. This is local and does not modify generation checkpoints.","muted",True))
+        scope=QComboBox()
+        scope.addItems(["All available lectures","Selected chapter","Selected lecture"])
+        layout.addWidget(scope)
+        summary=QPlainTextEdit();summary.setReadOnly(True);layout.addWidget(summary,1)
+        row=box(layout,horizontal=True)
+        row.addWidget(button("Cancel",d.reject));row.addStretch()
+        export=button("Export PowerPoint",d.accept,"main");row.addWidget(export)
+        def numbers():
+            return None if scope.currentIndex()==0 else (self.selected,) if scope.currentIndex()==2 else tuple(self.chapter_numbers[self.selected])
+        def describe():
+            chosen=numbers()
+            members=self.course.teams if chosen is None else [self.course.teams[n-1] for n in chosen]
+            available={t.number for t in self.course.available(chosen)}
+            lines=[f"{len(available)} of {len(members)} lectures available", ""]
+            for t in members:
+                missing=[r for r in a.ROLES if r not in t.results]
+                if t.number not in available:
+                    status="Skipped — no saved slides"
+                else:
+                    status=f"{len(t.state.get('edited', t.results['slides']['slides']))} slides · " + (
+                        "all agents complete" if not missing else "pending " + ", ".join(a.NAMES[r] for r in missing))
+                lines.append(f"{t.number:03}  {t.lesson['title']}\n     {status}")
+            summary.setPlainText("\n".join(lines));export.setEnabled(bool(available))
+        scope.currentIndexChanged.connect(describe)
+        describe()
+        if not d.exec() or not self.course.available(numbers()):return
+        design=self.host.design()
+        self.status.setText("Exporting available slides locally…")
+        self.start(dict(root=str(self.host.root),source=self.host.data["source"],revision=self.course.plan["revision"],
+                        snapshot=self.course.snapshot(),theme=design.theme,mode=design.mode,brand=design.brand,
+                        logo=b64encode(design.logo).decode(),intermediate=True,scope=numbers()))
+
+    def open_intermediate_folder(self):
+        if self.intermediate_destination:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.intermediate_destination)))
+
     def release(self):
+        if self.proc or self.course.pending():return
         if QMessageBox.question(self,"Approve course export",f"{sum(map(len,self.flags.values()))} review items. Export all lectures with one design, quizzes, flashcards and speaker notes?")!=QMessageBox.Yes:
             return
         design=self.host.design()

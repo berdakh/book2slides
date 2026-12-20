@@ -77,6 +77,7 @@ class Course:
         self.receipts=self.base/"responses"
         self.receipts.mkdir(exist_ok=True)
         self.recover()
+        self.repaired_on_open=[(t.number,role) for t in self.teams for role in t.repair_saved()]
 
     @property
     def spent(self):
@@ -189,16 +190,148 @@ class Course:
         team.state["routes"][role]=dict(team.route(role),model=job["model"])
         try:
             if "error" in reply:
-                raise ValueError(reply["error"])
+                error_type=agents.OutputValidationError if reply.get("invalid_output") else ValueError
+                raise error_type(reply["error"])
             team.store(role,reply["result"])
             if job.get("recovery"):
                 Path(job["recovery"]["path"]).unlink(missing_ok=True)
         except (KeyError,IndexError,TypeError,ValueError) as exc:
-            team.state["failed_"+role]=dict(reason=str(exc)[:240],result=reply.get("result"))
+            team.state["failed_"+role]=dict(reason=str(exc)[:240],result=reply.get("result"),
+                                            retryable=isinstance(exc,agents.OutputValidationError) and not job.get("repair_retry"))
             team.save()
             if job.get("recovery"):
                 Path(job["recovery"]["path"]).unlink(missing_ok=True)
             raise
+
+    def corrective_call(self,team,job,limit,*,approved=False):
+        """One extra same-provider request, explicitly authorized during run preview."""
+        agents.require(approved and limit>0,"Automatic corrective calls require approval and a positive budget.")
+        agents.require(team in self.teams and job["role"] not in team.results
+                       and not job.get("repair_retry") and team.state.get("failed_"+job["role"],{}).get("retryable"),
+                       "Only one corrective call is allowed for an unfinished stage.")
+        role=job["role"]
+        # Check current source, checkpoint and scope guards without changing routes.
+        self.prepare_call(team,role,limit)
+        retry={k:job[k] for k in ("role","model","payload","prompt","future")}
+        retry["prompt"]+="\nCorrective attempt: The previous response did not pass validation. Return one complete JSON object in the required schema. Check all required fields, nonempty text values, citations, counts, and source grounding before returning. Do not invent missing evidence."
+        _,retry["consent"]=agents.plan.Cloud(retry["model"]).request(retry["prompt"],retry["payload"])
+        # Reserve using the exact corrective request, not the original estimate.
+        self.ledger.check(self.ledger.summary(),agents.estimate(retry).amount,limit)
+        retry["repair_retry"]=True
+        atomic(team.folder/("failed-attempt-"+digest(team.state)+".json"),encode(team.state))
+        # Consume the one-shot permission before dispatch so reopening cannot repeat it.
+        team.state["failed_"+role]["retryable"]=False
+        team.save()
+        self.reserve(team,retry,limit)
+        return retry
+
+    def available(self, scope=None):
+        """Saved slide checkpoints, in approved order, regardless of later agent stages."""
+        members = self.teams
+        if scope is not None:
+            scope=tuple(scope)
+            # Share the scope validation used by generation.
+            self.pending(scope)
+            members = [t for t in members if t.number in scope]
+        return [t for t in members if t.results.get("slides", {}).get("slides")]
+
+    def release_intermediate(self, chapter, design, scope=None, progress=lambda n:None):
+        """Export an immutable, explicitly unfinished snapshot, never a final course."""
+        scope=None if scope is None else tuple(scope)
+        teams = self.available(scope)
+        agents.require(bool(teams), "No saved slides in this scope yet.")
+        verified = agents.draft.approved(chapter, self.root/"approved.json")
+        agents.require(verified == self.plan, "Outline changed.")
+        snapshot = self.snapshot()
+        selected = list(range(1, len(self.teams)+1)) if scope is None else sorted(set(scope))
+        included = [t.number for t in teams]
+        entries, chapters, boards = [], [], {}
+        with TemporaryDirectory(dir=self.base) as tmp:
+            bundle = Path(tmp)/"intermediate"
+            bundle.mkdir()
+            for n, t in enumerate(teams, 1):
+                board = t.board(intermediate=True)
+                boards[t.number] = board
+                missing = [role for role in agents.ROLES if role not in t.results]
+                warnings = ["INTERMEDIATE SNAPSHOT — not a final reviewed course."]
+                if missing:
+                    warnings.append("Pending stages: " + ", ".join(agents.NAMES[r] for r in missing))
+                if "notes" in missing:
+                    warnings.append("Speaker notes marked Pending narration are placeholders, not a finished script.")
+                lesson = dict(t.lesson, warnings=list(t.lesson["warnings"])+warnings)
+                key = f"lecture-{t.number:03}"
+                agents.draft.render(chapter, board, dict(self.plan, wpm=t.brief["wpm"]),
+                                    lesson, t.blocks, t.visuals, bundle/key, True,
+                                    quiet=True, design=design, intermediate=True)
+                agents.verify(bundle/key/"lecture.pptx", [r["notes"] for r in board["slides"]])
+                entries.append(dict(number=t.number,title=t.lesson["title"],folder=key,
+                                    deck=key+"/lecture.pptx",slides=len(board["slides"]),
+                                    missing=missing,complete=not missing))
+                progress(n)
+            if self.plan.get("model") == "offline-book":
+                for i, group in enumerate(book.hierarchy(self.plan), 1):
+                    units = [t for t in teams if t.number in group["lectures"]]
+                    if not units:
+                        continue
+                    rows, blocks, visuals, target = [], {}, {}, 0
+                    for t in units:
+                        board = boards[t.number]
+                        target += board["target_words"]
+                        blocks.update(t.blocks)
+                        visuals.update(t.visuals)
+                        for row in board["slides"]:
+                            rows.append(dict(row,id=f"s{len(rows)+1}"))
+                    combined = dict(status="draft",slides=rows,glossary={},target_words=target)
+                    key = f"chapter-{i:03}"
+                    lesson = dict(title=group["title"],objectives=[],review=[],
+                                  warnings=["INTERMEDIATE CHAPTER SNAPSHOT — not a final reviewed chapter."])
+                    agents.draft.render(chapter,combined,self.plan,lesson,blocks,visuals,
+                                        bundle/key,True,quiet=True,design=design,intermediate=True)
+                    agents.verify(bundle/key/"lecture.pptx",[r["notes"] for r in rows])
+                    chapters.append(dict(title=group["title"],lectures=[t.number for t in units],
+                                         total_lectures=group["lectures"],deck=key+"/lecture.pptx",
+                                         slides=len(rows)))
+            agents.require(agents.draft.approved(chapter,self.root/"approved.json")==self.plan,
+                           "Outline changed.")
+            agents.require(Course(self.root,self.plan).snapshot()==snapshot,
+                           "Agent results changed during export. Review the current slides again.")
+            manifest = dict(status="Intermediate", revision=self.plan["revision"], snapshot=snapshot,
+                            scope=selected, skipped=[n for n in selected if n not in included],
+                            lectures=entries, chapters=chapters, design=design.metadata)
+            atomic(bundle/"intermediate.json",encode(manifest))
+            summary = ["INTERMEDIATE SLIDE SNAPSHOT — not a final reviewed course.",
+                       f"{len(entries)} of {len(selected)} selected lectures exported.",
+                       "Saved slide content and available speaker notes are included.",
+                       "No generation, assessment or review was performed by this export.", "",
+                       *[f"Lecture {r['number']:03}: {r['slides']} slides; " +
+                         ("all agents complete" if r["complete"] else "pending " +
+                          ", ".join(agents.NAMES[x] for x in r["missing"])) for r in entries],
+                       "", "Skipped (no saved slides): " +
+                       (", ".join(map(str,manifest["skipped"])) or "none"),
+                       "Reopen the original textbook project to review and resume missing stages."]
+            (bundle/"README.txt").write_text("\n".join(summary)+"\n",encoding="utf-8")
+            target = self.base/("intermediate-"+uuid.uuid4().hex[:10])
+            bundle.rename(target)
+        atomic(self.base/"latest-intermediate.json",encode(dict(path=target.name)))
+        return target
+
+    def latest_intermediate(self):
+        """A historical snapshot is still useful after later agent results change."""
+        try:
+            name=agents.draft.load(self.base/"latest-intermediate.json")["path"]
+            if not re.fullmatch(r"intermediate-[a-f0-9]{10}",name):
+                return None
+            folder = self.base/name
+            if folder.is_symlink():
+                return None
+            manifest=agents.draft.load(folder/"intermediate.json")
+            if manifest["status"]=="Intermediate" and manifest["revision"]==self.plan["revision"]:
+                if all((folder/f"lecture-{row['number']:03}"/"lecture.pptx").is_file()
+                       for row in manifest["lectures"]) and manifest["lectures"]:
+                    return folder
+        except (OSError,ValueError,KeyError,TypeError,IndexError):
+            pass
+        return None
 
     def release(self,chapter,design,progress=lambda n:None):
         agents.require(not self.pending(),"Finish all six agents for every lecture.")
@@ -361,7 +494,10 @@ def worker(info):
     course=Course(root,plan)
     agents.require(plan["revision"]==info["revision"] and course.snapshot()==info["snapshot"],"Review the changed course again.")
     design=Design(info["theme"],info["mode"],info["brand"],b64decode(info["logo"]))
-    return course.release(Path(info["source"]),design,lambda n:print(json.dumps(dict(completed=n)),flush=True))
+    progress=lambda n:print(json.dumps(dict(completed=n)),flush=True)
+    if info.get("intermediate"):
+        return course.release_intermediate(Path(info["source"]),design,info.get("scope"),progress)
+    return course.release(Path(info["source"]),design,progress)
 
 
 if __name__=="__main__":

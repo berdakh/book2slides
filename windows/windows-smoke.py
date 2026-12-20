@@ -40,12 +40,13 @@ def main(root):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
-    from b2s_gui import Studio
+    from b2s_gui import create_desktop_window
     QSettings.setDefaultFormat(QSettings.IniFormat)
     for scope in (QSettings.UserScope, QSettings.SystemScope):
         QSettings.setPath(QSettings.IniFormat, scope, str(root / "isolated-settings"))
     app = QApplication([])
-    window = Studio()
+    window = create_desktop_window()
+    window.confirm_on_close = False
     window.show()
     app.processEvents()
     assert window.grab().save(str(root / "desktop-smoke.png"))

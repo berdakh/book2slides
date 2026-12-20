@@ -123,9 +123,10 @@ QT_QPA_PLATFORM=offscreen "$py" -I - <<'PY'
 from importlib.metadata import version
 from PySide6.QtWidgets import QApplication
 import pymupdf, reportlab, pptx
-from b2s_gui import Studio
+from b2s_gui import create_desktop_window
 app = QApplication([])
-window = Studio()
+window = create_desktop_window()
+window.confirm_on_close = False
 window.close()
 print("Book2Slides",version("book2slides"),"passed the desktop startup check.")
 PY

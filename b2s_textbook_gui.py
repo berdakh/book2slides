@@ -8,6 +8,7 @@ import sys
 import time
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -30,6 +31,22 @@ def button(text, callback, primary=False):
     if primary:
         value.setObjectName("primary")
     return value
+
+
+def toggle_dialog_maximize(dialog):
+    if dialog.isMaximized():dialog.showNormal()
+    else:dialog.showMaximized()
+
+
+def enable_dialog_maximize(dialog):
+    """Native title-bar maximize/restore, plus an F11 fallback for window managers."""
+    dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowSystemMenuHint |
+                          Qt.WindowMaximizeButtonHint | Qt.WindowCloseButtonHint)
+    dialog.setSizeGripEnabled(True)
+    shortcut=QShortcut(QKeySequence("F11"),dialog)
+    shortcut.setContext(Qt.WindowShortcut)
+    shortcut.activated.connect(lambda:toggle_dialog_maximize(dialog))
+    return dialog
 
 
 def memory_mib(pids):
@@ -61,7 +78,7 @@ class CoursePanel(QWidget):
         self.selected=1
         self.stage=1  # Host API compatibility for existing Agent Studio.
         self.provider=None
-        self.studio=window.parentWidget()
+        self.studio=window.parentWidget() or window
         from b2s_connection import PROVIDERS
         self.keys=getattr(self.studio,"keys",None)
         if self.keys is None:
@@ -271,10 +288,11 @@ class CoursePanel(QWidget):
     def choose_source(self):
         if not self.saved_or_discard():
             return
-        path,_=QFileDialog.getOpenFileName(self,"Choose textbook",str(self.source.parent if self.source else Path.home()),
+        path,_=QFileDialog.getOpenFileName(self,"Choose textbook",str(self.source.parent if self.source else self.window.last_directory("source")),
                                             "Textbooks (*.pdf *.tex *.md *.markdown *.txt)")
         if path:
             self.source=Path(path)
+            self.window.remember_directory("source", self.source.parent)
             self.refresh()
             self.status.setText("Textbook selected. Set pages and audience, then build the course outline. "
                                 "An existing open course is unchanged.")
@@ -286,6 +304,7 @@ class CoursePanel(QWidget):
         path=QFileDialog.getExistingDirectory(self,"Textbook project output",str(self.window.workspace))
         if path:
             self.window.workspace=Path(path)
+            self.window.remember_directory("research_output",self.window.workspace)
             self.window.refresh_source()
             self.refresh()
 
@@ -397,6 +416,10 @@ class CoursePanel(QWidget):
         self.refresh()
         self.tabs.setCurrentWidget(self.editor)
         self.status.setText("Saved project opened. Review its outline or reopen production.")
+        self.window.remember_directory("research_output",project.root.parent)
+        self.window.remember_directory("source",project.source.parent)
+        if hasattr(self.window,"remember_course"):
+            self.window.remember_course(project.root)
         self.monitor()
 
     def refresh(self):
@@ -552,7 +575,7 @@ class CoursePanel(QWidget):
             if not choices:
                 self.problem("No available boundary.")
                 return
-            dialog=QDialog(self)
+            dialog=enable_dialog_maximize(QDialog(self))
             dialog.setWindowTitle("Adjust next lecture boundary" if with_next else "Split lecture")
             layout=QVBoxLayout(dialog)
             layout.addWidget(label("Choose the first source block of the second lecture. All source blocks are retained in order."))
@@ -580,7 +603,7 @@ class CoursePanel(QWidget):
     def approve(self):
         if not self.project or self.is_busy() or not self.saved_or_discard():
             return
-        dialog = QDialog(self)
+        dialog = enable_dialog_maximize(QDialog(self))
         dialog.setWindowTitle("Review course outline")
         dialog.resize(820, 570)
         layout = QVBoxLayout(dialog)
@@ -612,15 +635,13 @@ class CoursePanel(QWidget):
                     item.setCheckState(0, Qt.Checked)
 
         def open_pdf():
-            from b2s_professional import PDFViewer
+            from b2s_professional import open_pdf_preview
             n = tree.currentItem().data(0, Qt.UserRole)
-            preview = QDialog(dialog)
-            preview.setWindowTitle("Original PDF")
-            preview.resize(820, 740)
-            viewer = PDFViewer(preview)
-            QVBoxLayout(preview).addWidget(viewer)
-            viewer.set_source(self.project.source, self.project.range_info(n)[0].start)
-            preview.exec()
+            blocks = self.project.range_info(n)
+            regions = [dict(f["pdf"], caption=f.get("caption", ""), sha256=f.get("sha256"))
+                       for b in blocks for f in b.figures if "pdf" in f]
+            open_pdf_preview(dialog, self.project.source, blocks[0].start, regions,
+                             f"Lecture {n:03}")
 
         def edit_selected():
             n = tree.currentItem().data(0, Qt.UserRole)
@@ -674,6 +695,7 @@ class CoursePanel(QWidget):
         production=Production(self,self.project.approved(),embedded=True,selected=self.selected,on_update=self.update_tree_progress)
         production.setWindowFlags(Qt.Widget)
         self.production=production
+        self.select_from_production(production.selected)
         self.tabs.addTab(production,"Course production")
         self.tabs.setCurrentWidget(production)
         # The canvas needs width; all research docks remain accessible from View.

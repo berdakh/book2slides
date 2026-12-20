@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QToolBar, QTreeWidgetItem, QFormLayout, QScrollArea, QFrame, QDialog, QCheckBox,
 )
 from PySide6.QtGui import QKeySequence
-from b2s_textbook_gui import label, button
+from b2s_textbook_gui import label, button, enable_dialog_maximize, toggle_dialog_maximize
 from b2s_pdf import document, render_page
 from b2s_theme import Design, THEMES, MODES
 from b2s_research_pipeline import read_json, write_json
@@ -57,25 +57,80 @@ QListWidget::item {padding:5px}
 """
 
 
+class PDFCanvas(QGraphicsView):
+    """Keyboard navigation belongs to the page canvas, not text-entry fields."""
+    def __init__(self, viewer, scene):
+        super().__init__(scene, viewer)
+        self.viewer = viewer
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("PDF page canvas")
+        self.setToolTip("Left/Right: previous/next page. Up/Down: scroll or turn page at an edge. "
+                        "Page Up/Down: turn page. Home/End: first/last page. Drag to pan.")
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if event.modifiers() == Qt.NoModifier and self.viewer.path:
+            if key in (Qt.Key_Left, Qt.Key_PageUp, Qt.Key_Right, Qt.Key_PageDown):
+                self.viewer.step_page(-1 if key in (Qt.Key_Left, Qt.Key_PageUp) else 1)
+            elif key in (Qt.Key_Home, Qt.Key_End):
+                self.viewer.page.setValue(1 if key == Qt.Key_Home else self.viewer.page.maximum())
+            elif key in (Qt.Key_Up, Qt.Key_Down):
+                scroll = self.verticalScrollBar()
+                direction = -1 if key == Qt.Key_Up else 1
+                edge = scroll.minimum() if direction < 0 else scroll.maximum()
+                if scroll.value() == edge:
+                    if self.viewer.step_page(direction):
+                        scroll.setValue(scroll.maximum() if direction < 0 else scroll.minimum())
+                else:
+                    scroll.setValue(scroll.value() + direction * max(24, scroll.singleStep()))
+            else:
+                super().keyPressEvent(event)
+                return
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class PDFViewer(QWidget):
-    """One-page-at-a-time PDF browser. Search and asset crops are entirely local."""
-    def __init__(self,parent=None):
+    """Local one-page PDF viewer with incremental full-document text search."""
+
+    SEARCH_LIMIT = 20000
+
+    def __init__(self,parent=None, *, standalone=False):
         super().__init__(parent)
         self.path=None
         self.region_items=[]
         self._signature=None
         self._page_size=None
-        self.fit_mode=True
+        self._rotation=None
+        self._native_zoom=1.0
         self.current_crop=None
         self.regions=[]
+        self._search_doc=None
+        self._search_query=None
+        self._search_complete=False
+        self._results=[]
+        self._hits_by_page={}
+        self._active_result=-1
+        self._scan_page=0
+        self._scan_anchor=1
+        self._truncated=False
+        self._search_timer=QTimer(self)
+        self._search_timer.setInterval(0)
+        self._search_timer.timeout.connect(self._scan_search)
         self.setMinimumWidth(240)
         col=QVBoxLayout(self); col.setContentsMargins(7,7,7,7); col.setSpacing(6)
         self.title=label("No textbook PDF selected",True); col.addWidget(self.title)
         row=QHBoxLayout()
-        self.previous=button("‹",lambda:self.page.setValue(self.page.value()-1))
+        self.previous=button("‹",lambda:self.step_page(-1))
+        self.previous.setToolTip("Previous page (Left or Page Up)")
+        self.previous.setAccessibleName("Previous PDF page")
         self.page=QSpinBox(); self.page.setRange(1,1); self.page.setPrefix("p. ")
+        self.page.setAccessibleName("Go to PDF page")
         self.pages=label("/ —")
-        self.next=button("›",lambda:self.page.setValue(self.page.value()+1))
+        self.next=button("›",lambda:self.step_page(1))
+        self.next.setToolTip("Next page (Right or Page Down)")
+        self.next.setAccessibleName("Next PDF page")
         for w in (self.previous,self.page,self.pages,self.next): row.addWidget(w)
         col.addLayout(row)
         row=QHBoxLayout()
@@ -83,14 +138,38 @@ class PDFViewer(QWidget):
         self.zoom.addItems(["Fit page","Fit width","75%","100%","125%","150%","200%"])
         self.zoom.currentIndexChanged.connect(self.apply_zoom)
         row.addWidget(self.zoom,1)
-        self.scope=label(""); row.addWidget(self.scope,1); col.addLayout(row)
-        row=QHBoxLayout()
-        self.search=QLineEdit(); self.search.setPlaceholderText("Highlight text on page")
-        self.search.returnPressed.connect(self.highlight)
-        row.addWidget(self.search,1); row.addWidget(button("Find",self.highlight))
+        self.scope=label(""); row.addWidget(self.scope,1)
+        if standalone:
+            self.maximize_btn=button("Maximize / restore",lambda:toggle_dialog_maximize(self.window()))
+            self.maximize_btn.setToolTip("Maximize or restore this window (F11 or double-click the title bar)")
+            row.addWidget(self.maximize_btn)
         col.addLayout(row)
+        if not standalone:
+            self.open_btn=button("Open PDF window…",self.open_window)
+            self.open_btn.setToolTip("Open this page in a larger, maximizable PDF window")
+            col.addWidget(self.open_btn)
+        else:self.open_btn=None
+        row=QHBoxLayout()
+        self.search=QLineEdit(); self.search.setPlaceholderText("Search entire PDF (Ctrl+F)")
+        self.search.setAccessibleName("Search PDF text")
+        self.search.setMaxLength(200)
+        self.search.returnPressed.connect(self.find)
+        self.search.textChanged.connect(self._query_changed)
+        self.search_btn=button("Search",self.find)
+        row.addWidget(self.search,1); row.addWidget(self.search_btn)
+        col.addLayout(row)
+        row=QHBoxLayout()
+        self.previous_hit=button("Prev hit",lambda:self.move_match(-1))
+        self.previous_hit.setToolTip("Previous search result (Shift+F3)")
+        self.next_hit=button("Next hit",lambda:self.move_match(1))
+        self.next_hit.setToolTip("Next search result (F3)")
+        row.addWidget(self.previous_hit);row.addWidget(self.next_hit)
+        col.addLayout(row)
+        self.search_status=label("")
+        self.search_status.setObjectName("muted")
+        col.addWidget(self.search_status)
         self.scene=QGraphicsScene(self)
-        self.view=QGraphicsView(self.scene)
+        self.view=PDFCanvas(self,self.scene)
         self.view.setDragMode(QGraphicsView.ScrollHandDrag)
         self.view.setRenderHint(QPainter.SmoothPixmapTransform)
         self.view.setMinimumHeight(170)
@@ -107,62 +186,106 @@ class PDFViewer(QWidget):
         col.addLayout(row)
         self.message=label("Source files are read-only."); col.addWidget(self.message)
         self.page.valueChanged.connect(self.render)
-        self.page.setEnabled(False)
-        self.previous.setEnabled(False); self.next.setEnabled(False)
+        for key,callback in (("Ctrl+F", self.focus_search),("F3",lambda:self.move_match(1)),
+                             ("Shift+F3",lambda:self.move_match(-1))):
+            shortcut=QShortcut(QKeySequence(key),self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(callback)
+        self.setFocusProxy(self.view)
+        # A focused Search/Next button should not become the modal dialog's default.
+        for control in self.findChildren(QPushButton):
+            control.setAutoDefault(False)
+        self._enable_source_controls(False)
+
+    def _enable_source_controls(self,enabled):
+        self.page.setEnabled(enabled)
+        self.previous.setEnabled(enabled and self.page.value()>1)
+        self.next.setEnabled(enabled and self.page.value()<self.page.maximum())
+        self.search.setEnabled(enabled)
+        self.search_btn.setEnabled(enabled)
+        if self.open_btn:self.open_btn.setEnabled(enabled)
+        self._enable_match_controls()
+
+    def _enable_match_controls(self):
+        enabled=bool(self.path and self._search_complete and self._results)
+        self.previous_hit.setEnabled(enabled);self.next_hit.setEnabled(enabled)
 
     def set_source(self,path,number=1,regions=None,scope=""):
         self.regions=regions or []
         self.scope.setText(scope)
         path=Path(path) if path else None
         if path is None or path.suffix.lower()!=".pdf":
-            self.path=None;self.scene.clear();self.region_items=[];self.asset.clear()
-            self.title.setText("PDF preview unavailable")
-            self.page.setEnabled(False);self.previous.setEnabled(False);self.next.setEnabled(False)
-            self.crop_btn.setEnabled(False)
-            self.message.setText("Choose a PDF source to browse its original pages.")
+            self._clear_source("Choose a PDF source to browse its original pages.")
             return
         try:
-            with document(path) as doc:
-                count=doc.page_count
             stat=path.stat()
             signature=(stat.st_size,stat.st_mtime_ns)
-            changed=self.path!=path or self._signature!=signature or self.page.value()!=number or not self.scene.items()
+            changed_source=self.path!=path or self._signature!=signature
+            if changed_source:
+                self._reset_search()
+                if self.path!=path:
+                    with QSignalBlocker(self.search):self.search.clear()
+            with document(path) as doc:
+                count=doc.page_count
+            number=min(max(1,number),count)
+            changed=changed_source or self.page.value()!=number or not self.scene.items()
             self._signature=signature
             self.path=path
             self.title.setText(path.name);self.title.setToolTip(str(path))
             with QSignalBlocker(self.page):
-                self.page.setRange(1,count);self.page.setValue(min(max(1,number),count))
+                self.page.setRange(1,count);self.page.setValue(number)
             self.pages.setText(f"/ {count}")
-            self.page.setEnabled(True)
+            self._enable_source_controls(True)
             if changed: self.render()
-            else: self.populate_assets()
+            else:self.populate_assets()
         except (ValueError,OSError,RuntimeError) as exc:
-            self.path=None;self.scene.clear();self.region_items=[];self.page.setEnabled(False)
-            self.previous.setEnabled(False);self.next.setEnabled(False);self.crop_btn.setEnabled(False)
-            self.message.setText(str(exc))
+            self._clear_source(str(exc))
+
+    def _clear_source(self,message):
+        self._reset_search()
+        self.path=None;self._signature=None;self._page_size=None;self._rotation=None
+        self.scene.clear();self.region_items=[];self.scene.setSceneRect(0,0,0,0)
+        self.current_crop=None
+        with QSignalBlocker(self.asset):
+            self.asset.clear();self.asset.addItem("Detected scientific regions",None)
+        self.title.setText("PDF preview unavailable");self.title.setToolTip("")
+        self.pages.setText("/ —")
+        self._enable_source_controls(False)
+        self.crop_btn.setEnabled(False)
+        self.message.setText(message)
+
+    def step_page(self,direction):
+        if not self.path:return False
+        before=self.page.value()
+        self.page.setValue(before+direction)
+        self.view.setFocus(Qt.OtherFocusReason)
+        return before!=self.page.value()
 
     def render(self,*_):
         if not self.path:return
+        if not self._source_unchanged():
+            self._clear_source("Source PDF changed. Reopen it before browsing.")
+            return
         try:
             import pymupdf as fitz
             with document(self.path) as doc:
                 page=doc[self.page.value()-1]
-                # Bound memory independently of the textbook's length.
-                scale=min(1100/page.rect.width,1600/page.rect.height,3)
+                # Higher-resolution reading view, still bounded to one page in memory.
+                scale=min(1800/page.rect.width,2400/page.rect.height,4)
+                self._native_zoom=min(1100/page.rect.width,1600/page.rect.height,3)/scale
                 p=page.get_pixmap(matrix=fitz.Matrix(scale,scale),annots=False)
                 self._page_size=(page.rect.width,page.rect.height)
+                self._rotation=page.rotation_matrix
                 image=QPixmap();image.loadFromData(p.tobytes("png"))
             self.scene.clear();self.region_items=[]
             self.pix=self.scene.addPixmap(image);self.scene.setSceneRect(self.pix.boundingRect())
             self.current_crop=None
-            self.previous.setEnabled(self.page.value()>1)
-            self.next.setEnabled(self.page.value()<self.page.maximum())
-            self.populate_assets();self.apply_zoom();self.highlight()
-            if not self.search.text().strip():
-                self.message.setText(f"Page {self.page.value()} · {image.width()} × {image.height()} px")
+            self._enable_source_controls(True)
+            self.populate_assets();self.apply_zoom()
+            self.message.setText(f"Page {self.page.value()} · {image.width()} × {image.height()} px")
+            self._update_search_status()
         except (OSError,ValueError,RuntimeError) as exc:
-            self.scene.clear();self.region_items=[];self.crop_btn.setEnabled(False)
-            self.message.setText(str(exc))
+            self._clear_source(str(exc))
 
     def populate_assets(self):
         with QSignalBlocker(self.asset):
@@ -177,28 +300,193 @@ class PDFViewer(QWidget):
             self.scene.removeItem(item)
         self.region_items=[]
 
-    def add_mark(self,rect,color):
-        if not self._page_size:return
+    def add_mark(self,rect,color,active=False):
+        if not self._page_size:return None
         sx=self.scene.sceneRect().width()/self._page_size[0]
         sy=self.scene.sceneRect().height()/self._page_size[1]
-        mark=self.scene.addRect(rect.x0*sx,rect.y0*sy,rect.width*sx,rect.height*sy,
-                                QPen(QColor(color),2),QBrush(QColor(10,170,150,55)))
+        pen=QPen(QColor(color),3 if active else 2)
+        pen.setCosmetic(True)
+        mark=self.scene.addRect(rect.x0*sx,rect.y0*sy,rect.width*sx,rect.height*sy,pen,
+                                QBrush(QColor(255,174,24,120 if active else 55)
+                                       if color in ("#e8ab30","#e77717") else QColor(10,170,150,55)))
         self.region_items.append(mark)
+        return mark
+
+    def _paint_crop(self):
+        if self.current_crop and self._rotation is not None:
+            import pymupdf as fitz
+            self.add_mark(fitz.Rect(self.current_crop["box"])*self._rotation,"#05b8a8")
 
     def highlight(self):
+        """Highlight search hits and the selected scientific crop on the displayed page."""
         self.clear_marks()
-        if not self.path or not self.scene.items():return
+        if not self.path or not self.scene.items():return None
+        active_mark=None
         try:
-            with document(self.path) as doc:
-                page=doc[self.page.value()-1]
-                query=self.search.text().strip()[:200]
-                hits=page.search_for(query)[:150] if query else []
-                for r in hits:self.add_mark(r*page.rotation_matrix,"#e8ab30")
-                if self.current_crop:
-                    import pymupdf as fitz
-                    self.add_mark(fitz.Rect(self.current_crop["box"])*page.rotation_matrix,"#05b8a8")
-                if query:self.message.setText(f"{len(hits)} match(es) on page {self.page.value()}")
-        except (ValueError,OSError,RuntimeError) as exc:self.message.setText(str(exc))
+            query=self.search.text().strip()
+            hits=[]
+            if query and self._search_complete and query==self._search_query:
+                hits=self._hits_by_page.get(self.page.value(),[])
+            elif query:
+                with document(self.path) as doc:
+                    page=doc[self.page.value()-1]
+                    hits=[(None,r*page.rotation_matrix) for r in page.search_for(query)[:150]]
+                if self._search_doc is None:
+                    self.search_status.setText(f"{len(hits)} highlight(s) on this page. Search for all pages.")
+            for index,rect in hits[:150]:
+                active=index is not None and index==self._active_result
+                mark=self.add_mark(rect,"#e77717" if active else "#e8ab30",active)
+                if active:active_mark=mark
+            if active_mark is None and self._active_result>=0 and self._search_complete:
+                number,rect=self._results[self._active_result]
+                if number==self.page.value():
+                    active_mark=self.add_mark(rect,"#e77717",True)
+            self._paint_crop()
+        except (ValueError,OSError,RuntimeError) as exc:self.search_status.setText(str(exc))
+        return active_mark
+
+    def focus_search(self):
+        if self.path:
+            self.search.setFocus(Qt.ShortcutFocusReason);self.search.selectAll()
+
+    def _close_scan(self):
+        self._search_timer.stop()
+        if self._search_doc is not None:
+            self._search_doc.close()
+            self._search_doc=None
+        self.search_btn.setText("Search")
+
+    def _reset_search(self):
+        self._close_scan()
+        self._search_query=None;self._search_complete=False;self._results=[]
+        self._hits_by_page={};self._active_result=-1;self._truncated=False
+        self.search_status.clear();self._enable_match_controls()
+
+    def _query_changed(self,*_):
+        self._reset_search()
+        self.clear_marks()
+        if self.path and self.scene.items():self._paint_crop()
+
+    def _source_unchanged(self):
+        try:
+            stat=self.path.stat()
+            return (stat.st_size,stat.st_mtime_ns)==self._signature
+        except (AttributeError,OSError):
+            return False
+
+    def find(self):
+        if not self.path:return
+        query=self.search.text().strip()
+        if self._search_doc is not None:
+            self._reset_search()
+            self.search_status.setText("Search stopped.")
+            return
+        if not query:
+            self._query_changed();self.search_status.setText("Enter text to search the PDF.")
+            return
+        if not self._source_unchanged():
+            self._query_changed()
+            self.search_status.setText("Source PDF changed. Reopen it before searching.")
+            return
+        if self._search_complete and query==self._search_query and self._results:
+            self.move_match(1)
+            return
+        self._reset_search()
+        try:
+            self._search_doc=document(self.path)
+            self._search_query=query
+            self._scan_anchor=self.page.value()
+            self._scan_page=0
+            self.search_btn.setText("Stop")
+            self.search_status.setText(f"Searching 0 / {self._search_doc.page_count} pages…")
+            self._search_timer.start()
+        except (ValueError,OSError,RuntimeError) as exc:
+            self._reset_search();self.search_status.setText(str(exc))
+
+    def _scan_search(self):
+        """Yield to Qt between small batches; never rasterize off-screen pages."""
+        if self._search_doc is None:return
+        import time
+        start=time.monotonic()
+        first_page=self._scan_page
+        try:
+            total=self._search_doc.page_count
+            while self._scan_page<total:
+                page=self._search_doc[self._scan_page]
+                number=self._scan_page+1
+                rects=page.search_for(self._search_query)
+                for rect in rects:
+                    if len(self._results)>=self.SEARCH_LIMIT:
+                        self._truncated=True;break
+                    rotated=rect*page.rotation_matrix
+                    self._hits_by_page.setdefault(number,[]).append((len(self._results),rotated))
+                    self._results.append((number,rotated))
+                self._scan_page+=1
+                if self._truncated or self._scan_page-first_page>=8 or time.monotonic()-start>=.025:
+                    break
+            self.search_status.setText(f"Searching {self._scan_page} / {total} pages…")
+            if self._scan_page<total and not self._truncated:return
+            if not self._source_unchanged():
+                self._reset_search();self.search_status.setText("Source PDF changed during search. Reopen it.")
+                return
+            self._close_scan();self._search_complete=True
+            self._enable_match_controls()
+            if self._results:
+                index=next((i for i,(number,_) in enumerate(self._results)
+                            if number>=self._scan_anchor),0)
+                self.show_match(index)
+            else:
+                self.highlight();self._update_search_status()
+        except (ValueError,OSError,RuntimeError) as exc:
+            self._reset_search();self.search_status.setText(str(exc))
+
+    def _update_search_status(self):
+        if not self._search_complete:return
+        if not self._results:
+            self.search_status.setText("No matches in this PDF. Image-only pages need OCR.")
+            return
+        total=f"{len(self._results):,}"+("+" if self._truncated else "")
+        number,_=self._results[self._active_result]
+        self.search_status.setText(f"Match {self._active_result+1:,} / {total} · page {number}" +
+                                   (" · refine search (limit reached)" if self._truncated else ""))
+
+    def show_match(self,index):
+        if not self._results:return
+        self._active_result=index%len(self._results)
+        number,_=self._results[self._active_result]
+        self.page.setValue(number)
+        mark=self.highlight()
+        self._update_search_status()
+        if mark:self.view.ensureVisible(mark,24,24)
+        self.view.setFocus(Qt.OtherFocusReason)
+
+    def move_match(self,direction):
+        if not self._search_complete or not self._results:
+            if self._search_doc is None:self.find()
+            return
+        if not self._source_unchanged():
+            self._query_changed();self.search_status.setText("Source PDF changed. Reopen it before searching.")
+            return
+        # If the reader has manually changed page, resume from the visible page.
+        number=self.page.value()
+        if self._active_result>=0 and self._results[self._active_result][0]==number:
+            index=self._active_result+direction
+        elif direction>0:
+            index=next((i for i,(p,_) in enumerate(self._results) if p>=number),0)
+        else:
+            index=next((i for i in range(len(self._results)-1,-1,-1)
+                        if self._results[i][0]<=number),len(self._results)-1)
+        self.show_match(index)
+
+    def hideEvent(self,event):
+        if self._search_doc is not None:
+            self._reset_search();self.search_status.setText("Search stopped.")
+        super().hideEvent(event)
+
+    def open_window(self):
+        if self.path:
+            open_pdf_preview(self,self.path,self.page.value(),self.regions,self.scope.text(),
+                             self.search.text(),self.zoom.currentIndex())
 
     def select_asset(self,*_):
         self.current_crop=self.asset.currentData()
@@ -232,12 +520,30 @@ class PDFViewer(QWidget):
             scale=max(.01,(self.view.viewport().width()-8)/rect.width())
             self.view.scale(scale,scale)
         else:
-            scale=(.75,1,1.25,1.5,2)[mode-2]
+            scale=(.75,1,1.25,1.5,2)[mode-2]*self._native_zoom
             self.view.scale(scale,scale)
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
         if self.zoom.currentIndex()<2:QTimer.singleShot(0,self.apply_zoom)
+
+
+def open_pdf_preview(parent,path,number=1,regions=None,scope="",query="",zoom=0):
+    """Open the same viewer in a regular resizable, natively maximizable dialog."""
+    preview=enable_dialog_maximize(QDialog(parent))
+    preview.setWindowTitle("Original PDF")
+    preview.resize(1000,800)
+    viewer=PDFViewer(preview,standalone=True)
+    QVBoxLayout(preview).addWidget(viewer)
+    viewer.set_source(path,number,regions,scope)
+    viewer.zoom.setCurrentIndex(zoom)
+    if query:viewer.search.setText(query);viewer.highlight()
+    viewer.view.setFocus(Qt.OtherFocusReason)
+    try:
+        return preview.exec()
+    finally:
+        viewer._close_scan()
+        preview.deleteLater()
 
 
 def checkpoint_states(project):
@@ -477,7 +783,9 @@ class ProfessionalWorkspace:
         def export_workspace():
             if self.set_mode("production"):
                 self.step_focus=6;self.refresh_steps()
-                if p.production and p.production.publish.isEnabled():p.production.publish.setFocus()
+                if p.production:
+                    control=p.production.publish if p.production.publish.isEnabled() else p.production.partial
+                    if control.isEnabled():control.setFocus()
                 return True
             return False
         def export_action(name):
@@ -500,7 +808,7 @@ class ProfessionalWorkspace:
             action="Review outline";callback=approval
         elif number==4:
             title="Generate slides by chapter"
-            detail="Your outline is approved. Choose a lecture, chapter or the whole course. Claude is the default; switch to OpenAI in AI provider if desired. Review the cost before clicking Review and run."
+            detail="Your outline is approved. Choose a lecture, chapter or the whole course. Claude is the default; switch to OpenAI if desired. Review the cost before running or resuming. Completed stages are saved automatically, including when you close and reopen."
             action="Open generation";callback=lambda:self.set_mode("production")
         elif number==5:
             title="Review your generated slides"
@@ -516,8 +824,16 @@ class ProfessionalWorkspace:
                 detail="All required production stages are complete. Export the course with its speaker notes and study materials. Review the export confirmation first."
                 action="Export course";callback=lambda:export_action("publish")
             else:
-                detail="Open the production workspace. Export course is available after all required lecture generation and review stages are complete. Video production becomes available after export."
-                action="Open export workspace";callback=export_workspace
+                available=any(state.get("results",{}).get("slides") for state in self.states.values())
+                if available:
+                    detail="Export available PowerPoint slides now, even when other lectures or agent stages are unfinished. You can close the app, reopen the saved project and resume missing stages. Final course export and video remain separate."
+                    if production and production.partial.isEnabled():
+                        action="Export available slides";callback=lambda:export_action("partial")
+                    else:
+                        action="Open export workspace";callback=export_workspace
+                else:
+                    detail="Generate at least one lecture's slides, then export available drafts without waiting for the entire course. Final course export and video require all stages to finish."
+                    action="Open export workspace";callback=export_workspace
         layout.addWidget(label(title,True))
         detail_label=label(detail);detail_label.setObjectName("WorkflowDetail")
         layout.addWidget(detail_label)

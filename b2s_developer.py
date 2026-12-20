@@ -9,8 +9,8 @@ import sys
 from zipfile import BadZipFile
 
 from PySide6.QtCore import Qt, QProcess
-from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import (QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+from PySide6.QtGui import QIcon, QTextCursor
+from PySide6.QtWidgets import (QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMenu,
                                QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout, QWidget)
 
 import b2s_colab as colab
@@ -78,7 +78,7 @@ class ColabDiagnostics(QDialog):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.resize(1080, 680)
         self.archive = getattr(studio, "last_colab_archive", None)
-        source = studio.data.get("source")
+        source = getattr(studio, "data", {}).get("source") or getattr(studio, "source", None)
         self.pdf = getattr(studio, "last_colab_pdf", None)
         if self.pdf is None and source and Path(source).suffix.lower() == ".pdf":
             self.pdf = Path(source)
@@ -217,19 +217,95 @@ class ColabDiagnostics(QDialog):
 
 
 class DeveloperWorkspace(ResearchWindow):
-    """Studio entry point; the original diagnostics remain available as a dock."""
+    """Default standalone desktop, with an optional parent for legacy callers."""
 
-    def __init__(self, studio):
-        diagnostics = ColabDiagnostics(studio)
-        source = diagnostics.pdf
-        workspace = studio.last_directory("research_output", Path.home() / "Book2Slides" / "Research")
+    def __init__(self, studio=None, *, source=None, workspace=None):
+        if studio is not None:
+            diagnostics = ColabDiagnostics(studio)
+            source = source or diagnostics.pdf
+            workspace = workspace or studio.last_directory(
+                "research_output", Path.home() / "Book2Slides" / "Research")
+        else:
+            diagnostics = ColabDiagnostics
+            from PySide6.QtCore import QSettings
+            settings = QSettings("Book2Slides", "Book2Slides")
+            previous = settings.value("directories/research_output", "", type=str)
+            workspace = workspace or (Path(previous) if previous and Path(previous).is_dir()
+                                      else Path.home() / "Book2Slides" / "Research")
         super().__init__(studio, source=source, workspace=workspace, diagnostics=diagnostics)
-        self.diagnostics = diagnostics
-        self.studio = studio
+        if studio is not None:
+            self.diagnostics = diagnostics
+        self.studio = studio if studio is not None else self
         # Preserve the previous diagnostic API for integrations and regression tests.
-        self.run_button = diagnostics.run_button
-        self.process = diagnostics.process
-        self.console = diagnostics.console
+        self.run_button = self.diagnostics.run_button
+        self.process = self.diagnostics.process
+        self.console = self.diagnostics.console
+        from b2s_gui import logo
+        self.setWindowIcon(QIcon(logo()))
+        if studio is None:
+            self.confirm_on_close=True
+            self.add_desktop_actions()
+
+    def add_desktop_actions(self):
+        from b2s_connection import OPENAI
+        from b2s_claude import KEY
+        opening = self.file_menu.actions()[0]
+        self.file_menu.insertAction(opening,
+            self.action(self.file_menu, "Choose textbook…", self.choose_course_source, toolbar=False))
+        self.file_menu.insertAction(opening,
+            self.action(self.file_menu, "Open textbook project…", self.open_course, toolbar=False))
+        self.recent_menu = QMenu("Recent textbook projects", self.file_menu)
+        self.file_menu.insertMenu(opening, self.recent_menu)
+        self.recent_menu.aboutToShow.connect(self.refresh_recent_courses)
+        self.file_menu.insertSeparator(opening)
+        settings = next(action.menu() for action in self.menuBar().actions()
+                        if action.text() == "&Settings")
+        settings.addSeparator()
+        settings.addAction("Claude API…", lambda: self.configure_api(KEY))
+        settings.addAction("OpenAI API…", lambda: self.configure_api(OPENAI))
+
+    def choose_course_source(self):
+        if self.course_panel.is_busy():
+            return
+        self.professional.set_mode("planning")
+        if self.professional.mode == "planning":
+            self.course_panel.choose_source()
+
+    def open_course(self):
+        if self.course_panel.is_busy():
+            return
+        self.professional.set_mode("planning")
+        if self.professional.mode == "planning":
+            self.course_panel.open_project()
+
+    def recent_courses(self):
+        paths = self.session_settings.value("textbook_projects/recent", [], type=list)
+        return [Path(path) for path in paths if isinstance(path, str) and path]
+
+    def remember_course(self, root):
+        root = Path(root).resolve()
+        recent = [root] + [path for path in self.recent_courses() if path != root]
+        self.session_settings.setValue("textbook_projects/recent", [str(path) for path in recent[:10]])
+
+    def refresh_recent_courses(self):
+        self.recent_menu.clear()
+        for root in self.recent_courses():
+            action = self.recent_menu.addAction(str(root).replace("&", "&&"))
+            action.setEnabled((root / "textbook.json").is_file())
+            action.triggered.connect(lambda checked=False, path=root: self.reopen_course(path))
+        if self.recent_menu.isEmpty():
+            self.recent_menu.addAction("No recent textbook projects").setEnabled(False)
+
+    def reopen_course(self, root):
+        panel = self.course_panel
+        if panel.is_busy() or not panel.saved_or_discard():
+            return
+        try:
+            self.professional.set_mode("planning")
+            if self.professional.mode == "planning":
+                panel.load(root)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            panel.problem(error)
 
     def closeEvent(self, event):
         super().closeEvent(event)
