@@ -6,11 +6,11 @@ from pathlib import Path
 import sys
 import time
 
-from PySide6.QtCore import Qt, QSize, QTimer, QProcess, QRectF
+from PySide6.QtCore import Qt, QSize, QTimer, QProcess, QRectF, Signal
 from PySide6.QtGui import QPixmap, QIcon, QPainter, QColor, QPen, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QListWidget,QListWidgetItem,
     QPlainTextEdit,QAbstractItemView,QTabWidget,QWidget,QComboBox,QSpinBox,
-    QCheckBox,QMessageBox,QPushButton,QSizePolicy)
+    QCheckBox,QMessageBox,QPushButton,QSizePolicy,QSplitter,QScrollArea,QHBoxLayout)
 import b2s_edit
 import b2s_claude as claude
 from b2s_gui import cloud_environment
@@ -36,6 +36,8 @@ class Canvas(QWidget):
         self.pix = QPixmap()
         self.regions = {}
         self.drag = None
+        self.arrange_drag=None
+        self.ghost=None
         self.setMinimumSize(250,160)
         self.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Expanding)
         self.setMouseTracking(True)
@@ -57,7 +59,16 @@ class Canvas(QWidget):
         p.translate(x,y)
         p.scale(s,s)
         p.drawPixmap(QRectF(0,0,960,540),self.pix,QRectF(self.pix.rect()))
-        if self.editor and "Figure" in self.regions and self.editor.tabs.currentIndex()==1:
+        boxes={k[8:]:v for k,v in self.regions.items() if k.startswith("Arrange ")}
+        if boxes:
+            p.setPen(QPen(QColor("#0d9892"),2,Qt.DashLine))
+            for key,b in boxes.items():
+                r=QRectF(*b)
+                p.drawRect(r)
+                p.fillRect(QRectF(r.right()-10,r.bottom()-10,20,20),QColor("#0d9892"))
+            if self.ghost:
+                p.setPen(QPen(QColor("#ce8d17"),3,Qt.DashLine)); p.drawRect(QRectF(*self.ghost))
+        elif self.editor and "Figure" in self.regions and self.editor.tabs.currentIndex()==1:
             rect = QRectF(*self.regions["Figure"])
             p.setPen(QPen(QColor("#00796f"),2,Qt.DashLine))
             p.drawRect(rect)
@@ -70,6 +81,9 @@ class Canvas(QWidget):
 
     def hit(self,event):
         x,y = self.point(event)
+        for key,rect in self.regions.items():
+            if key.startswith("Arrange ") and QRectF(*rect).adjusted(-6,-6,6,6).contains(x,y):
+                return key
         if self.editor and "science" in self.editor.session.current and 222<=y<=490 and 52<=x<=908:
             return "Science"
         for key in ("Title","Body","Equation","Formula","Figure"):
@@ -80,7 +94,12 @@ class Canvas(QWidget):
         if not self.editor or event.button()!=Qt.LeftButton:
             return
         key = self.hit(event)
-        if key in ("Title","Body"):
+        if key and key.startswith("Arrange "):
+            x,y=self.point(event); a,b,w,h=self.regions[key]
+            self.arrange_drag=(key[8:],x,y,(a,b,w,h),x>a+w-20 and y>b+h-20)
+            self.ghost=(a,b,w,h)
+            self.setCursor(Qt.SizeFDiagCursor if self.arrange_drag[-1] else Qt.ClosedHandCursor)
+        elif key in ("Title","Body"):
             self.editor.tabs.setCurrentIndex(0)
             field = self.editor.fields[key.lower()]
             field.setFocus()
@@ -99,12 +118,28 @@ class Canvas(QWidget):
                          x>l+w-15 and y>t+h-15)
             self.editor.end_group()
 
+    def mouseDoubleClickEvent(self,event):
+        if self.editor and event.button()==Qt.LeftButton:
+            key=self.hit(event)
+            if key and key.startswith("Arrange "):
+                self.arrange_drag=None;self.ghost=None;self.update()
+                name=key[8:]
+                if name in ("Title","Body"):
+                    self.editor.tabs.setCurrentIndex(0)
+                    field=self.editor.fields[name.lower()];field.setFocus();field.selectAll()
+                else:self.editor.tabs.setCurrentIndex(1)
+
     def mouseMoveEvent(self,event):
         if not self.editor:
             return
+        if self.arrange_drag:
+            key,u,v,(a,b,w,h),resize=self.arrange_drag
+            x,y=self.point(event)
+            self.ghost=(a,b,max(100,w+x-u),max(40,h+y-v)) if resize else (a+x-u,b+y-v,w,h)
+            self.update(); return
         if not self.drag:
             key = self.hit(event)
-            self.setCursor(Qt.OpenHandCursor if key=="Figure" else Qt.IBeamCursor if key else Qt.ArrowCursor)
+            self.setCursor(Qt.OpenHandCursor if key and (key=="Figure" or key.startswith("Arrange ")) else Qt.IBeamCursor if key else Qt.ArrowCursor)
             return
         x,y = self.point(event)
         u,v,(l,t,w,h),(a,b,fw,fh),scale,resize = self.drag
@@ -117,6 +152,11 @@ class Canvas(QWidget):
                 self.editor.ypos.setValue(round(100*(t-b+y-v)/(fh-h)))
 
     def mouseReleaseEvent(self,event):
+        if self.arrange_drag:
+            key=self.arrange_drag[0]; rect=self.ghost
+            self.arrange_drag=None; self.ghost=None
+            if rect and tuple(rect)!=tuple(self.regions.get("Arrange "+key,())): self.editor.move_element(key,rect)
+            self.update(); return
         if self.drag:
             self.drag = None
             self.editor.end_group()
@@ -189,8 +229,15 @@ class Presenter(QDialog):
 
 
 class Editor(QDialog):
-    def __init__(self,parent,board,index):
+    slide_changed=Signal(int)
+    def __init__(self,parent,board,index, *, embedded=False, on_save=None, on_close=None):
         super().__init__(parent)
+        self.host=parent
+        self.embedded=embedded
+        self.on_save=on_save
+        self.on_close=on_close
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
         self.setWindowTitle("Visual authoring studio")
         self.setObjectName("base")
         self.resize(1380,840)
@@ -198,7 +245,9 @@ class Editor(QDialog):
         QTabBar::tab {padding:10px 12px;color:#516c80;background:#eff3f7}
         QTabBar::tab:selected {color:#006e63;background:#dff5ef;font-weight:700}
         QListWidget::item {padding:8px}""")
-        self.original = board["slides"]
+        if embedded:
+            self.setStyleSheet("")
+        self.original = deepcopy(board["slides"])
         self.session = b2s_edit.Session(self.original,index)
         lesson,self.blocks,self.visuals = lesson_data(load(parent.root/"approved.json"),board["lesson"])
         self.lesson_title = lesson["title"]
@@ -218,13 +267,16 @@ class Editor(QDialog):
         self.pause.setSingleShot(True)
         self.pause.timeout.connect(self.end_group)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18,15,18,15)
-        layout.setSpacing(12)
+        layout.setContentsMargins(*((8,8,8,8) if embedded else (18,15,18,15)))
+        layout.setSpacing(7 if embedded else 12)
         top = box(layout,horizontal=True)
         top.addWidget(label("Visual studio","heading"))
         top.addWidget(label(lesson["title"][:51],"muted"),1)
         self.undo_btn = button("↶  Undo",lambda:self.undo(False))
         self.redo_btn = button("↷  Redo",lambda:self.undo(True))
+        self.arrange=QCheckBox("Arrange elements")
+        self.arrange.toggled.connect(self.toggle_arrange)
+        top.addWidget(self.arrange)
         top.addWidget(button("Cited visuals",self.cited,"main"))
         top.addWidget(button("Visual coverage",self.coverage,"main"))
         top.addWidget(self.undo_btn)
@@ -235,12 +287,15 @@ class Editor(QDialog):
         main = QVBoxLayout(self.workspace)
         main.setContentsMargins(0,0,0,0)
         body = box(main,horizontal=True,stretch=1,gap=12)
-        left = box(body,"card",pad=12,stretch=3,gap=7)
+        left = box(body,"card",pad=7 if embedded else 12,stretch=2 if embedded else 3,gap=7)
         self.heading = label("","eyebrow")
         left.addWidget(self.heading)
         left.addWidget(label("Drag to reorder","muted"))
         self.list = QListWidget()
-        self.list.setIconSize(QSize(96,54))
+        self.list.setIconSize(QSize(104,59))
+        if embedded:
+            self.list.setMinimumWidth(115)
+            self.list.setIconSize(QSize(96,54))
         self.list.setWordWrap(True)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setDragDropMode(QAbstractItemView.InternalMove)
@@ -263,13 +318,17 @@ class Editor(QDialog):
         row.addWidget(self.duration)
         self.fields = {"notes":QPlainTextEdit()}
         notes.addWidget(self.fields["notes"],1)
-        side = box(body,"card",pad=12,stretch=4,gap=10)
+        side = box(body,"card",pad=7 if embedded else 12,stretch=4,gap=7)
         side.addWidget(label("SLIDE INSPECTOR","eyebrow"))
         self.tabs = QTabWidget()
         side.addWidget(self.tabs,1)
         def tab(title):
             w = QWidget()
-            self.tabs.addTab(w,title)
+            if embedded and title!="Sources":
+                scroll=QScrollArea();scroll.setWidgetResizable(True)
+                scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                scroll.setWidget(w);self.tabs.addTab(scroll,title)
+            else:self.tabs.addTab(w,title)
             col = QVBoxLayout(w)
             col.setContentsMargins(3,14,3,5)
             return col
@@ -333,12 +392,36 @@ class Editor(QDialog):
             bar.addWidget(widget)
             widget.valueChanged.connect(lambda:self.change("position"))
         fig.addWidget(button("Crop figure…",self.crop))
-        fig.addWidget(label("Drag the figure within its frame. Drag the corner to resize.","muted",True))
+        self.figure_hint=label("Drag the figure within its frame. Drag the corner to resize.","muted",True)
+        fig.addWidget(self.figure_hint)
         visual.addWidget(self.fig)
         visual.addStretch()
         self.placement.currentIndexChanged.connect(lambda:self.change("position"))
         self.kind.currentIndexChanged.connect(self.choose_visual)
         self.expr.textChanged.connect(lambda:self.change("equation"))
+        appearance=tab("Style")
+        appearance.addWidget(label("Slide layout","section"))
+        self.layout_choice=QComboBox();appearance.addWidget(self.layout_choice)
+        self.layout_choice.currentIndexChanged.connect(self.change_style)
+        appearance.addWidget(label("Text family","section"))
+        self.font_choice=QComboBox()
+        for name,value in (("Automatic","auto"),("DejaVu Sans","sans"),("DejaVu Serif","serif")):
+            self.font_choice.addItem(name,value)
+        appearance.addWidget(self.font_choice);self.font_choice.currentIndexChanged.connect(self.change_style)
+        self.style_sizes={};self.style_colors={}
+        for key,title,lo,hi in (("title","Title",26,54),("body","Body",18,36)):
+            bar=box(appearance,horizontal=True,gap=4)
+            bar.addWidget(label(title+" max. size"),1)
+            size=QSpinBox();size.setRange(lo-1,hi);size.setSpecialValueText("Auto");size.setSuffix(" pt")
+            self.style_sizes[key]=size;bar.addWidget(size);size.valueChanged.connect(self.change_style)
+            color=QComboBox()
+            for name,value in (("Automatic",None),("Dark ink","102D42"),("Teal","006D69"),("Indigo","234CCC"),("White","FFFFFF"),("Warm gold","FFB858")):
+                color.addItem(name,value)
+            appearance.addWidget(label(title+" color"));appearance.addWidget(color)
+            self.style_colors[key]=color;color.currentIndexChanged.connect(self.change_style)
+        appearance.addWidget(button("Reset text properties",self.reset_style))
+        appearance.addWidget(label("Text fits automatically up to the selected sizes. Invalid contrast or overlap is rejected on save.","muted",True))
+        appearance.addStretch()
         sources = tab("Sources")
         sources.addWidget(label("Check passages used on this slide.","muted",True))
         self.citations = QListWidget()
@@ -353,7 +436,8 @@ class Editor(QDialog):
         self.citations.itemChanged.connect(lambda:self.change("sources"))
         sources.addWidget(self.citations,1)
         self.tabs.currentChanged.connect(lambda:self.canvas.update())
-        side.addWidget(label("AI REWRITE","eyebrow"))
+        self.rewrite_label=label("AI REWRITE","eyebrow")
+        side.addWidget(self.rewrite_label)
         self.action = QComboBox()
         self.action.addItems(list(b2s_edit.ACTIONS))
         side.addWidget(self.action)
@@ -361,13 +445,31 @@ class Editor(QDialog):
         side.addWidget(self.ai)
         self.ai_hint = label("","muted",True)
         side.addWidget(self.ai_hint)
+        if embedded:
+            for widget in (self.rewrite_label,self.action,self.ai,self.ai_hint):
+                widget.hide()
+        if embedded:
+            # Native handles give independent control over canvas, notes and inspector.
+            self.author_splitter=QSplitter(Qt.Horizontal)
+            for section in (left,middle,side):
+                widget=section.parentWidget()
+                body.removeWidget(widget);self.author_splitter.addWidget(widget)
+            body.addWidget(self.author_splitter,1)
+            self.author_splitter.setStretchFactor(1,1)
+            self.author_splitter.setSizes([155,650,290])
+            self.notes_splitter=QSplitter(Qt.Vertical)
+            middle.removeWidget(self.canvas)
+            panel=notes.parentWidget();middle.removeWidget(panel)
+            self.notes_splitter.addWidget(self.canvas);self.notes_splitter.addWidget(panel)
+            self.notes_splitter.setStretchFactor(0,3);self.notes_splitter.setStretchFactor(1,1)
+            self.notes_splitter.setSizes([500,220]);middle.addWidget(self.notes_splitter,1)
         bottom = box(layout,horizontal=True)
         self.status = label("","muted",True)
         bottom.addWidget(self.status,1)
         self.stop = button("Stop",self.cancel_job)
         self.stop.hide()
         bottom.addWidget(self.stop)
-        bottom.addWidget(button("Cancel",self.reject))
+        bottom.addWidget(button("Close editor" if embedded else "Cancel",self.reject))
         self.save_btn = button("Save and review",self.save,"main")
         bottom.addWidget(self.save_btn)
         for b in self.findChildren(QPushButton):
@@ -375,15 +477,17 @@ class Editor(QDialog):
         QShortcut(QKeySequence("Ctrl+Z"),self,activated=lambda:self.undo(False))
         QShortcut(QKeySequence("Ctrl+Shift+Z"),self,activated=lambda:self.undo(True))
         QShortcut(QKeySequence("Ctrl+Y"),self,activated=lambda:self.undo(True))
-        QShortcut(QKeySequence("Ctrl+S"),self,activated=self.save)
-        QShortcut(QKeySequence("F5"),self,activated=self.present)
+        if not embedded:
+            QShortcut(QKeySequence("Ctrl+S"),self,activated=self.save)
+            QShortcut(QKeySequence("F5"),self,activated=self.present)
         self.populate()
 
     def render(self,i,geometry=None,override=None):
         row = self.session.rows[i] if override is None else override
         entry = dict(title=row["title"] or "Title",body=row["body"] or "Slide text")
-        if "layout" in row:
-            entry["layout"] = row["layout"]
+        for key in ("layout","element_boxes","text_style"):
+            if key in row:
+                entry[key] = row[key]
         pages = sorted({self.blocks[k]["start"] for k in row["source_ids"]
                         if self.blocks[k]["file"].lower().endswith(".pdf")})
         if pages:
@@ -407,7 +511,9 @@ class Editor(QDialog):
 
     def thumbnail(self,i,pix):
         item = self.list.item(i)
-        item.setText(f'{i+1:02}   '+(self.session.rows[i]["title"] or "Untitled"))
+        name=self.session.rows[i]["title"] or "Untitled"
+        item.setText(f"{i+1:02}" if self.embedded else f"{i+1:02}   "+name)
+        item.setToolTip(f"{i+1:02} · {name}")
         item.setIcon(QIcon(pix.scaled(192,108,Qt.KeepAspectRatio,Qt.SmoothTransformation)) if not pix.isNull() else QIcon())
 
     def populate(self):
@@ -436,6 +542,9 @@ class Editor(QDialog):
         for key,field in self.fields.items():
             field.setPlainText(row[key])
         self.lock.setChecked(row["locked"])
+        self.arrange.setChecked("element_boxes" in row)
+        self.load_style(row)
+        self.arrange_controls(row)
         key = row["visual"]
         if self.kind.findData("science")>=0:
             self.kind.removeItem(self.kind.findData("science"))
@@ -463,6 +572,7 @@ class Editor(QDialog):
             item.setCheckState(Qt.Checked if item.data(Qt.UserRole) in row["source_ids"] else Qt.Unchecked)
         self.loading = False
         self.refresh()
+        self.slide_changed.emit(i)
 
     def moved(self,parent,first,last,target,dest):
         self.session.move(first,dest-int(dest>first))
@@ -524,13 +634,97 @@ class Editor(QDialog):
                 row["equation_edit"] = value
         self.timer.start(100)
 
+    def load_style(self,row):
+        self.layout_choice.clear();self.layout_choice.addItem("Automatic",None)
+        visual="science" if "science" in row else "equation" if ("equation_edit" in row or self.visuals.get(row.get("visual"),{}).get("equation")) else "figure" if row.get("visual") else None
+        layouts=(visual,"worked-example") if visual else ("title","concept","worked-example","recap")
+        for kind in layouts:self.layout_choice.addItem(kind.replace("-"," ").title(),kind)
+        self.layout_choice.setCurrentIndex(max(0,self.layout_choice.findData(row.get("layout"))))
+        style=row.get("text_style",{})
+        self.font_choice.setCurrentIndex(max(0,self.font_choice.findData(style.get("font","auto"))))
+        for key,w in self.style_sizes.items():
+            w.setValue(style.get(key+"_size",w.minimum()))
+        for key,w in self.style_colors.items():
+            w.setCurrentIndex(max(0,w.findData(style.get(key+"_color"))))
+
+    def change_style(self,*_):
+        if self.loading:return
+        row=self.session.current
+        self.session.remember()
+        style={}
+        if self.font_choice.currentData()!="auto":style["font"]=self.font_choice.currentData()
+        for key,w in self.style_sizes.items():
+            if w.value()!=w.minimum():style[key+"_size"]=w.value()
+        for key,w in self.style_colors.items():
+            if w.currentData():style[key+"_color"]=w.currentData()
+        if style:row["text_style"]=style
+        else:row.pop("text_style",None)
+        if self.layout_choice.currentData():row["layout"]=self.layout_choice.currentData()
+        else:row.pop("layout",None)
+        self.refresh()
+
+    def reset_style(self):
+        self.session.remember()
+        self.session.current.pop("text_style",None);self.session.current.pop("layout",None)
+        self.select(self.session.index)
+
+    def arrange_controls(self,row):
+        manual="element_boxes" in row
+        self.placement.setEnabled(not manual)
+        self.figure_hint.setText("Drag the visual frame or its resize handle; adjust the image within it with the controls above." if manual else "Drag the figure within its frame. Drag the corner to resize.")
+        self.layout_choice.setEnabled(not manual)
+
+    def toggle_arrange(self,enabled):
+        if self.loading:
+            return
+        row=self.session.current
+        if enabled:
+            from b2s_layout import manual_boxes
+            if row.get("science"):
+                from b2s_motion import SCENES
+                from b2s_story import STEPS
+                if row["science"]["kind"] in SCENES or row["science"]["kind"] in STEPS:
+                    self.loading=True; self.arrange.setChecked(False); self.loading=False
+                    self.status.setText("Animated sequences retain their automatic layout.")
+                    return
+            self.session.remember()
+            row["element_boxes"]=manual_boxes(bool(row.get("visual") or "science" in row or "equation_edit" in row))
+            try:
+                self.render(self.session.index)
+            except (ValueError,OSError) as exc:
+                self.session.undo(); self.select(self.session.index); self.status.setText(str(exc)); return
+        elif "element_boxes" in row:
+            self.session.remember()
+            row.pop("element_boxes")
+        self.arrange_controls(row)
+        self.refresh()
+
+    def move_element(self,key,rect):
+        row=self.session.current
+        if key not in row.get("element_boxes",{}):
+            return False
+        original=deepcopy(row["element_boxes"])
+        row["element_boxes"][key]=[round(v,1) for v in rect]
+        try:
+            self.render(self.session.index)
+        except (ValueError,OSError) as exc:
+            row["element_boxes"]=original
+            self.refresh(); self.status.setText(str(exc))
+            return False
+        changed=row["element_boxes"]
+        row["element_boxes"]=original
+        self.session.remember()
+        row["element_boxes"]=changed
+        self.refresh()
+        return True
+
     def choose_visual(self):
         if self.loading:
             return
         self.session.remember()
         row = self.session.current
         key = self.kind.currentData()
-        for k in ("figure_view","equation_edit","layout","science"):
+        for k in ("figure_view","equation_edit","layout","science","element_boxes"):
             row.pop(k,None)
         row["visual"] = None if key=="custom" else key
         if key=="custom":
@@ -556,6 +750,7 @@ class Editor(QDialog):
         dialog=Library(self)
         if dialog.exec() and dialog.use.isEnabled():
             self.session.remember()
+            dialog.edited.pop("element_boxes",None)
             self.session.rows[self.session.index]=dialog.edited
             self.select(self.session.index)
             self.tabs.setCurrentIndex(1)
@@ -566,7 +761,9 @@ class Editor(QDialog):
         dialog=Motion(self)
         if dialog.exec() and dialog.edited:
             self.session.remember()
+            dialog.edited.pop("element_boxes",None)
             self.session.rows[self.session.index]=dialog.edited
+            self.session.current.pop("element_boxes",None)
             self.populate()
         dialog.deleteLater()
 
@@ -575,6 +772,7 @@ class Editor(QDialog):
         dialog = Story(self)
         if dialog.exec() and dialog.edited:
             self.session.remember()
+            for row in dialog.edited:row.pop("element_boxes",None)
             self.session.rows[dialog.start:dialog.start+4] = dialog.edited
             self.populate()
         dialog.deleteLater()
@@ -585,6 +783,7 @@ class Editor(QDialog):
         if dialog.exec():
             self.session.remember()
             self.session.rows[self.session.index] = dialog.edited
+            self.session.current.pop("element_boxes",None)
             self.select(self.session.index)
         dialog.deleteLater()
 
@@ -646,14 +845,25 @@ class Editor(QDialog):
 
     def save(self):
         if not self.proc and self.validate():
-            self.accept()
+            if self.embedded:
+                try:
+                    self.on_save(deepcopy(self.session.rows))
+                except (ValueError,OSError,KeyError) as exc:
+                    self.status.setText(str(exc)); return
+                self.original=deepcopy(self.session.rows)
+                self.status.setText("Saved locally. Run the reviewer again if the slides changed.")
+            else:
+                self.accept()
 
     def reject(self):
         if self.session.rows!=self.original and QMessageBox.question(self,"Discard edits?",
                 "Discard all unsaved changes in this lecture?")!=QMessageBox.Yes:
             return
         self.cancel_job()
-        super().reject()
+        if self.embedded:
+            self.on_close()
+        else:
+            super().reject()
 
     def present(self):
         if not self.proc and self.validate():
@@ -664,6 +874,9 @@ class Editor(QDialog):
 
     def selected_text(self,key):
         if self.loading:
+            return
+        if self.embedded:
+            self.ai.setEnabled(False)
             return
         if key and self.fields[key].textCursor().hasSelection():
             self.active = key
@@ -700,7 +913,7 @@ class Editor(QDialog):
         self.status.setText("Preparing rewrite with "+self.job["model"]+"…")
         p = self.proc = QProcess(self)
         provider = claude.KEY if claude.active(self.job["model"]) else OPENAI
-        cloud_environment(p,self.parent(),provider if self.job.get("consent") else None)
+        cloud_environment(p,self.host,provider if self.job.get("consent") else None)
         def send():
             p.write(json.dumps(self.job).encode())
             p.closeWriteChannel()
@@ -759,7 +972,7 @@ class Editor(QDialog):
         buttons.addWidget(button("Send request" if cloud else "Apply rewrite",dialog.accept,"main"))
         if dialog.exec():
             if cloud:
-                if not self.parent().ensure_key(claude.KEY if claude.active(self.job["model"]) else OPENAI):
+                if not self.host.ensure_key(claude.KEY if claude.active(self.job["model"]) else OPENAI):
                     self.status.setText("Cancelled before sending.")
                     return
                 self.job["consent"] = result["code"]

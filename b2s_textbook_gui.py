@@ -88,7 +88,19 @@ class CoursePanel(QWidget):
         return {"source":str(self.project.source)}
 
     def design(self):
+        if self.project:
+            try:
+                from b2s_research_pipeline import read_json
+                values=read_json(self.root/"slide-design.json")
+                return Design(values["theme"],values["mode"],values.get("brand",""))
+            except (ValueError,OSError,KeyError):
+                pass
         return Design()
+
+    def set_design(self,design):
+        from b2s_research_pipeline import write_json
+        write_json(self.root/"slide-design.json",dict(theme=design.theme,mode=design.mode,brand=design.brand))
+
 
     def design_text(self):
         d=self.design()
@@ -148,6 +160,10 @@ class CoursePanel(QWidget):
         layout.addWidget(self.stop_btn)
         self.summary=label("No course open")
         layout.addWidget(self.summary)
+        self.search=QLineEdit()
+        self.search.setPlaceholderText("Search chapters, lectures, slides…")
+        self.search.textChanged.connect(self.filter_tree)
+        layout.addWidget(self.search)
         self.tree=QTreeWidget()
         self.tree.setHeaderLabels(["Chapter / lecture","Source"])
         self.tree.header().setStretchLastSection(False)
@@ -159,6 +175,17 @@ class CoursePanel(QWidget):
         self.memory=label("Memory monitoring")
         layout.addWidget(self.memory)
         return panel
+
+    def filter_tree(self,text):
+        text=text.casefold().strip()
+        def visit(item,matched=False):
+            own=matched or not text or text in item.text(0).casefold() or text in item.text(1).casefold()
+            children=[visit(item.child(i),own) for i in range(item.childCount())]
+            visible=own or any(children)
+            item.setHidden(not visible)
+            if text and any(children):item.setExpanded(True)
+            return visible
+        for i in range(self.tree.topLevelItemCount()):visit(self.tree.topLevelItem(i))
 
     def make_editor(self):
         layout=QVBoxLayout(self.editor)
@@ -191,7 +218,7 @@ class CoursePanel(QWidget):
         row=QHBoxLayout()
         self.save_btn=button("Save lecture",self.save_edit,True)
         self.split_btn=button("Split lecture…",lambda:self.repartition(False))
-        self.boundary_btn=button("Adjust next boundary…",lambda:self.repartition(True))
+        self.boundary_btn=button("Move boundary…",lambda:self.repartition(True))
         self.merge_btn=button("Merge next",self.merge)
         for w in (self.save_btn,self.split_btn,self.boundary_btn,self.merge_btn):
             row.addWidget(w)
@@ -200,7 +227,7 @@ class CoursePanel(QWidget):
         self.details.setReadOnly(True)
         layout.addWidget(self.details,1)
         row=QHBoxLayout()
-        self.inspect_btn=button("Inspect selected PDF pages",self.inspect_research)
+        self.inspect_btn=button("Inspect PDF pages",self.inspect_research)
         self.approve_btn=button("Approve outline",self.approve,True)
         self.production_btn=button("Open production",self.open_production,True)
         for w in (self.inspect_btn,self.approve_btn,self.production_btn):
@@ -364,6 +391,8 @@ class CoursePanel(QWidget):
         self.approved_now=bool(self.project and self.project.is_approved())
         if not self.project:
             self.controls()
+            professional=getattr(self.window,"professional",None)
+            if professional:professional.project_changed()
             return
         project=self.project
         stats=project.stats()
@@ -403,6 +432,8 @@ class CoursePanel(QWidget):
                 or self.minutes.value()!=self.project.targets[self.selected-1]["minutes"])
 
     def saved_or_discard(self):
+        professional=getattr(self.window,"professional",None)
+        if professional and not professional.can_leave():return False
         if not self.unsaved():
             return True
         ok=QMessageBox.question(self,"Unsaved lecture edits",
@@ -420,16 +451,30 @@ class CoursePanel(QWidget):
             self.tree.setCurrentItem(item.child(0))
             return
         if number:
-            if number!=self.selected and not self.saved_or_discard():
+            slide=item.data(0,Qt.UserRole+1)
+            if (number!=self.selected or (slide is not None and self.unsaved())) and not self.saved_or_discard():
                 self.tree.blockSignals(True)
                 self.tree.setCurrentItem(self.items[self.selected])
                 self.tree.blockSignals(False)
                 return
+            changed=self.selected!=int(number)
             self.selected=int(number)
-            self.show_lecture()
+            if changed:self.show_lecture()
             if self.production:
                 self.production.choose_lecture(self.selected)
             self.controls()
+            professional=getattr(self.window,"professional",None)
+            if professional:professional.lecture_selected(slide)
+
+    def select_from_production(self,number):
+        if number==self.selected or number not in self.items:return
+        if self.unsaved():return
+        self.selected=number
+        self.tree.blockSignals(True)
+        self.tree.setCurrentItem(self.items[number])
+        self.tree.blockSignals(False)
+        self.show_lecture()
+        self.controls()
 
     def show_lecture(self):
         if not self.project:
@@ -476,6 +521,8 @@ class CoursePanel(QWidget):
     def save_edit(self):
         if self.is_busy() or not self.project or not self.confirm_edit():
             return
+        professional=getattr(self.window,"professional",None)
+        if professional and not professional.can_leave():return
         lines=lambda w:[s.strip() for s in w.toPlainText().splitlines() if s.strip()]
         try:
             self.edited(self.project.edit(self.selected,self.title.text(),lines(self.objectives),
@@ -556,6 +603,8 @@ class CoursePanel(QWidget):
                 if item:
                     item.setText(0,f"{t.number:03}  {t.lesson['title']}  ·  {len(t.results)}/6")
         self.controls()
+        professional=getattr(self.window,"professional",None)
+        if professional:professional.project_changed()
 
     def inspect_research(self):
         if not self.project or self.is_busy() or not self.window.ready or self.window.busy:

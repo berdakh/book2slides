@@ -69,6 +69,11 @@ class PythonHighlight(QSyntaxHighlighter):
             fmt.setForeground(QColor(color))
             self.rules.append((QRegularExpression(pattern), fmt))
 
+    def set_theme(self,mode):
+        colors=("#6f249c","#925019","#006e76","#267729","#526575") if mode=="light" else ("#d4a6f7","#e6bd75","#75d7d1","#a5d496","#859cae")
+        for (_,fmt),color in zip(self.rules,colors):fmt.setForeground(QColor(color))
+        self.rehighlight()
+
     def highlightBlock(self, text):
         for regex, fmt in self.rules:
             matches = regex.globalMatch(text)
@@ -207,6 +212,8 @@ class ResearchWindow(QMainWindow):
         self.refresh_source()
         self.refresh_controls()
         self.start_kernel()
+        from b2s_professional import ProfessionalWorkspace
+        self.professional=ProfessionalWorkspace(self)
 
     def action(self, menu, title, slot, shortcut=None, needs_kernel=False, toolbar=True):
         item = QAction(title, self)
@@ -232,6 +239,10 @@ class ResearchWindow(QMainWindow):
         return dock
 
     def reset_layout(self):
+        if hasattr(self,"professional"):
+            self.restoreState(self.professional.default)
+            self.professional.set_mode(self.professional.mode,force=True)
+            return
         self.restoreState(self.default_layout)
         for dock in (self.pipeline_dock,self.course_dock,self.variables_dock,self.results_dock,self.console_dock):
             dock.setFloating(False)
@@ -240,6 +251,9 @@ class ResearchWindow(QMainWindow):
         self.course_dock.raise_()
 
     def workspace_changed(self, index):
+        if hasattr(self,"professional"):
+            self.professional.tab_changed(index)
+            return
         if self.workspace_tabs.currentWidget() is self.editors:
             for dock in (self.pipeline_dock,self.variables_dock,self.results_dock,self.console_dock):
                 dock.show()
@@ -284,6 +298,8 @@ print(preview_path)
         edit = editor_widget(contents)
         edit.setLineWrapMode(QPlainTextEdit.NoWrap)
         edit.highlighter = PythonHighlight(edit.document())
+        if getattr(self,"professional",None):
+            edit.highlighter.set_theme(str(self.professional.settings.value("theme","dark")))
         edit.document().setModified(False)
         self._file_paths[edit] = path
         self.editors.addTab(edit, title)

@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QProcess,QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QComboBox,QDoubleSpinBox,QLineEdit,QListWidget,
-                               QPlainTextEdit,QProgressBar,QMessageBox,QCheckBox)
+                               QPlainTextEdit,QProgressBar,QMessageBox,QCheckBox,QPushButton)
 from b2s_gui import label,box,button,cloud_environment
 import b2s_agents as a
 import b2s_batch as batch
@@ -91,9 +91,13 @@ class Production(QDialog):
         self.studio=button("Inspect in Agent Studio",self.inspect)
         bar.addWidget(self.studio)
         self.stages=[]
+        self.agent_role=None
+        self.single_stage=False
+        self.task=None
         grid=box(right,horizontal=True,gap=5)
         for role in a.ROLES:
-            status=label("","muted",True)
+            status=button(a.NAMES[role],lambda r=role:self.show_agent(r)) if embedded else label("","muted",True)
+            if embedded:status.setToolTip("Inspect "+a.NAMES[role]+" result and retry options")
             grid.addWidget(status,1)
             self.stages.append(status)
         self.details=QPlainTextEdit()
@@ -101,6 +105,12 @@ class Production(QDialog):
         if not embedded:
             self.details.setStyleSheet("background:#f4f8fa;border:0;padding:8px;font-size:14px")
         right.addWidget(self.details,1)
+        if embedded:
+            actions=box(right,horizontal=True,gap=6)
+            self.agent_summary=button("Lecture overview",self.show_overview)
+            self.retry_btn=button("Run / retry selected agent…",self.run_agent,"main")
+            actions.addWidget(self.agent_summary);actions.addWidget(self.retry_btn)
+            self.retry_btn.setEnabled(False)
         self.findings=label("","muted",True)
         right.addWidget(self.findings)
         bottom=box(layout,"card",pad=12,gap=8)
@@ -148,6 +158,8 @@ class Production(QDialog):
             return
         previous=self.selected
         self.selected=i+1
+        if self.embedded and not self.proc and hasattr(self.host,"select_from_production"):
+            self.host.select_from_production(self.selected)
         if self.embedded and not self.proc and (
                 self.scope.currentIndex()==0 or
                 self.scope.currentIndex()==1 and self.chapter_numbers[previous]!=self.chapter_numbers[self.selected]):
@@ -240,6 +252,8 @@ class Production(QDialog):
                 widget.setEnabled(idle)
             self.pause_btn.setVisible(not idle and bool(self.task))
             self.pause_btn.setEnabled(not self.pause_requested)
+            if hasattr(self,"retry_btn"):
+                self.retry_btn.setEnabled(idle and bool(self.agent_role) and all(r in self.course.teams[self.selected-1].results for r in a.DEPS.get(self.agent_role,())))
         self.run.setEnabled(idle and bool(self.estimates) and bool(self.course.pending(self.scope_numbers())))
         self.publish.setEnabled(idle and not self.course.pending())
         for b in (self.video,self.files):
@@ -255,8 +269,10 @@ class Production(QDialog):
         self.heading.setText(t.lesson["title"])
         for k,widget in zip(a.ROLES,self.stages):
             done=k in t.results
-            widget.setText(("✓ " if done else "○ ")+a.NAMES[k])
-            widget.setStyleSheet("background:#ddf5ee;color:#096659;padding:7px;border-radius:6px" if done else "background:#eff4f8;color:#455d73;padding:7px;border-radius:6px")
+            running=bool(self.proc and self.task and self.task[0].number==t.number and self.task[1]["role"]==k)
+            failed=bool(t.state.get("failed_"+k))
+            widget.setText(("▶ " if running else "! " if failed else "✓ " if done else "○ ")+a.NAMES[k].replace(" ","\n") if self.embedded else ("✓ " if done else "○ ")+a.NAMES[k])
+            widget.setStyleSheet("background:#2b465a;color:#e0edf8;padding:7px;border-radius:5px" if running else "background:#6a3d34;color:white;padding:7px;border-radius:5px" if failed else "background:#246b65;color:white;padding:7px;border-radius:5px" if done else "background:#e7edf3;color:#455d73;padding:7px;border-radius:5px")
         parts=["Objectives",*t.lesson["objectives"],"","Prerequisites",*(t.lesson["prerequisites"] or ["None specified"])]
         if self.embedded:
             parts.extend(["","Teaching targets",f"Slides: {t.brief['slides'] or 'Automatic'} · Minutes: {t.brief['minutes'] or 'Automatic'}"])
@@ -277,6 +293,57 @@ class Production(QDialog):
             parts.extend(["","Slides",*[f'{j:02}   {s["title"]}' for j,s in enumerate(slides,1)]])
         parts.extend(["","Remaining requests",*[f"{a.NAMES[r]}   ·   {e.model}   ·   {price.dollars(e.amount)}" for n,r,e in self.estimates or [] if n==t.number and r not in t.results]])
         self.details.setPlainText("\n".join(parts))
+        if self.embedded and self.agent_role:
+            self.show_agent(self.agent_role)
+
+    def show_overview(self):
+        self.agent_role=None
+        self.retry_btn.setEnabled(False)
+        self.select(self.selected-1)
+
+    def show_agent(self,role):
+        self.agent_role=role
+        team=self.course.teams[self.selected-1]
+        result=team.results.get(role)
+        error=team.state.get("failed_"+role)
+        missing=[a.NAMES[r] for r in a.DEPS[role] if r not in team.results]
+        stage="Running" if self.proc and self.task and self.task[0].number==team.number and self.task[1]["role"]==role else "Failed" if error else "Completed" if result is not None else "Pending"
+        rows=[a.NAMES[role]+" · "+stage,team.lesson["title"],""]
+        if missing:rows.append("Requires: "+", ".join(missing))
+        if error:rows.extend(["Last error:",str(error.get("reason","Unknown error")),""])
+        if result is not None:rows.extend(["Saved result",json.dumps(result,indent=2,ensure_ascii=False)])
+        if not missing:
+            try:rows.extend(["","Next call estimate: "+a.estimate(self.course.job(team,role,True)).describe()])
+            except (ValueError,KeyError,TypeError) as exc:rows.append(str(exc))
+        self.details.setPlainText("\n".join(rows))
+        self.retry_btn.setEnabled(not self.proc and not missing)
+
+    def run_agent(self):
+        if not self.embedded or not self.agent_role or self.proc:return
+        team=self.course.teams[self.selected-1];role=self.agent_role
+        try:
+            self.host.check_current()
+            team,job=self.course.prepare_call(team,role,self.limit.value())
+            estimate=a.estimate(job)
+            d=QDialog(self);d.setWindowTitle("Approve one agent request");d.resize(810,570)
+            layout=QVBoxLayout(d)
+            layout.addWidget(label(f"{a.NAMES[role]} · {estimate.describe()}","heading",True))
+            layout.addWidget(label("Only this agent will run. Its cited text and context are shown below. A changed result may invalidate dependent stages or a saved canvas; prior state is archived. The production budget applies.","muted",True))
+            preview=QPlainTextEdit(json.dumps(job["payload"],indent=2,ensure_ascii=False));preview.setReadOnly(True);layout.addWidget(preview,1)
+            row=box(layout,horizontal=True);row.addWidget(button("Cancel",d.reject));row.addStretch();row.addWidget(button("Approve one call",d.accept,"main"))
+            if not d.exec() or not self.host.ensure_key(a.provider(job["model"])):return
+            self.host.check_current()
+            team,confirmed=self.course.prepare_call(team,role,self.limit.value())
+            if confirmed["consent"]!=job["consent"]:raise ValueError("Request changed. Review the request again.")
+            from b2s_course import atomic
+            import uuid
+            atomic(team.folder/("retry-"+uuid.uuid4().hex+".json"),a.encode(team.state))
+            job["retry"]=True
+            self.course.reserve(team,job,self.limit.value())
+            self.active_scope=(team.number,);self.single_stage=True;self.pause_requested=False
+            self.status.setText("Running "+a.NAMES[role]+" for the selected lecture…")
+            self.start(job,(team,job))
+        except (ValueError,OSError,KeyError,TypeError) as exc:self.status.setText(str(exc))
 
     def inspect(self):
         from b2s_agent_gui import Studio
@@ -322,6 +389,7 @@ class Production(QDialog):
             if not self.host.ensure_key(key):
                 return
         self.active_scope=scope
+        self.single_stage=False
         self.pause_requested=False
         self.advance()
 
@@ -357,6 +425,7 @@ class Production(QDialog):
         self.task=task
         p=self.proc=QProcess(self)
         self.controls()
+        if self.embedded and task:self.select(task[0].number-1)
         cloud_environment(p,self.host,a.provider(task[1]["model"]) if task else None)
         self.output=b""
         def read():
@@ -384,8 +453,14 @@ class Production(QDialog):
                 reply=json.loads(self.output)
                 if task:
                     self.course.record(*task,reply)
-                    self.update_view()
-                    self.advance()
+                    if self.single_stage:
+                        self.single_stage=False
+                        self.active_scope=None
+                        self.refresh()
+                        self.status.setText("Selected agent completed. Review its result and remaining stages.")
+                    else:
+                        self.update_view()
+                        self.advance()
                 else:
                     if "error" in reply:
                         raise ValueError(reply["error"])
@@ -394,6 +469,9 @@ class Production(QDialog):
             except (ValueError,OSError,KeyError,TypeError,IndexError) as exc:
                 if task:
                     self.course.abandon(task[1])
+                self.single_stage=False
+                self.active_scope=None
+                self.pause_requested=False
                 self.refresh()
                 self.status.setText("Paused · "+str(exc)[:240]+" · Completed work is saved.")
         p.finished.connect(finish)
@@ -407,6 +485,7 @@ class Production(QDialog):
             p,self.proc=self.proc,None
             if self.task:
                 self.course.abandon(self.task[1])
+            self.single_stage=False
             p.kill()
             if p.waitForFinished(2000) or p.state()==QProcess.NotRunning:
                 p.deleteLater()

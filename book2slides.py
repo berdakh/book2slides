@@ -56,9 +56,9 @@ def export(source, dest, design=Design()):
     deck.slide_width, deck.slide_height = Inches(40 / 3), Inches(7.5)
     scripts, report = [], [f"Theme · {design.theme} / {design.mode}"]
     for i, row in enumerate(rows, 1):
-        if (not isinstance(row, dict) or set(row) - {"title","body","notes","figure","equation","layout","figure_view","caption","reference","citation","visual_kind","science"}
+        if (not isinstance(row, dict) or set(row) - {"title","body","notes","figure","equation","layout","figure_view","caption","reference","citation","visual_kind","science","element_boxes","text_style"}
                 or any(not isinstance(row.get(k), str) or not row[k].strip()
-                       for k in {"title","body","notes"} | (set(row)-{"figure_view","science"}))
+                       for k in {"title","body","notes"} | (set(row)-{"figure_view","science","element_boxes","text_style"}))
                 or ("figure" not in row and set(row) & {"figure_view","caption","reference","visual_kind"})
                 or row.get("visual_kind","Figure") not in ("Figure","Table","Equation")
                 or len(set(row) & {"science","figure","equation"})>1):
