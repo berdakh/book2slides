@@ -4,11 +4,12 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: ./install.sh [--no-launch] [--skip-apt] [--with-video] [--with-markdown]
+Usage: ./install.sh [--no-launch] [--skip-apt] [--with-video] [--with-markdown] [--with-launcher]
   --no-launch  Install and check the app without opening a desktop window.
   --skip-apt   Use existing Linux dependencies without running sudo or apt.
   --with-video Install standalone Kokoro narration and FFmpeg support.
   --with-markdown  Install Pandoc and Beamer/TeX dependencies (Quarto installed separately).
+  --with-launcher  Add Book2Slides to the Linux Applications menu.
   --help       Show this message.
 Set BOOK2SLIDES_PYTHON to choose a Python 3.10+ executable for a new environment.
 EOF
@@ -19,12 +20,14 @@ launch=yes
 apt=yes
 video=no
 markdown=no
+launcher=no
 for arg in "$@"; do
     case "$arg" in
         --no-launch) launch=no ;;
         --skip-apt) apt=no ;;
         --with-video) video=yes ;;
         --with-markdown) markdown=yes ;;
+        --with-launcher) launcher=yes ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; fail "Unknown option $arg" ;;
     esac
@@ -129,6 +132,41 @@ window = Studio()
 window.close()
 print("Book2Slides",version("book2slides"),"passed the desktop startup check.")
 PY
+if [[ $launcher == yes ]]; then
+    QT_QPA_PLATFORM=offscreen "$py" -I - "$envdir/bin/book2slides-desktop" <<'PY'
+import os
+from pathlib import Path
+import sys
+
+from PySide6.QtWidgets import QApplication
+from b2s_gui import logo
+
+def desktop_string(value):
+    return value.replace(chr(92), chr(92) * 2).replace(chr(10), r"\n").replace(chr(13), r"\r")
+
+def exec_argument(value):
+    value = "".join(chr(92) + c if c in '\"$' + chr(96) + chr(92) else c for c in value)
+    return desktop_string('"' + value.replace("%", "%%") + '"')
+
+data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+if not data.is_absolute():
+    data = Path.home() / ".local/share"
+entry = data / "applications" / "book2slides.desktop"
+icon = data / "book2slides" / "book2slides.png"
+for path in (entry, icon):
+    path.parent.mkdir(parents=True, exist_ok=True)
+app = QApplication([])
+if not logo().save(str(icon)):
+    raise SystemExit("Could not save the Book2Slides icon.")
+entry.write_text(
+    "[Desktop Entry]\nType=Application\nName=Book2Slides\n"
+    f"Exec={exec_argument(sys.argv[1])}\nIcon={desktop_string(str(icon))}\n"
+    "Terminal=false\nCategories=Education;\n",
+    encoding="utf-8",
+)
+print(f"Applications menu launcher installed: {entry}")
+PY
+fi
 printf 'Launch again with %q\n' "$envdir/bin/book2slides-desktop"
 if [[ "$launch" == yes && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
     exec "$envdir/bin/book2slides-desktop"
