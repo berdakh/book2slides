@@ -120,3 +120,46 @@ of explicit page separators matches the requested batch. The four preparation
 stages are written atomically to the job sidecar. The chapter pilot selects the
 next source heading boundary, capped at 20 pages, and never starts a paid call.
 
+
+## Future milestone — Overnight generation and morning review
+
+**Status:** Planned, not implemented or validated as a dedicated workflow.
+Prioritize after a successful real-textbook lecture pilot. Reuse Course
+production, its checkpoints, request previews, and spending ledger rather
+than introducing a second generation engine.
+
+- Offer a single guided **Overnight generation** launch from an approved
+  chapter or course outline. Preselect a configurable University Lecture
+  profile (75-minute target, professor-style narration, worked examples
+  and comprehension questions, visual-first slides). Preserve existing
+  project settings and allow each preference to be overridden.
+- Before starting, show the selected lecture scope, provider, model,
+  request data, estimated remaining cost, and project spending limit.
+  Require explicit authorization for paid requests. Explain that the
+  machine must remain awake and connected for processing; never silently
+  change providers or authorize additional spend.
+- Run approved lectures unattended using the existing saved agent
+  checkpoints and cost reservations. Save progress atomically, retry
+  transient failures within bounded limits, and pause for uncertain
+  charges or blocking validation errors instead of blindly repeating
+  potentially billed requests. Allow other independent lectures to
+  continue when safe; expose cancellation and resume.
+- Provide a **Morning review** summary of completed, incomplete, and
+  blocked lectures; actual versus estimated tracked spending; source
+  coverage, equation and figure warnings, layout and duration checks.
+  Link every finding to the relevant slide/source and prioritize blockers
+  over advisory findings. Let the author revise or regenerate only the
+  affected slides. Retain an overview of all slides for human review:
+  absence of automatic warnings is not evidence of factual correctness.
+- Keep generated decks as drafts until the author approves them. Do not
+  publish, upload, or generate paid narration automatically.
+
+**Acceptance criteria:** Run an offline multi-lecture fixture with mocked
+provider responses and injected timeouts, process interruption, invalid
+responses and exhausted budget. Confirm resumed work reuses saved results,
+no completed lecture is regenerated, uncertain charges remain visible,
+and draft status and previous approved outputs are preserved. Verify the
+morning summary accurately reflects the jobs and links to flagged
+material. Pilot one real lecture before scaling to a whole chapter or
+500-page book; measure active author review time separately from elapsed
+generation time and compare actual quality and cost against estimates.
