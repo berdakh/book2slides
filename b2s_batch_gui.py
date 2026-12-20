@@ -43,12 +43,14 @@ class Production(QDialog):
             top.addStretch()
         metrics=box(layout,horizontal=True)
         self.metrics=[]
+        metric_cards=[]
         for name in ("LECTURES","AGENTS COMPLETED","SCOPE CALLS REMAINING" if embedded else "CALLS REMAINING","SCOPE ESTIMATE" if embedded else "ESTIMATED REMAINING","PRODUCTION SPEND"):
             card=box(metrics,"card",pad=6 if embedded else 14,gap=5,stretch=1)
             card.addWidget(label(name,"eyebrow",embedded))
             value=label("","section")
             card.addWidget(value)
             self.metrics.append(value)
+            metric_cards.append(card.parentWidget())
         main=box(layout,horizontal=True,stretch=1)
         left=box(main,"card",pad=8 if embedded else 16,stretch=5)
         left.addWidget(label("APPROVED SEQUENCE","eyebrow"))
@@ -63,18 +65,20 @@ class Production(QDialog):
             left.addWidget(label("Generation scope","eyebrow"))
             left.addWidget(self.scope)
             self.regenerate_btn=button("Reset selected lecture…",self.regenerate_selected)
-            left.addWidget(self.regenerate_btn)
-        left.addWidget(label("MODEL FOR REMAINING CALLS","eyebrow"))
+        advanced = box(left, gap=8) if embedded else left
+        if embedded:
+            advanced.addWidget(self.regenerate_btn)
+        advanced.addWidget(label("Model and budget","section" if embedded else "eyebrow"))
         self.provider=QComboBox()
         self.provider.addItems(["Agent Studio settings","OpenAI","Claude"])
         self.model=QLineEdit()
         self.model.setPlaceholderText("Model ID")
-        left.addWidget(self.provider)
-        left.addWidget(self.model)
+        advanced.addWidget(self.provider)
+        advanced.addWidget(self.model)
         self.smart=QCheckBox("Use lower-cost models for planning and assessment")
-        left.addWidget(self.smart)
+        advanced.addWidget(self.smart)
         self.smart.toggled.connect(self.refresh)
-        row=box(left,horizontal=True)
+        row=box(advanced,horizontal=True)
         row.addWidget(label("Project production budget · USD","muted"),1)
         self.limit=QDoubleSpinBox()
         self.limit.setDecimals(3)
@@ -83,7 +87,7 @@ class Production(QDialog):
         self.limit.setValue(self.course.ledger.limit)
         self.limit.valueChanged.connect(self.course.ledger.set_limit)
         row.addWidget(self.limit)
-        left.addWidget(label("Budget persists across restarts; production only. Estimates and interrupted reservations may differ from provider bills.","muted",True))
+        advanced.addWidget(label("Budget persists across restarts; production only. Estimates and interrupted reservations may differ from provider bills.","muted",True))
         right=box(main,"card",stretch=8,pad=8 if embedded else 16)
         bar=box(right,horizontal=True)
         self.heading=label("","section",True)
@@ -113,6 +117,20 @@ class Production(QDialog):
             self.retry_btn.setEnabled(False)
         self.findings=label("","muted",True)
         right.addWidget(self.findings)
+        if embedded:
+            self.more_controls = QCheckBox("Show production tools")
+            self.more_controls.setToolTip("Show model routing, the budget, agent controls and detailed metrics.")
+            top.addWidget(self.more_controls)
+            secondary = [advanced.parentWidget(), self.studio, grid.parentWidget(),
+                         actions.parentWidget(), self.findings, *metric_cards[:2]]
+            def show_tools(visible):
+                for widget in secondary:
+                    widget.setVisible(visible)
+                if not visible:
+                    self.show_overview()
+            self.more_controls.toggled.connect(show_tools)
+            for widget in secondary:
+                widget.hide()
         bottom=box(layout,"card",pad=12,gap=8)
         self.status=label("Review the plan and cost before sending any requests.","muted",True)
         bottom.addWidget(self.status)
@@ -137,6 +155,9 @@ class Production(QDialog):
         actions.addStretch()
         for b in (self.run,self.publish,self.video):
             actions.addWidget(b)
+        if embedded:
+            self.run.setText("Review and run")
+            self.run.setToolTip("Review the estimated cost, then start or resume the selected scope.")
         self.list.currentRowChanged.connect(self.selection_changed)
         if embedded:
             self.scope.currentIndexChanged.connect(self.refresh)
@@ -251,6 +272,8 @@ class Production(QDialog):
             for widget in (self.list,self.scope,self.regenerate_btn):
                 widget.setEnabled(idle)
             self.pause_btn.setVisible(not idle and bool(self.task))
+            self.files.setVisible(bool(self.destination))
+            self.video.setVisible(bool(self.destination))
             self.pause_btn.setEnabled(not self.pause_requested)
             if hasattr(self,"retry_btn"):
                 self.retry_btn.setEnabled(idle and bool(self.agent_role) and all(r in self.course.teams[self.selected-1].results for r in a.DEPS.get(self.agent_role,())))
