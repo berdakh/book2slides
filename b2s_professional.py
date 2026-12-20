@@ -1,5 +1,6 @@
 """Professional workspace controller: shared course, local PDF viewer, deck editor and dashboard."""
 from __future__ import annotations
+import re
 
 from copy import deepcopy
 from pathlib import Path
@@ -336,20 +337,22 @@ class ProfessionalWorkspace:
         window.insertToolBar(window.toolbar,self.bar)
         window.insertToolBarBreak(window.toolbar)
         self.group=QActionGroup(window);self.group.setExclusive(True);self.actions={}
+        tools = window.menuBar().addMenu("&Tools")
+        window.workspace_tabs.tabBar().hide()
         for mode,title in (("planning","Course planning"),("authoring","Slide authoring"),("markdown","Markdown studio"),("research","Research IDE"),("production","AI production")):
-            a=self.bar.addAction(title);a.setCheckable(True);self.group.addAction(a);self.actions[mode]=a
+            menu = tools if mode in ("markdown", "research") else self.bar
+            a=menu.addAction(title);a.setCheckable(True);self.group.addAction(a);self.actions[mode]=a
             a.triggered.connect(lambda checked=False,m=mode:self.set_mode(m))
         self.bar.addSeparator()
         self.bar.addAction("Source PDF",lambda:self.toggle(self.pdf_dock))
-        self.bar.addAction("Overview",lambda:self.toggle(self.dashboard_dock))
-        self.bar.addAction("Save",self.save)
-        self.bar.addAction("Focus canvas",self.focus)
+        tools.addAction("Save",self.save)
+        tools.addAction("Focus canvas",self.focus)
         options=window.menuBar().addMenu("&Settings")
         theme=options.addMenu("Interface theme")
         theme.addAction("Dark",lambda:self.theme("dark"))
         theme.addAction("Light",lambda:self.theme("light"))
         font=options.addMenu("Interface font")
-        for n in (11,12,13,14,15):
+        for n in (12, 14, 15, 16, 18):
             font.addAction(f"{n} px",lambda n=n:self.font(n))
         options.addAction("Slide design…",self.choose_design)
         # Existing research keyboard controls remain, but are mode-specific.
@@ -431,6 +434,8 @@ class ProfessionalWorkspace:
             # Keep the established research docks and offer adjustable planning/authoring views.
             for dock in (w.pipeline_dock,w.course_dock,w.variables_dock,w.results_dock,w.console_dock,self.pdf_dock,self.dashboard_dock):
                 dock.hide()
+            if w.diagnostics_dock is not None:
+                w.diagnostics_dock.hide()
             w.toolbar.setVisible(mode=="research")
             if mode=="research":
                 for dock in (w.pipeline_dock,w.variables_dock,w.results_dock,w.console_dock):dock.show()
@@ -449,8 +454,6 @@ class ProfessionalWorkspace:
                 w.resizeDocks([w.course_dock],[253],Qt.Horizontal)
                 self.sync_pdf()
             else:
-                w.course_dock.show();w.course_dock.raise_();self.dashboard_dock.show();self.dashboard_dock.raise_()
-                w.resizeDocks([w.course_dock,self.dashboard_dock],[245,280],Qt.Horizontal)
                 self.update_dashboard()
             self.actions[mode].setChecked(True)
         finally:self.switching=False
@@ -594,15 +597,17 @@ class ProfessionalWorkspace:
         from b2s_research_gui import STYLE
         mode="light" if mode=="light" else "dark"
         self.settings.setValue("theme",mode)
-        size=int(self.settings.value("font",12))
+        size=int(self.settings.value("interface_font",15))
         css=LIGHT if mode=="light" else STYLE+DARK_EXTRAS
-        self.w.setStyleSheet(css.replace("font-size: 12px",f"font-size:{size}px").replace("font-size:12px",f"font-size:{size}px"))
+        sizes = {11: size-1, 12: size, 15: size+2, 16: size+4}
+        self.w.setStyleSheet(re.sub(r"font-size:\s*(11|12|15|16)px",
+                                    lambda match: f"font-size:{sizes[int(match[1])]}px", css))
         self.markdown.highlighter.set_theme(mode)
         for i in range(self.w.editors.count()):
             self.w.editors.widget(i).highlighter.set_theme(mode)
 
     def font(self,n):
-        self.settings.setValue("font",n);self.theme(str(self.settings.value("theme","dark")))
+        self.settings.setValue("interface_font",n);self.theme(str(self.settings.value("theme","dark")))
 
     def choose_design(self):
         if not self.panel.project or self.panel.is_busy():return
