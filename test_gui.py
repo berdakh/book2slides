@@ -11,6 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 if importlib.util.find_spec("PySide6"):
     import b2s_gui as gui
+    from _legacy_wizard_fixture import Studio as HistoricalStudio
     from PySide6.QtCore import QSettings, QTimer
     from PySide6.QtWidgets import QApplication, QCheckBox, QPlainTextEdit
 else:
@@ -25,7 +26,7 @@ class DesktopTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.settings_path = str(Path(temp.name) / "settings.ini")
-        self.w = gui.Studio(session_settings=QSettings(self.settings_path, QSettings.IniFormat))
+        self.w = HistoricalStudio(session_settings=QSettings(self.settings_path, QSettings.IniFormat))
         self.w.problem = lambda text:self.errors.append(str(text))
         self.w.parent_dir = Path(temp.name)
         self.w.resize(1024,720)
@@ -238,7 +239,7 @@ class DesktopTests(unittest.TestCase):
         project = w.root / "project.b2s"
         w.session_settings.sync()
 
-        reopened = gui.Studio(session_settings=QSettings(self.settings_path, QSettings.IniFormat))
+        reopened = HistoricalStudio(session_settings=QSettings(self.settings_path, QSettings.IniFormat))
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.parent_dir, location)
         self.assertEqual(reopened.last_directory("source"), source.resolve().parent)

@@ -12,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 import json
 import re
+import shutil
 import sys
 import tempfile
 import uuid
@@ -66,7 +67,7 @@ class TextbookProject:
             raise ValueError("Unsupported textbook studio project.")
         self.source = Path(self.manifest["source"])
         self.outline = read_json(self.root / "outline.json")
-        if self.outline["model"] != "offline-book" or self.outline["status"] != "draft":
+        if (self.outline["model"] != "offline-book" and not self.manifest.get("legacy_origin")) or self.outline["status"] != "draft":
             raise ValueError("Expected a Book mode draft.")
         self.blocks = [Block(**item) for item in self.outline["sources"]]
         self.index = {b.id: b for b in self.blocks}
@@ -356,6 +357,152 @@ class TextbookProject:
         return compress_pages(b.start for b in blocks)
 
 
+
+class LegacyProject:
+    """Read-only access to retired wizard projects; never open the old GUI."""
+
+    def __init__(self, path):
+        self.path = Path(path).expanduser().resolve(strict=True)
+        if self.path.name != "project.b2s" or not self.path.is_file():
+            raise ValueError("Choose a saved project.b2s file.")
+        self.root = self.path.parent
+        self.data = read_json(self.path)
+        if (not isinstance(self.data, dict) or type(self.data.get("stage")) is not int
+                or not 1 <= self.data["stage"] <= 4 or not isinstance(self.data.get("source"), str)):
+            raise ValueError("Unsupported legacy project manifest. Existing files are unchanged.")
+        source = Path(self.data["source"]).expanduser()
+        self.source = (self.root / source).resolve() if not source.is_absolute() else source.resolve()
+
+    def artifacts(self):
+        """Only list ordinary saved data; do not traverse symlinks or run anything."""
+        accepted = {".json", ".b2s", ".pptx", ".pdf", ".md", ".markdown", ".txt", ".tex",
+                    ".html", ".png", ".jpg", ".svg", ".mp4", ".srt", ".vtt", ".wav", ".csv"}
+        for entry in sorted(self.root.iterdir()):
+            if entry.is_symlink():
+                continue
+            if entry.is_file() and entry.suffix.lower() in accepted:
+                yield entry
+            elif entry.is_dir() and entry.name in ("course", "agents", "production", "videos", "revisions"):
+                import os
+                for folder, dirs, files in os.walk(entry, followlinks=False):
+                    dirs[:] = sorted(d for d in dirs if not (Path(folder)/d).is_symlink())
+                    for name in sorted(files):
+                        path = Path(folder)/name
+                        if not path.is_symlink() and path.is_file() and path.suffix.lower() in accepted:
+                            yield path
+
+    def can_copy(self):
+        return (self.source.exists() and (self.root/"outline.json").is_file()
+                and not (self.root/"outline.json").is_symlink())
+
+    def editable_copy(self, workspace, notify=lambda _: None):
+        """Create a new compatible textbook project; the original is read only.
+
+        Retain the exact approved revision and agent team data if possible.
+        Direct-draft exports remain in the original project; they are NOT agents.
+        Import refuses incompatible scopes and interrupted production receipts.
+        """
+        if not self.can_copy():
+            raise ValueError("The original source and saved outline are required for an editable copy.")
+        workspace = Path(workspace).expanduser().resolve()
+        if workspace.is_relative_to(self.root):
+            raise ValueError("Choose an output folder outside the original project.")
+        notify("Verifying the saved outline and original source locally…")
+        old = read_json(self.root/"outline.json")
+        if old.get("status") != "draft":
+            raise ValueError("Expected the original draft outline.")
+        blocks = scoped(self.source, old["section"])
+        serial = [asdict(b) for b in blocks]
+        if serial != old["sources"] or plan.digest(serial) != old["source_hash"]:
+            raise ValueError("The original source or its assets changed. Saved files remain available.")
+        draft = deepcopy(old)
+        draft.setdefault("studio_targets", [dict(TARGET) for _ in draft["lessons"]])
+        lessons = canonical_lessons(draft)
+        # Validate exact order and chapter membership BEFORE the validation helper
+        # can restore missing source IDs or make other changes to a draft.
+        keys = dict(zip([b.id for b in blocks], book.chapter_keys(blocks)))
+        if [k for lesson in lessons for k in lesson["source_ids"]] != list(keys):
+            raise ValueError("This older outline has different passage ordering. View the archived results instead.")
+        if any(len({keys[k][0] for k in l["source_ids"]}) != 1 for l in lessons):
+            raise ValueError("This older outline crosses chapter boundaries. View the archived results instead.")
+        draft["lessons"] = plan.validate({"lessons":lessons}, blocks, old["wpm"], draft=True)
+        approved = None
+        approved_path = self.root/"approved.json"
+        if self.data["stage"] >= 2:
+            from b2s_draft import approved as verify
+            if approved_path.is_symlink():
+                raise ValueError("Resolve the approved outline before copying.")
+            approved = verify(self.source, approved_path)
+            if (canonical_lessons(approved) != canonical_lessons(draft)
+                    or approved["audience"] != draft["audience"]
+                    or approved["section"] != draft["section"]
+                    or approved["wpm"] != draft["wpm"]):
+                raise ValueError("The saved approval does not match the older outline. Original project preserved.")
+        is_pdf = self.source.suffix.lower() == ".pdf"
+        pages = sorted({b.start for b in blocks if b.kind=="PDFPage"}) if is_pdf else []
+        pdf_hash = fingerprint(self.source) if is_pdf else None
+        manifest = dict(schema=1,source=str(self.source),pdf_sha256=pdf_hash,pages=pages,
+                        research="",legacy_origin=str(self.path))
+        workspace.mkdir(parents=True, exist_ok=True)
+        root = Path(tempfile.mkdtemp(prefix=".textbook-import-working-", dir=workspace))
+        final = workspace/("textbook-import-"+uuid.uuid4().hex)
+        try:
+            notify("Creating a separate editable course; original files will not change…")
+            write_json(root/"textbook.json",manifest)
+            write_json(root/"outline.json",draft)
+            if approved:
+                # Keep approval bytes/revision exactly, so completed six-agent work
+                # can be reused without inventing completion or requesting again.
+                shutil.copyfile(approved_path,root/"approved.json")
+                (root/"revisions").mkdir()
+                shutil.copyfile(root/"approved.json",root/"revisions"/("approved-"+approved["revision"]+".json"))
+                write_json(root/"approval.json",dict(draft=plan.digest(draft),revision=approved["revision"]))
+                self.copy_agent_state(root, approved["revision"])
+            project = TextbookProject(root)
+            if approved and project.approved(True) != approved:
+                raise ValueError("Imported approval did not match the original.")
+            root.rename(final)
+            return TextbookProject(final)
+        except BaseException:
+            if root.is_dir():shutil.rmtree(root)
+            raise
+
+    def copy_agent_state(self, root, revision):
+        from b2s_course import checksum
+        original = self.root/"agents"/revision
+        production = self.root/"production"/revision
+        receipts = production/"responses"
+        if any(p.is_symlink() for p in (original.parent,original,production.parent,production,receipts)):
+            raise ValueError("Symlinked checkpoints cannot be copied safely.")
+        if receipts.is_dir() and any(receipts.iterdir()):
+            raise ValueError("Unprocessed production receipts exist. Keep this original project for recovery.")
+        if original.exists():
+            # Check stable bytes and exclude symlinks before copying. The old
+            # Book2Slides instance must be closed before choosing editable copy.
+            records = list(original.rglob("*"))
+            if not original.is_dir() or any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in records):
+                raise ValueError("Unsupported checkpoint files; the original remains intact.")
+            before = {p.relative_to(original): checksum(p) for p in records if p.is_file()}
+            target = root/"agents"/revision
+            shutil.copytree(original,target)
+            if (before != {p.relative_to(original): checksum(p) for p in original.rglob("*") if p.is_file()}
+                    or before != {p.relative_to(target): checksum(p) for p in target.rglob("*") if p.is_file()}):
+                raise ValueError("The original checkpoints changed during copying. Close other Book2Slides windows and try again.")
+        # Preserve the budget and current model preference, not stale workers,
+        # receipts (which may contain absolute paths), or publication manifests.
+        for name in ("production-budget.sqlite3","production-provider.json","slide-design.json"):
+            source=self.root/name
+            if source.is_symlink():
+                raise ValueError("Symlinked project settings cannot be copied safely.")
+            if source.is_file():
+                if name.endswith(".sqlite3") and any(source.with_name(name+s).exists() for s in ("-wal","-shm","-journal")):
+                    raise ValueError("Close other Book2Slides windows before copying the budget.")
+                before=checksum(source)
+                shutil.copyfile(source,root/name)
+                if checksum(source)!=before or checksum(root/name)!=before:
+                    raise ValueError("Saved settings changed during copying. Original preserved.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="task", required=True)
@@ -365,6 +512,9 @@ def main(argv=None):
     create.add_argument("--pages", default="all")
     create.add_argument("--audience", default="University students")
     create.add_argument("--research")
+    legacy = sub.add_parser("import-legacy")
+    legacy.add_argument("manifest")
+    legacy.add_argument("workspace")
     for command in ("approve", "verify"):
         sub.add_parser(command).add_argument("root")
     args = parser.parse_args(argv)
@@ -372,6 +522,8 @@ def main(argv=None):
         if args.task == "create":
             project = TextbookProject.create(args.source, args.workspace, args.pages,
                                              args.audience, args.research, progress)
+        elif args.task == "import-legacy":
+            project = LegacyProject(args.manifest).editable_copy(args.workspace, progress)
         else:
             project = TextbookProject(args.root)
             if args.task == "approve":

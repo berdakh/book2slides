@@ -64,6 +64,7 @@ try:
     from PySide6.QtWidgets import QApplication
     from PySide6.QtCore import QTimer
     from PySide6.QtTest import QTest
+    from shiboken6 import isValid
 except ImportError:
     gui=None
 
@@ -96,8 +97,9 @@ elif sys.argv[1]=='clear':
 """)
             tool.chmod(0o700)
             def launch():
-                w=gui.Studio()
-                self.addCleanup(w.close)
+                w=gui.create_desktop_window()
+                w.confirm_on_close=False
+                self.addCleanup(lambda: w.close() if isValid(w) else None)
                 w.restore_keys()
                 self.wait(lambda:not w.loading_keys)
                 return w

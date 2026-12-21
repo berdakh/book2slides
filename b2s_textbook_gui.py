@@ -7,18 +7,20 @@ from pathlib import Path
 import sys
 import time
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, QUrl, Qt
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-    QFormLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+    QFormLayout, QHeaderView, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from b2s_textbook import TextbookProject, compress_pages
+from b2s_textbook import LegacyProject, TextbookProject, compress_pages
 from b2s_theme import Design, THEMES
 
 
 def label(text="", heading=False):
-    w=QLabel(text)
+    w=QLabel()
+    w.setTextFormat(Qt.PlainText)
+    w.setText(text)
     w.setWordWrap(True)
     if heading:
         w.setObjectName("heading")
@@ -61,6 +63,69 @@ def memory_mib(pids):
         except (OSError, ValueError):
             continue
     return total/1024 if total else None
+
+
+
+class LegacyProjectDialog(QDialog):
+    """Inspect saved old-format project data inside the Developer Workspace."""
+    def __init__(self, parent, project):
+        super().__init__(parent)
+        enable_dialog_maximize(self)
+        self.project=project
+        self.setWindowTitle("Saved Book2Slides project")
+        self.resize(900,620)
+        layout=QVBoxLayout(self)
+        layout.addWidget(label(str(project.data.get("name") or project.root.name), True))
+        stages={1:"Outline saved",2:"Approved outline",3:"Generated / review",4:"Exported"}
+        layout.addWidget(label(stages[project.data["stage"]]+" · Original project is read-only"))
+        layout.addWidget(label("Original source: "+str(project.source)+
+                               ("" if project.source.exists() else " (unavailable; saved files still accessible)")))
+        layout.addWidget(label("Open with the Developer Workspace. Saved slides, notes, approvals and exports remain in the original folder. Create an editable copy only for a compatible outline; the original is never changed."))
+        row=QHBoxLayout()
+        self.files=QListWidget()
+        self.preview=QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.paths=list(project.artifacts())
+        for path in self.paths:self.files.addItem(str(path.relative_to(project.root)))
+        self.files.currentRowChanged.connect(self.select)
+        row.addWidget(self.files,2);row.addWidget(self.preview,3)
+        layout.addLayout(row,1)
+        controls=QHBoxLayout()
+        controls.addWidget(button("Open original folder",lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(project.root)))))
+        self.open_file=button("Open saved PDF / PPTX",self.open_selected)
+        controls.addWidget(self.open_file)
+        controls.addStretch()
+        self.copy=button("Create editable copy…",self.accept,True)
+        self.copy.setEnabled(project.can_copy())
+        self.copy.setToolTip("Copy compatible outline and six-agent checkpoints into a new project; older direct-draft slides remain in the original. Close other Book2Slides instances first.")
+        controls.addWidget(self.copy)
+        controls.addWidget(button("Close",self.reject))
+        layout.addLayout(controls)
+        self.files.setCurrentRow(0)
+        self.select(self.files.currentRow())
+
+    def select(self,index):
+        path=self.paths[index] if 0<=index<len(self.paths) else None
+        self.open_file.setEnabled(bool(path and path.suffix.lower() in (".pdf",".pptx")))
+        if not path:return
+        # Never render saved HTML or follow external paths/scripts automatically.
+        if path.suffix.lower() in (".json",".b2s",".md",".markdown",".txt",".tex",".csv",".srt",".vtt"):
+            try:
+                if path.is_symlink() or not path.resolve().is_relative_to(self.project.root):
+                    raise ValueError("File path changed.")
+                with path.open("rb") as stream:data=stream.read(131073)
+                self.preview.setPlainText(data[:131072].decode("utf-8",errors="replace")+
+                                          ("\n\n[Preview limited to 128 KB]" if len(data)>131072 else ""))
+            except (OSError,ValueError) as exc:self.preview.setPlainText(str(exc))
+        else:self.preview.setPlainText(str(path.relative_to(self.project.root))+"\n\nSaved file. Open the original folder or select a PDF / PPTX.")
+
+    def open_selected(self):
+        i=self.files.currentRow()
+        if 0<=i<len(self.paths):
+            path=self.paths[i]
+            if (path.suffix.lower() in (".pdf",".pptx") and not path.is_symlink()
+                    and path.is_file() and path.resolve().is_relative_to(self.project.root)):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
 
 class CoursePanel(QWidget):
@@ -309,15 +374,36 @@ class CoursePanel(QWidget):
             self.refresh()
 
     def open_project(self):
-        if not self.saved_or_discard():
+        if self.is_busy():
             return
-        path,_=QFileDialog.getOpenFileName(self,"Open textbook course",str(self.window.workspace),
-                                            "Textbook studio (textbook.json)")
+        path,_=QFileDialog.getOpenFileName(self,"Open Book2Slides project",str(self.window.workspace),
+                                            "Book2Slides projects (textbook.json project.b2s)")
         if path:
-            try:
-                self.load(Path(path).parent)
-            except (ValueError,OSError,KeyError,TypeError) as error:
-                self.problem(error)
+            self.open_project_path(Path(path))
+
+    def open_project_path(self,path):
+        """Route both file formats into the one workspace, never a second wizard."""
+        if self.is_busy() or not self.saved_or_discard():
+            return
+        path=Path(path)
+        try:
+            if path.name=="textbook.json":
+                self.load(path.parent)
+            elif path.name=="project.b2s":
+                legacy=LegacyProject(path)
+                if hasattr(self.window,"remember_legacy_project"):
+                    self.window.remember_legacy_project(legacy.path)
+                dialog=LegacyProjectDialog(self,legacy)
+                if dialog.exec():
+                    output=QFileDialog.getExistingDirectory(self,"Choose a separate editable-copy folder",str(self.window.workspace))
+                    if output and QMessageBox.question(self,"Create editable copy",
+                            "Close any other Book2Slides instances first. Create a separate course using the saved compatible outline and any matching six-agent checkpoints? Older direct-draft slides and exports stay in the original folder and will not count as completed agents.")==QMessageBox.Yes:
+                        self.start_worker(["import-legacy",str(legacy.path),output],
+                                          "Opened editable copy; original project preserved.",self.load)
+            else:
+                raise ValueError("Choose textbook.json or project.b2s.")
+        except (ValueError,OSError,KeyError,TypeError,RuntimeError) as error:
+            self.problem(error)
 
     def build(self):
         if not self.source or self.is_busy() or not self.saved_or_discard():

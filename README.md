@@ -8,7 +8,7 @@ The standard `book2slides-desktop` launcher (including the Linux installer and
 the Windows launcher) now opens directly into the Developer Workspace, with
 **Step 1 · Import** through **Step 6 · Export** in one window. Use the Course
 navigator to choose a textbook, choose an output folder, and open or resume a
-`textbook.json` project. **File → Recent textbook projects** remembers these
+`textbook.json` project. **File → Recent projects** remembers these
 projects. In Step 4 or Step 6, **Export available slides…** snapshots any
 saved slide drafts as separate lecture and (in Book mode) chapter PowerPoints,
 even while other lectures or agent stages are unfinished. Missing narration,
@@ -36,19 +36,25 @@ is enabled by default.
 as before; choose the provider in Step 4. The Research IDE, Markdown studio,
 math OCR and Colab ZIP diagnostics remain available in Tools / View.
 
-For a project created in the old five-step wizard (`project.b2s`), or its
-specialized Colab preparation, Ollama and offline sample workflows, explicitly
-launch the compatibility interface:
+The Developer Workspace is the **only installed desktop GUI**. Old launcher
+arguments no longer open the retired wizard. Open either project format via
+**File → Open project…** or **Recent projects**.
 
-```bash
-.venv/bin/book2slides-desktop --legacy-wizard
-# or: python -m b2s_gui --legacy-wizard
-```
+- Existing `textbook.json` projects open in place with their saved revisions,
+  exports and agent checkpoints.
+- Older `project.b2s` projects open a read-only saved-project inspector. You can
+  view saved outlines and drafts and open existing PDF/PPTX files without changing
+  the original project. **Create editable copy…** validates the original source
+  and compatible lecture scope, then creates a separate textbook directory. It
+  retains an unchanged approval revision and matching six-agent checkpoints
+  (and their budget) when available. Incompatible outlines, modified sources,
+  symlinked state or interrupted worker receipts are not silently migrated.
+  Prior direct-draft slides and exports remain in the original project, rather
+  than being marked as six-agent completion. Close other Book2Slides instances
+  before creating a copy.
 
-No existing project is rewritten or migrated by changing the launcher. The
-legacy walkthroughs below refer to this compatibility interface. For current
-navigation, PDF search, shortcuts and the six-step workflow, see the
-[Developer Workspace guide](docs/research-workspace.md).
+Historical descriptions of the previous interface below document earlier releases;
+for current workflow and shortcuts see the [Developer Workspace guide](docs/research-workspace.md).
 
 ## Book2Slides 3.0 — textbook-scale production
 
@@ -527,25 +533,27 @@ python3 -m venv .venv
 
 If you already have a working virtual environment, use that Python and skip creating another environment. Start the installed app again with `.venv/bin/book2slides-desktop`. After pulling changes, repeat the pip install command before relaunching.
 
-### Try it without an API key (compatibility wizard)
+### Try it without an API key
 
-Launch with `book2slides-desktop --legacy-wizard` for this older sample walkthrough.
+Use Step 1 to import `examples/course.md` or a PDF of your choice. Build and review
+the outline locally (Steps 2–3), then open Step 4 to preview generation scope and
+costs. No cloud request is sent without approval. For local sample drafting and
+export, use the existing CLI sample workflow or the Research IDE; saved textbook
+projects can be reopened and resumed directly.
 
-1. Click **Markdown sample**, leave **Entire source** selected and use the local outline. Choose a parent folder or keep the default under ~/Book2Slides.
-2. Click **Create outline**. Select a lecture to edit its title, objectives and prerequisites. Use the arrows to change order. Click **Approve outline**.
-3. Select **Offline sample** and click **Generate slides**. The example uses prepared scripts. Changing the objectives does not rewrite fixture text.
-4. Choose slides in the left column. **Sources** shows passages and flags. **Edit slide** changes text and narration or locks the slide against regeneration. Offline regeneration restores the original sample slide. Check the rendered preview and duration before export.
-5. Click **Approve & export**. Select a lecture to open its PowerPoint, script or quality report. **Open export folder** shows the numbered SlideStudio queue. Use **Video production** to run SlideStudio locally.
 
-Each new outline gets its own project folder. Reopen **project.b2s** with **Open project**. Keep the original sources and local assets in place and open only trusted projects. Once generation has created checkpoints, start a new project for a different outline or model. **Stop** interrupts the active worker. Reopen the saved project to resume using completed drafts.
+### Use your own material
 
-### Use your own material (compatibility wizard)
+Choose a PDF, Markdown, LaTeX or text textbook from Step 1. Set the source
+scope, build and approve the outline in Steps 2–3, then open Step 4 to choose
+Claude or OpenAI and review estimated requests. Use the Research IDE for
+local PDF processing and the Markdown Studio for local Markdown exports.
+No key is stored in the project. LibreOffice and Poppler provide local previews.
 
-Drop a PDF, Markdown or LaTeX file onto Import or select **Browse files**. Choose a section or the whole chapter. Local outline generation follows headings. Use Ollama locally, choose Claude, or select OpenAI with a compatible model and a key from **OpenAI API** or the `OPENAI_API_KEY` environment variable. The app presents a separate request preview before each cloud operation. Review all selections carefully before sending. No key is stored in the project. LibreOffice and Poppler provide rendered previews. Without those tools, review shows a text fallback.
 
 ### Desktop verification
 
-Run `QT_QPA_PLATFORM=offscreen python -m unittest -v test_gui` in the desktop environment. The Qt tests exercise a real two-lecture sample, note editing, locks, ordered export, project reopening, cancellation and a mocked cloud confirmation. Tests used the offscreen Qt platform on Debian Linux. A physical Pop!_OS desktop, application associations and live model responses still need verification.
+Run `QT_QPA_PLATFORM=offscreen python -m unittest -v test_desktop_entry test_legacy_project test_professional test_intermediate_export` in the desktop environment. These tests cover the single GUI, project reopening, old-format preservation, PDF controls, checkpoint recovery and intermediate export. Historical compatibility tests use a non-installed test fixture. Tests used the offscreen Qt platform on Debian Linux. A physical Pop!_OS desktop, application associations and live model responses still need verification.
 
 ## Build a course from a chapter
 
