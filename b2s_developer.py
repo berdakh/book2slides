@@ -253,8 +253,8 @@ class DeveloperWorkspace(ResearchWindow):
         self.file_menu.insertAction(opening,
             self.action(self.file_menu, "Choose textbook…", self.choose_course_source, toolbar=False))
         self.file_menu.insertAction(opening,
-            self.action(self.file_menu, "Open textbook project…", self.open_course, toolbar=False))
-        self.recent_menu = QMenu("Recent textbook projects", self.file_menu)
+            self.action(self.file_menu, "Open project…", self.open_course, toolbar=False))
+        self.recent_menu = QMenu("Recent projects", self.file_menu)
         self.file_menu.insertMenu(opening, self.recent_menu)
         self.recent_menu.aboutToShow.connect(self.refresh_recent_courses)
         self.file_menu.insertSeparator(opening)
@@ -287,14 +287,30 @@ class DeveloperWorkspace(ResearchWindow):
         recent = [root] + [path for path in self.recent_courses() if path != root]
         self.session_settings.setValue("textbook_projects/recent", [str(path) for path in recent[:10]])
 
+    def recent_legacy_projects(self):
+        paths=self.session_settings.value("projects/recent",[],type=list)
+        return list(dict.fromkeys(Path(p) for p in paths if isinstance(p,str) and Path(p).name=="project.b2s"))
+
+    def remember_legacy_project(self,path):
+        path=Path(path).resolve()
+        items=[path]+[p for p in self.recent_legacy_projects() if p!=path]
+        self.session_settings.setValue("projects/recent",[str(p) for p in items[:10]])
+
     def refresh_recent_courses(self):
         self.recent_menu.clear()
         for root in self.recent_courses():
             action = self.recent_menu.addAction(str(root).replace("&", "&&"))
             action.setEnabled((root / "textbook.json").is_file())
             action.triggered.connect(lambda checked=False, path=root: self.reopen_course(path))
+        legacy=self.recent_legacy_projects()
+        if legacy and not self.recent_menu.isEmpty():
+            self.recent_menu.addSeparator()
+        for path in legacy:
+            action=self.recent_menu.addAction(str(path.parent).replace("&","&&")+" (older project)")
+            action.setEnabled(path.is_file())
+            action.triggered.connect(lambda checked=False, project=path:self.course_panel.open_project_path(project))
         if self.recent_menu.isEmpty():
-            self.recent_menu.addAction("No recent textbook projects").setEnabled(False)
+            self.recent_menu.addAction("No recent projects").setEnabled(False)
 
     def reopen_course(self, root):
         panel = self.course_panel

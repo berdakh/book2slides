@@ -10,7 +10,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QSettings, QTimer
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from b2s_gui import Studio, create_desktop_window
+    import b2s_gui
+    from b2s_gui import create_desktop_window
     from b2s_developer import DeveloperWorkspace
     from b2s_connection import PROVIDERS, OPENAI
     from b2s_claude import KEY
@@ -49,8 +50,8 @@ class DesktopEntryTests(unittest.TestCase):
         return w
 
     def test_default_is_single_workspace_with_all_six_steps(self):
-        with patch("b2s_gui.Studio", side_effect=AssertionError("Old wizard instantiated")):
-            w = self.launch()
+        self.assertFalse(hasattr(b2s_gui,"Studio"))
+        w = self.launch()
         self.assertIsInstance(w, DeveloperWorkspace)
         self.assertIsNone(w.parentWidget())
         self.assertEqual(w.professional.recommended_step(), 1)
@@ -101,12 +102,11 @@ class DesktopEntryTests(unittest.TestCase):
         self.assertEqual(w.course_panel.project.root, project.root)
         self.assertEqual(hashes(), before)
 
-    def test_legacy_factory_available_only_on_explicit_request(self):
+    def test_stale_legacy_option_still_opens_only_developer_workspace(self):
         w = self.launch(legacy=True)
-        self.assertIsInstance(w, Studio)
-        self.assertEqual(w.stage, 0)
-        self.assertFalse(any(isinstance(child, DeveloperWorkspace)
-                             for child in w.findChildren(DeveloperWorkspace)))
+        self.assertIsInstance(w, DeveloperWorkspace)
+        self.assertEqual(list(w.professional.steps), [1,2,3,4,5,6])
+        self.assertFalse(hasattr(b2s_gui,"Studio"))
 
 
 if __name__ == "__main__":

@@ -1,11 +1,17 @@
 # Book2Slides Developer Workspace
 
-The installed desktop launcher now opens this workspace directly. Step 1 begins
-with the course navigator; no separate five-step wizard is opened.
-Open existing `textbook.json` courses with File → Open textbook project or
-File → Recent textbook projects. Set saved Claude/OpenAI credentials in Settings.
-Older `project.b2s` projects and wizard-specific features are still available
-via `book2slides-desktop --legacy-wizard`, without conversion or deletion.
+The installed desktop launcher opens only the Developer Workspace. Step 1 begins
+with the course navigator; the previous five-step wizard is no longer installed.
+Open existing `textbook.json` courses with **File → Open project…** or
+**File → Recent projects**. Set saved Claude/OpenAI credentials in Settings.
+Older `project.b2s` manifests open in the same workspace as read-only saved
+projects. Inspect their saved artifacts or create a separate editable copy when
+their source and lecture scope still validate. A matching approved revision and
+six-agent checkpoints are preserved in the copy; prior direct-course drafts and
+exports remain in the original project and are not claimed as agent completion.
+The original is never converted, deleted or overwritten. If a copy cannot be
+validated, the original remains accessible. Close other instances before copying.
+Old shortcut flags are accepted silently but cannot launch the former wizard.
 The original ZIP diagnostic dialog is retained as a dock (View → Colab ZIP diagnostics)
 and its command-line interface is unchanged:
 

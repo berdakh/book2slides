@@ -1094,7 +1094,10 @@ def main():
         window.workspace_tabs.setCurrentWidget(window.editors)
         window.pipeline_dock.raise_()
     if args.course:
-        window.course_panel.load(args.course)
+        path=args.course
+        if path.is_dir():
+            path=path/("textbook.json" if (path/"textbook.json").is_file() else "project.b2s")
+        window.course_panel.open_project_path(path)
     window.show()
     window.restore_keys()
     return app.exec()
