@@ -25,17 +25,29 @@ class Book:
     def publisher(self):
         return "OpenStax (Rice University)" if self.pdf else "Book2Slides original sample"
 
+    @property
+    def license_page(self):
+        return self.page.replace("/details/books/", "/books/") + "/pages/preface" if self.page else ""
+
+    @property
+    def license_notice(self):
+        if not self.pdf:
+            return "Original scientific example with plots, text and equations."
+        return ("Current publisher license: CC BY-NC-SA 4.0 — attribution, noncommercial use, "
+                "and share-alike. Check the downloaded edition and individual image credits. "
+                "OpenStax also states that ingestion into generative AI requires prior written permission.")
+
 
 BOOKS = (
     Book("signal-analysis", "Signal Analysis — mini textbook", "Engineering / signal processing"),
     Book("calculus-volume-1", "Calculus Volume 1", "Mathematics",
          PUBLISHER + "calculus-volume-1", ASSETS + "calculus-volume-1_-_WEB.pdf"),
     Book("introductory-statistics-2e", "Introductory Statistics 2e", "Statistics",
-         PUBLISHER + "introductory-statistics-2e", ASSETS + "Introductory_Statistics_2e_-_WEB.pdf"),
+         PUBLISHER + "introductory-statistics-2e", ASSETS + "introductory-statistics-2e_-_WEB.pdf"),
     Book("university-physics-volume-1", "University Physics Volume 1", "Physics",
-         PUBLISHER + "university-physics-volume-1", ASSETS + "University_Physics_Volume_1_-_WEB.pdf"),
+         PUBLISHER + "university-physics-volume-1", ASSETS + "university-physics-volume-1_-_WEB.pdf"),
     Book("introduction-to-computer-science", "Introduction to Computer Science", "Computer science",
-         PUBLISHER + "introduction-to-computer-science", ASSETS + "Introduction_To_Computer_Science_-_WEB.pdf"),
+         PUBLISHER + "introduction-computer-science", ASSETS + "Introduction_To_Computer_Science_-_WEB.pdf"),
 )
 
 
@@ -56,7 +68,8 @@ def check_pdf(path):
 
 def official_url(url):
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname != "assets.openstax.org" or parts.username or parts.password:
+    if (parts.scheme != "https" or parts.hostname != "assets.openstax.org"
+            or parts.port not in (None, 443) or parts.username or parts.password):
         raise ValueError("The download must remain on the official OpenStax asset host.")
     return url
 
