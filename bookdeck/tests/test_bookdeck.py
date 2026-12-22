@@ -244,7 +244,7 @@ def test_api_request(book, tmp_path, monkeypatch):
                       dict(type="content_block_start", index=0, content_block=dict(type="text", text="")),
                       dict(type="content_block_delta", index=0, delta=dict(type="text_delta", text=text)),
                       dict(type="content_block_stop", index=0),
-                      dict(type="message_delta", delta=dict(stop_reason=stop[0], stop_sequence=None), usage=dict(output_tokens=100)),
+                      dict(type="message_delta", delta=dict(stop_reason=stop.pop(0) if len(stop) > 1 else stop[0], stop_sequence=None), usage=dict(output_tokens=100)),
                       dict(type="message_stop")]
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
@@ -267,7 +267,16 @@ def test_api_request(book, tmp_path, monkeypatch):
         content = seen[0]["messages"][0]["content"]
         assert content[1]["source"]["media_type"] == "application/pdf" and content[-1]["text"] == "Write"
         assert seen[0]["output_config"]["format"]["type"] == "json_schema" and "thinking" not in seen[0]
-        stop[0] = "max_tokens"
+        # An answer that never fits the schema is asked for again, at last without enforcement, and every try is counted.
+        failed = "schema_enforcement_failed"
+        del seen[:]
+        stop[:] = [failed, "end_turn"]
+        assert model.ask(tmp_path, "Write", [book], Deck)[1] == pytest.approx(.012) and len(seen) == 2
+        del seen[:]
+        stop[:] = [failed, failed, "end_turn"]
+        assert len(model.ask(tmp_path, "Write", [book], Deck)[0]["slides"]) == 3 and "format" not in seen[2]["output_config"]
+        assert seen[2]["output_config"]["effort"] == "medium" and '"slides"' in seen[2]["messages"][0]["content"][-1]["text"]
+        stop[:] = ["max_tokens"]
         with pytest.raises(ValueError, match="max_tokens"):
             model.ask(tmp_path, "Write", [book], Deck)
     finally:

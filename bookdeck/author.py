@@ -224,13 +224,37 @@ class Api:
             if path.suffix not in (".json", ".md"):
                 content.append(dict(type="text", text=path.name))
             content.append(self.block(path))
-        content.append(dict(type="text", text=prompt))
-        schema = self.sdk.transform_schema(shape)
+        schema, spent = self.sdk.transform_schema(shape), 0
+        # Now and then an answer never fits the schema and the API gives up. Asking again usually works. The last try goes without
+        # the API's enforcement, because the answer is validated here anyway.
+        for attempt in range(3):
+            loose = attempt == 2
+            words = prompt+(f"\n\nAnswer with one JSON object that follows this JSON schema, and nothing else:\n{json.dumps(schema)}" if loose else "")
+            message, cost = self.send([*content, dict(type="text", text=words)], None if loose else schema)
+            spent += cost
+            if message.stop_reason != "schema_enforcement_failed":
+                break
+            print("  The answer did not fit the required format. Asking again...")
+        if message.stop_reason == "max_tokens":
+            raise ValueError("The answer was too long (max_tokens). Try a shorter section, fewer slides or fewer minutes.")
+        if message.stop_reason == "refusal":
+            raise ValueError("Claude declined this request. Try another model, or Claude Code under Settings > AI connection.")
+        if message.stop_reason != "end_turn":
+            raise ValueError(f"The model stopped early ({message.stop_reason}). Try again, or use another model.")
+        text = next((b.text for b in reversed(message.content) if b.type == "text"), "")
+        try:
+            return json.loads(text[text.find("{"):text.rfind("}")+1]), spent
+        except ValueError:
+            raise ValueError("The model's answer was not in the required format. Try again, or use another model.") from None
+
+    def send(self, content, schema):
+        """One streamed request: the message and its cost."""
+        output = dict(effort=self.effort, **(dict(format=dict(type="json_schema", schema=schema)) if schema else {}))
         try:
             # On a safety false positive the API retries with a fallback model inside the same call.
             with self.client.beta.messages.stream(
-                    model=self.model, max_tokens=64000, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-                    output_config=dict(effort=self.effort, format=dict(type="json_schema", schema=schema)),
+                    model=self.model, max_tokens=128000, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+                    output_config=output,
                     messages=[dict(role="user", content=content)]) as stream:
                 message = stream.get_final_message()
         except TypeError as exc:
@@ -243,12 +267,9 @@ class Api:
             raise ValueError(f"The API returned an error ({exc.status_code}): {exc.message}") from exc
         except self.sdk.APIConnectionError as exc:
             raise ValueError("Could not reach the API. Check the network connection.") from exc
-        if message.stop_reason != "end_turn":
-            raise ValueError(f"The model stopped early ({message.stop_reason}). Try a shorter section or fewer minutes.")
-        text = "".join(b.text for b in message.content if b.type == "text")
         into, out = self.RATES.get(self.model, (0, 0))
         usage = message.usage
-        return json.loads(text), (usage.input_tokens*into+usage.output_tokens*out)/1e6
+        return message, (usage.input_tokens*into+usage.output_tokens*out)/1e6
 
 
 class OpenAI:

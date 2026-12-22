@@ -1,4 +1,5 @@
 """Improve slides from past classes. The original is copied, never changed, and every suggestion can be refused."""
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime
 import json
@@ -46,7 +47,9 @@ their text; each paragraph has an id. Look at every slide.
 {about}
 {task}
 {course}
-summary: tell the lecturer in a few plain sentences what is good, what was wrong, and what to double-check."""
+Return summary and slides. summary: tell the lecturer in a few plain sentences what is good, what was wrong, and what to double-check.
+slides has one entry for every slide, in order: slide (its number), fixes (a list of id, text and why; [] when there are none), advice and notes.
+Every field is always present. Where these instructions say empty, use an empty string "", never null."""
 
 TEXT = """Improve the wording and content while keeping the design. A fix replaces one whole paragraph; text you do not list stays as it is.
 - Fix what matters: factual, mathematical and language errors, unclear or vague titles, crowded or wordy text, missing definitions of terms,
@@ -70,7 +73,9 @@ The lecturer asks for this change:
 
 Return only the slides that need to change. A fix replaces one whole paragraph and must fit where it was; an empty text removes it. Plain text only.
 notes: the complete new notes of the slide if they need to change, in natural spoken prose without symbols; otherwise empty. advice: empty unless the
-request cannot be met by changing text, then say why. summary: what you changed, in a sentence or two."""
+request cannot be met by changing text, then say why. summary: what you changed, in a sentence or two.
+Each entry of slides has slide (its number), fixes (a list of id, text and why; [] when there are none), advice and notes. Every field is always present;
+where nothing is needed use an empty string "", never null."""
 
 REBUILD = """A lecturer taught with the slides in source.pdf before and wants an improved lecture with a new, clean design. Look at every page.
 {sheets}
@@ -135,6 +140,25 @@ def paragraphs(slide):
     walk(slide.shapes)
     usable = [(p, kind) for p, kind in found if text_of(p) and all(child.tag in PLAIN for child in p._p)]
     return {str(i): item for i, item in enumerate(usable, 1)}
+
+
+def headings(deck):
+    """The title of every slide. Without a title placeholder it is the largest text that is not a running header."""
+    pages = [list(paragraphs(slide).values()) for slide in deck.slides]
+    common = running(pages)
+    found = []
+    for page in pages:
+        named = next((text_of(p) for p, kind in page if kind == "title"), "")
+        own = [p for p, _ in page if text_of(p) not in common and re.search(r"[^\W\d]", text_of(p))]
+        size = lambda p: max((r.font.size or 0 for r in p.runs), default=0)
+        found.append((named or (text_of(max(own, key=size)) if own else next((text_of(p) for p, _ in page), "")))[:90])
+    return found
+
+
+def running(pages):
+    """Texts printed on most slides, such as the lecture's name in a header."""
+    counts = Counter(text for page in pages for text in {text_of(p) for p, kind in page if kind != "title"})
+    return {text for text, count in counts.items() if count > max(3, len(pages)/2)}
 
 
 def text_of(paragraph):
@@ -288,12 +312,10 @@ class Revision:
         else:
             pictures(self.base, self.before)
         slides = []
-        for number, slide in enumerate(deck.slides, 1):
-            texts = paragraphs(slide)
-            title = next((text_of(p) for p, kind_ in texts.values() if kind_ == "title"), next((text_of(p) for p, _ in texts.values()), ""))
+        for number, (slide, title) in enumerate(zip(deck.slides, headings(deck)), 1):
             old = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
             notes = old.text.strip() if old is not None else ""
-            slides.append(dict(slide=number, title=title[:90], fixes=[], advice="", notes=notes, before=notes,
+            slides.append(dict(slide=number, title=title, fixes=[], advice="", notes=notes, before=notes,
                                hidden=slide._element.get("show") in ("0", "false")))
         self.record(name=file.stem, original=original.name, digest=digest(file), kind=kind[1:], skipped=skipped, design="old", slides=slides, calls=[],
                     summary="", stage="opened")
@@ -322,11 +344,14 @@ class Revision:
 
     def texts(self, now=False):
         """slides.json: what the model reads. With now, the text as it stands after the accepted suggestions."""
-        content = []
-        for slide, entry in zip(Presentation(self.base).slides, self.info["slides"]):
+        content, deck = [], Presentation(self.base)
+        # A PDF repeats its header, footer and page number as ordinary text on every slide. They are not for the model.
+        common = running([list(paragraphs(slide).values()) for slide in deck.slides]) if self.info["kind"] == "pdf" else set()
+        for slide, entry in zip(deck.slides, self.info["slides"]):
             new = {f["id"]: f["text"] for f in entry["fixes"] if f["on"]} if now else {}
             content.append(dict(slide=entry["slide"], notes=entry["notes"],
-                                paragraphs=[dict(id=k, kind=kind, text=new.get(k, text_of(p))) for k, (p, kind) in paragraphs(slide).items()]))
+                                paragraphs=[dict(id=k, kind=kind, text=new.get(k, text_of(p))) for k, (p, kind) in paragraphs(slide).items()
+                                            if text_of(p) not in common and not (common and re.fullmatch(r"\d+\s*/\s*\d+", text_of(p)))]))
         path = self.folder/"slides.json"
         save(path, json.dumps(content, indent=1, ensure_ascii=False))
         return path, {(c["slide"], p["id"]): p["text"] for c in content for p in c["paragraphs"]}
@@ -341,6 +366,8 @@ class Revision:
     def improve(self, model, design="old", task="both", minutes=50, audience="", ask="", course=""):
         """One model call. The suggestions are all switched on and shown in revised.pptx for approval."""
         self.ready()
+        for entry, title in zip(self.info["slides"], headings(Presentation(self.base))):    # Slides opened by an older version.
+            entry["title"] = title
         self.record(minutes=minutes, audience=audience, ask=ask, task=task)
         if course:
             save(self.folder/"course.md", course)
