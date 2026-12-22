@@ -1,4 +1,5 @@
 """One lecture folder. Every finished step is on disk, so an interrupted run continues where it stopped."""
+from datetime import datetime
 from hashlib import sha256
 import json
 import os
@@ -24,6 +25,7 @@ class Job:
         self.folder, self.say = Path(folder), say
         self.file, self.deck_file = self.folder/"job.json", self.folder/"deck.json"
         self.outline_file = self.folder/"outline.md"
+        self.course_file = self.folder/"course.md"
         self.pdf, self.figures = self.folder/"source.pdf", self.folder/"figures"
         self.pptx, self.preview = self.folder/"lecture.pptx", self.folder/"preview"
         self.info = json.loads(self.file.read_text(encoding="utf8")) if self.file.exists() else {}
@@ -31,6 +33,19 @@ class Job:
     def record(self, **values):
         self.info.update(values)
         save(self.file, json.dumps(self.info, indent=2, ensure_ascii=False))
+
+    def paid(self, step, model, cost, note="", **values):
+        """Count a model call and keep a record of it, so a lecture can be explained and repeated later."""
+        priced = getattr(model, "priced", True)
+        call = dict(when=datetime.now().isoformat(" ", "seconds"), step=step, connection=model.name, model=model.model,
+                    effort=getattr(model, "effort", ""), cost=round(cost, 4) if priced else None,
+                    used=getattr(model, "used", ""), note=note)
+        self.record(cost=self.info["cost"]+cost, calls=self.info.get("calls", [])+[call], **values)
+
+    def spent(self):
+        calls = self.info.get("calls", [])
+        known = f"about ${self.info['cost']:.2f} at API list prices" if self.info.get("cost") else ""
+        return " plus ".join(filter(None, (known, "OpenAI usage" if any(c["cost"] is None for c in calls) else "")))
 
     def prepare(self, pdf, wanted, name=None, **settings):
         """Cut out the pages and find the figures. Reopening the same lecture keeps its work."""
@@ -50,7 +65,7 @@ class Job:
         found = source.figures(self.pdf, self.figures)
         render.contact_sheets([(f"{f.id}  {f.caption[:46]}", f.path) for f in found], self.folder, "figures", 3, 4, (500, 330))
         self.say(f"{identity['name']}: {len(labels)} pages, {len(found)} figures")
-        self.record(labels=labels, stage="prepared")
+        self.record(labels=labels, captions={f.id: f.caption for f in found}, stage="prepared")
 
     def sheets(self):
         return sorted(self.folder.glob("figures-*.png"), key=lambda p: int(p.stem.split("-")[1]))
@@ -71,7 +86,11 @@ class Job:
         save(path, text)
 
     def about(self):
-        return self.info["name"], self.info["book"], self.sheets(), self.info["audience"], self.info["minutes"], self.info["ask"]
+        ask = "\n".join(filter(None, (self.info["ask"], author.COURSE if self.course_file.exists() else "")))
+        return self.info["name"], self.info["book"], self.sheets(), self.info["audience"], self.info["minutes"], ask
+
+    def reading(self):
+        return [self.pdf, *self.sheets(), *([self.course_file] if self.course_file.exists() else [])]
 
     def outline(self, model, request=""):
         """Propose the outline, or change the one on disk, and stop there for the lecturer's approval."""
@@ -81,7 +100,7 @@ class Job:
             self.say(f"There is already an outline in {self.outline_file}.")
             return
         self.say(f"{'Changing' if request else 'Planning'} the outline with {model.name} ({model.model})...")
-        labels, files = self.info["labels"], [self.pdf, *self.sheets()]
+        labels, files = self.info["labels"], self.reading()
         if request:
             self.approved()    # Refuse to change an outline that is missing or empty.
             files.append(self.outline_file)
@@ -94,9 +113,8 @@ class Job:
             return outline
         plan, cost = author.validated(model, self.folder, author.outline_prompt(*self.about(), request=request), files, Outline, accept)
         self.keep(self.outline_file, outline_text(plan, labels))
-        self.record(stage="outlined", cost=self.info["cost"]+cost)
-        self.say(f"Outline: {len(plan.slides)} slides, about {sum(p.minutes for p in plan.slides):.0f} minutes, "
-                 f"about ${self.info['cost']:.2f} so far at API list prices.")
+        self.paid("outline change" if request else "outline", model, cost, request, stage="outlined")
+        self.say(f"Outline: {len(plan.slides)} slides, about {sum(p.minutes for p in plan.slides):.0f} minutes. So far: {self.spent()}.")
 
     def approved(self):
         text = self.outline_file.read_text(encoding="utf8").strip() if self.outline_file.exists() else ""
@@ -131,18 +149,18 @@ class Job:
             if len(deck.slides) < 3:
                 raise ValueError("The deck has fewer than three slides.")
             return deck
-        deck, cost = author.validated(model, self.folder, prompt, [self.pdf, *self.sheets()], Deck, accept)
+        deck, cost = author.validated(model, self.folder, prompt, self.reading(), Deck, accept)
         self.keep(self.deck_file, deck.model_dump_json(indent=2))
-        self.record(stage="written", outline=outline, cost=self.info["cost"]+cost)
+        self.paid("write", model, cost, stage="written", outline=outline)
         self.say(f"Wrote {len(deck.slides)} slides.")
 
-    def edits(self, model, prompt, slides):
+    def edits(self, step, model, prompt, slides):
         deck = self.deck()
         files = [self.deck_file, self.pdf, *self.sheets(), *slides]
         (review, edited), cost = author.validated(model, self.folder, prompt, files, Review, lambda r: (r, apply(deck, r)))
         if review.edits:
             self.keep(self.deck_file, edited.model_dump_json(indent=2))
-        self.record(cost=self.info["cost"]+cost, summary=review.summary)
+        self.paid(step, model, cost, review.summary, summary=review.summary)
         return review
 
     def review(self, model):
@@ -158,7 +176,7 @@ class Job:
         if outline:
             outline = ("The lecturer approved the outline below. Keep its topics, order and slide density; fix slides rather than "
                        f"dropping them, and report anything in it that disagrees with the book.\n\n<outline>\n{outline}\n</outline>\n\n")
-        review = self.edits(model, author.REVIEW.format(outline=outline, timing=timing, previews=", ".join(p.name for p in slides), faults=listed), slides)
+        review = self.edits("review", model, author.REVIEW.format(outline=outline, timing=timing, previews=", ".join(p.name for p in slides), faults=listed), slides)
         self.say(f"Review: {len(review.edits)} edits. {review.summary}")
         self.record(reviews=self.info.get("reviews", 0)+1)
         return bool(review.edits)
@@ -175,8 +193,25 @@ class Job:
     def revise(self, model, request):
         _, slides = self.build()
         prompt = author.REVISE.format(sheets=author.sheet_text(self.sheets()), previews=", ".join(p.name for p in slides), request=request)
-        review = self.edits(model, prompt, slides)
+        review = self.edits(f"change: {request}", model, prompt, slides)
         self.say(review.summary)
+        return self.finish()
+
+    def check(self, model):
+        """One more review of a finished lecture."""
+        if self.info["stage"] != "done":
+            raise ValueError(f"{self.folder} is not finished yet.")
+        self.review(model)
+        return self.finish()
+
+    def restore(self, name):
+        """Go back to an earlier deck from history/. The current one is kept there too."""
+        path = self.folder/"history"/Path(name).name
+        try:
+            text = Deck.model_validate_json(path.read_text(encoding="utf8")).model_dump_json(indent=2)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"{path} is missing or invalid: {exc}") from exc
+        self.keep(self.deck_file, text)
         return self.finish()
 
     def finish(self):
@@ -184,7 +219,7 @@ class Job:
         for number, items in faults.items():
             for item in items:
                 self.say(f"  Slide {number} still needs attention: {item}")
-        cost = f", about ${self.info['cost']:.2f} at API list prices" if self.info.get("cost") else ""
+        cost = f", {self.spent()}" if self.spent() else ""
         deck = self.deck()
         spoken = round(sum(len(s.notes.split()) for s in deck.slides)/author.PACE)
         self.say(f"{self.pptx}  ({len(deck.slides)} slides, about {spoken} minutes{cost})")

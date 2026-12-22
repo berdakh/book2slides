@@ -8,9 +8,13 @@ import subprocess
 
 from pydantic import ValidationError
 
+from bookdeck import keys
 from bookdeck.deck import Deck, Review
 
 MODEL = "claude-opus-5-6"
+MODELS = {"claude-code": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+          "api": ["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"],
+          "openai": ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra"]}
 PACE = 130    # spoken words per minute
 
 FORMAT = r"""
@@ -127,6 +131,11 @@ def lecture(name, book, sheets, audience, minutes, extra):
                 sheets=sheet_text(sheets), extra=f"The lecturer also asks: {extra}\n" if extra else "")
 
 
+COURSE = """course.md describes the course this lecture belongs to. Build on what it lists as already taught: refer back to it in a
+sentence instead of teaching it again, and keep its notation. Do not teach what it lists as coming later. Facts still come only from source.pdf.
+"""
+
+
 def outline_prompt(*about, request=""):
     return OUTLINE.format(**lecture(*about), change=CHANGE.format(request=request) if request else "")
 
@@ -159,7 +168,7 @@ class ClaudeCode:
 
     def ask(self, folder, prompt, files, shape):
         names = ", ".join(p.name for p in files)
-        guide = (f"The files are in the current directory: {names}. Read each one completely before answering. "
+        guide = "" if not files else (f"The files are in the current directory: {names}. Read each one completely before answering. "
                  "The Read tool takes at most 20 PDF pages at a time, so read a longer source.pdf in several parts.\n\n")
         command = [claude(), "-p", "--model", self.model, "--effort", self.effort, "--tools", "Read", "--allowedTools", "Read",
                    "--setting-sources", "", "--no-session-persistence", "--output-format", "json",
@@ -180,7 +189,7 @@ class ClaudeCode:
 
 
 class Api:
-    """Use the Anthropic API with ANTHROPIC_API_KEY or an 'ant auth login' profile."""
+    """Use the Anthropic API with a saved key, ANTHROPIC_API_KEY or an 'ant auth login' profile."""
     name = "Claude API"
     RATES = {"claude-opus-5-6": (4, 20), "claude-sonnet-5-6": (2, 10), "claude-fable-5-2": (8, 40)}
 
@@ -189,7 +198,8 @@ class Api:
             import anthropic
         except ImportError:
             raise ValueError("Install the API client first: pip install 'book2slides[api]'") from None
-        self.sdk, self.client, self.model, self.effort = anthropic, anthropic.Anthropic(), model, effort
+        self.sdk, self.model, self.effort = anthropic, model, effort
+        self.client = anthropic.Anthropic(api_key=keys.find(keys.CLAUDE) or None)
 
     @staticmethod
     def block(path):
@@ -220,9 +230,9 @@ class Api:
         except TypeError as exc:
             if "authentication method" not in str(exc):
                 raise
-            raise ValueError("No API credentials found. Set ANTHROPIC_API_KEY, or run 'ant auth login'.") from None
+            raise ValueError("No Claude API key found. Add one under Settings > AI connection, or set ANTHROPIC_API_KEY.") from None
         except self.sdk.AuthenticationError:
-            raise ValueError("The API rejected the credentials. Check ANTHROPIC_API_KEY.") from None
+            raise ValueError("Claude rejected the API key. Check it under Settings > AI connection.") from None
         except self.sdk.APIStatusError as exc:
             raise ValueError(f"The API returned an error ({exc.status_code}): {exc.message}") from exc
         except self.sdk.APIConnectionError as exc:
@@ -235,15 +245,104 @@ class Api:
         return json.loads(text), (usage.input_tokens*into+usage.output_tokens*out)/1e6
 
 
+class OpenAI:
+    """Use the OpenAI Responses API. It gives the model both the text and an image of every PDF page."""
+    name, priced = "OpenAI API", False    # Prices are not built in, so costs are shown as tokens.
+
+    def __init__(self, model, effort):
+        try:
+            import openai
+        except ImportError:
+            raise ValueError("Install the API client first: pip install 'book2slides[api]'") from None
+        key = keys.find(keys.OPENAI)
+        if not key:
+            raise ValueError("No OpenAI API key found. Add one under Settings > AI connection, or set OPENAI_API_KEY.")
+        self.sdk, self.model, self.effort, self.client = openai, model, effort, openai.OpenAI(api_key=key, timeout=3600)
+
+    @staticmethod
+    def block(path):
+        if path.suffix in (".json", ".md"):
+            return dict(type="input_text", text=f"{path.name}:\n{path.read_text(encoding='utf8')}")
+        data = base64.standard_b64encode(path.read_bytes()).decode()
+        if path.suffix == ".pdf":
+            return dict(type="input_file", filename=path.name, file_data=f"data:application/pdf;base64,{data}", detail="high")
+        return dict(type="input_image", image_url=f"data:image/png;base64,{data}", detail="high")
+
+    def ask(self, folder, prompt, files, shape):
+        size = sum(p.stat().st_size for p in files)/1e6
+        if size > 49:
+            raise ValueError(f"These pages make a {size:.0f} MB request; OpenAI accepts 50 MB. Choose a shorter section.")
+        content = []
+        for path in files:
+            if path.suffix == ".png":
+                content.append(dict(type="input_text", text=path.name))
+            content.append(self.block(path))
+        content.append(dict(type="input_text", text=prompt))
+        shape = dict(type="json_schema", name=shape.__name__.lower(), schema=shape.model_json_schema(), strict=True)
+        reply = None
+        try:
+            for event in self.client.responses.create(
+                    stream=True, model=self.model, input=[dict(role="user", content=content)], text=dict(format=shape),
+                    reasoning=dict(effort=self.effort), max_output_tokens=64000, store=False):
+                if event.type in ("response.completed", "response.incomplete", "response.failed"):
+                    reply = event.response
+        except self.sdk.AuthenticationError:
+            raise ValueError("OpenAI rejected the API key. Check it under Settings > AI connection.") from None
+        except self.sdk.APIStatusError as exc:
+            raise ValueError(f"OpenAI returned an error ({exc.status_code}): {exc.message}") from exc
+        except self.sdk.APIConnectionError as exc:
+            raise ValueError("Could not reach OpenAI. Check the network connection.") from exc
+        except self.sdk.APIError as exc:    # An error sent inside the stream has no status code.
+            raise ValueError(f"OpenAI returned an error: {exc.message}") from exc
+        if not reply:
+            raise ValueError("The connection to OpenAI ended before the answer was complete. Try again.")
+        if reply.usage:
+            self.used = f"{reply.usage.input_tokens:,} tokens in, {reply.usage.output_tokens:,} out"
+        parts = [c for item in reply.output if item.type == "message" for c in item.content]
+        refused = next((c.refusal for c in parts if c.type == "refusal"), None)
+        if refused:
+            raise ValueError(f"OpenAI declined: {refused}")
+        if reply.status != "completed":
+            why = reply.error.message if reply.error else reply.incomplete_details.reason if reply.incomplete_details else reply.status
+            raise ValueError(f"The model stopped early ({why}). Try a shorter section or fewer minutes.")
+        return json.loads(reply.output_text), 0
+
+
+def models(kind):
+    """Models this connection can use. For an API key this asks the provider, which also tests the key."""
+    client = backend(kind, MODELS[kind][0], "low")
+    if kind == "claude-code":
+        done = subprocess.run([claude(), "auth", "status"], capture_output=True, text=True, timeout=60)
+        if '"loggedIn": false' in done.stdout:
+            raise ValueError("Claude Code is installed but not logged in. Run 'claude' in a terminal once.")
+        return MODELS[kind]
+    try:
+        found = [m.id for m in client.client.models.list()]
+    except TypeError:
+        raise ValueError("No Claude API key found.") from None
+    except client.sdk.AuthenticationError:
+        raise ValueError("The key was rejected. Check it and try again.") from None
+    except client.sdk.APIConnectionError:
+        raise ValueError("Could not connect. Check the network connection.") from None
+    except client.sdk.APIStatusError as exc:
+        raise ValueError(f"The provider returned an error ({exc.status_code}): {exc.message}") from None
+    other = ("audio", "realtime", "image", "transcribe", "tts", "search", "chat", "codex", "instruct")
+    if kind == "openai":
+        found = sorted((m for m in found if m.startswith("gpt-") and not any(word in m for word in other)), reverse=True)
+    return found
+
+
 def backend(kind, model, effort):
     if kind == "auto":
         kind = "claude-code" if claude() else "api"
-        if kind == "api" and not os.environ.get("ANTHROPIC_API_KEY"):
+        if kind == "api" and not keys.find(keys.CLAUDE):
             raise ValueError("Claude Code was not found. Install it from https://claude.com/claude-code, run 'claude' once to log in, and try again. "
-                             "Or set ANTHROPIC_API_KEY.")
+                             "Or add an API key under Settings > AI connection.")
     if kind == "claude-code" and not claude():
-        raise ValueError("The 'claude' command is not installed.")
-    return {"claude-code": ClaudeCode, "api": Api}[kind](model, effort)
+        raise ValueError("The 'claude' command was not found. Install Claude Code from https://claude.com/claude-code.")
+    if model == MODEL and kind == "openai":
+        model = MODELS["openai"][0]
+    return {"claude-code": ClaudeCode, "api": Api, "openai": OpenAI}[kind](model, effort)
 
 
 def validated(model, folder, prompt, files, shape, accept=lambda value: value):

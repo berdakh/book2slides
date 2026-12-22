@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "book2slides"
-version = "5.0.0"
+version = "5.3.0"
 description = "Turn a textbook chapter into a checked PowerPoint lecture"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["python-pptx==1.0.2", "Pillow>=10", "PyMuPDF>=1.26.6,<2", "ziamath>=0.13,<1", "pydantic>=2.7,<3"]
 
 [project.optional-dependencies]
-desktop = ["PySide6-Essentials>=6.6,<7"]
-api = ["anthropic>=2.24,<3"]
+desktop = ["PySide6-Essentials>=6.8,<7", "anthropic>=2.24,<3", "openai>=3.74,<4", "keyring>=25,<26; sys_platform != 'linux'"]
+api = ["anthropic>=2.24,<3", "openai>=3.74,<4"]
 test = ["pytest"]
 
 [project.scripts]
