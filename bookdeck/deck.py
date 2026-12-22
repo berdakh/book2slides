@@ -70,6 +70,32 @@ class Deck(Strict):
     slides: list[Slide]
 
 
+class Part(Strict):
+    title: str
+    covers: str
+    pages: list[int]
+    minutes: float
+
+
+class Outline(Strict):
+    title: str
+    objectives: list[str]
+    prerequisites: list[str]
+    density: Literal["concise", "standard", "detailed"]
+    slides: list[Part]
+
+
+def outline_text(outline, labels):
+    """The outline as plain text. It is only ever read by people and the model, so it can be edited freely."""
+    lines = [f"# {outline.title}", "", "Objectives", *(f"- {x}" for x in outline.objectives),
+             "", "Students already know", *(f"- {x}" for x in outline.prerequisites),
+             "", f"Slide density: {outline.density}   (concise, standard or detailed)", "", "Slides"]
+    for number, part in enumerate(outline.slides, 1):
+        where = "book p. "+", ".join(labels[p-1] for p in part.pages)+"; " if part.pages else ""
+        lines += [f"{number}. {part.title}  ({where}{part.minutes:g} min)", f"   {part.covers}"]
+    return "\n".join(lines)+"\n"
+
+
 class Edit(Strict):
     action: Literal["replace", "insert_after", "delete"]
     slide: int

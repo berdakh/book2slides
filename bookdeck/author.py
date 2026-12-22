@@ -55,6 +55,42 @@ intuition and transitions rather than reading the slide out. They will be fed to
 """ + FORMAT + """
 Return the whole deck."""
 
+OUTLINE = r"""You are planning a university lecture from a textbook. source.pdf holds the pages to teach: {name}, from {book}.
+Read every page of it, including equations, figures, examples and margin notes. {sheets}
+The audience: {audience}. Speaking time: {minutes} minutes, which is usually {low} to {high} slides.
+{extra}
+Propose the outline only. The lecturer will edit and approve it before any slide is written, so make every choice visible.
+- objectives: two to five things students will be able to do afterwards. prerequisites: what the lecture takes as known.
+- slides: every slide in teaching order. Open with a concrete problem that makes the topic necessary, build each idea as intuition,
+  definition, why it is true, example, work at least one of the book's examples completely, and close by returning to the opening problem.
+  If the excerpt starts or ends in the middle of a neighbouring section, ignore the neighbour's text.
+- title states the point of the slide in at most about 60 characters. covers says in one plain sentence what it shows, naming the
+  book's example, figure or equation numbers it uses. Write mathematics there in words or simple Unicode, not LaTeX.
+- pages: pages of source.pdf counted from 1; empty for slides without book content. minutes: speaking time; together about {minutes}.
+- density: "standard" unless the lecturer asks for less (concise) or more (detailed) on each slide.
+{change}"""
+
+CHANGE = """
+The lecturer has already seen an outline. outline.md holds it, including their own edits; its page numbers are the book's printed ones.
+They now ask for this change:
+
+{request}
+
+Return the whole outline with that change made. Keep everything else, above all the lecturer's own wording, as it is."""
+
+APPROVED = """
+The lecturer edited and approved this outline. It takes precedence over the general advice below:
+
+<outline>
+{outline}
+</outline>
+
+Teach its slides in this order with these points, meet its objectives, and assume only what it says students know. Add no topics and
+drop none. You may split a slide that would be too full. Its page numbers are the book's printed ones; its minutes show each
+slide's share of the speaking time. Density: concise means at most about 30 words on a slide, standard about 60, and detailed
+as much as fits without a layout fault.
+"""
+
 REVIEW = r"""You are the last person to check this lecture before it is taught. deck.json is the deck, source.pdf holds the book pages it
 teaches, and {previews} show the slides as they will be projected.
 Look at every slide image, then compare the content with the book pages. Look for:
@@ -66,7 +102,7 @@ Look at every slide image, then compare the content with the book pages. Look fo
 4. Speaking time. {timing}
 5. Notes that read the slide aloud, contain symbols, or do not match what is on the slide.
 
-The layout program reported these faults, all of which need fixing:
+{outline}The layout program reported these faults, all of which need fixing:
 {faults}
 
 Fix what matters by returning edits. Each edit names a slide number from the deck you were given. "replace" gives the complete new slide,
@@ -86,17 +122,32 @@ else as it is, and take facts only from the book pages. In the summary say what 
 """ + FORMAT
 
 
-def write_prompt(name, book, sheets, audience, minutes, extra):
-    low, high = max(5, round(minutes*.4)), max(8, round(minutes*.6))
-    return WRITE.format(name=name, book=book, audience=audience, minutes=minutes, low=low, high=high,
-                        words=minutes*PACE, sheets=sheet_text(sheets),
-                        extra=f"The lecturer also asks: {extra}\n" if extra else "")
+def lecture(name, book, sheets, audience, minutes, extra):
+    return dict(name=name, book=book, audience=audience, minutes=minutes, low=max(5, round(minutes*.4)), high=max(8, round(minutes*.6)),
+                sheets=sheet_text(sheets), extra=f"The lecturer also asks: {extra}\n" if extra else "")
+
+
+def outline_prompt(*about, request=""):
+    return OUTLINE.format(**lecture(*about), change=CHANGE.format(request=request) if request else "")
+
+
+def write_prompt(*about, outline=""):
+    values = lecture(*about)
+    if outline:
+        values["extra"] += APPROVED.format(outline=outline)
+    return WRITE.format(**values, words=values["minutes"]*PACE)
 
 
 def sheet_text(sheets):
     if not sheets:
         return "No figures were found automatically, so use crop ids for any figure you want."
     return ", ".join(p.name for p in sheets) + " show the figures found on those pages, each labelled with its id."
+
+
+def claude():
+    """The Claude Code program. A desktop icon may start with a short PATH, and older installs are only a shell alias."""
+    usual = os.pathsep.join(str(Path.home()/place) for place in (".local/bin", ".claude/local", ".npm-global/bin"))
+    return shutil.which("claude") or shutil.which("claude", path=usual)
 
 
 class ClaudeCode:
@@ -110,11 +161,13 @@ class ClaudeCode:
         names = ", ".join(p.name for p in files)
         guide = (f"The files are in the current directory: {names}. Read each one completely before answering. "
                  "The Read tool takes at most 20 PDF pages at a time, so read a longer source.pdf in several parts.\n\n")
-        command = ["claude", "-p", "--model", self.model, "--effort", self.effort, "--tools", "Read", "--allowedTools", "Read",
+        command = [claude(), "-p", "--model", self.model, "--effort", self.effort, "--tools", "Read", "--allowedTools", "Read",
                    "--setting-sources", "", "--no-session-persistence", "--output-format", "json",
                    "--json-schema", json.dumps(shape.model_json_schema())]
+        # Claude Code would otherwise bill a key found here instead of using the login.
+        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
         try:
-            done = subprocess.run(command, input=guide+prompt, cwd=folder, capture_output=True, text=True, timeout=3600)
+            done = subprocess.run(command, input=guide+prompt, cwd=folder, env=env, capture_output=True, text=True, timeout=3600)
         except subprocess.TimeoutExpired:
             raise ValueError("Claude Code did not finish within an hour.") from None
         try:
@@ -140,7 +193,7 @@ class Api:
 
     @staticmethod
     def block(path):
-        if path.suffix == ".json":
+        if path.suffix in (".json", ".md"):
             return dict(type="text", text=f"{path.name}:\n{path.read_text(encoding='utf8')}")
         data = base64.standard_b64encode(path.read_bytes()).decode()
         kind, media = ("document", "application/pdf") if path.suffix == ".pdf" else ("image", "image/png")
@@ -152,7 +205,7 @@ class Api:
             raise ValueError(f"These pages make a {size:.0f} MB request; the API accepts 32 MB. Choose a shorter section or use Claude Code.")
         content = []
         for path in files:
-            if path.suffix != ".json":
+            if path.suffix not in (".json", ".md"):
                 content.append(dict(type="text", text=path.name))
             content.append(self.block(path))
         content.append(dict(type="text", text=prompt))
@@ -184,10 +237,11 @@ class Api:
 
 def backend(kind, model, effort):
     if kind == "auto":
-        kind = "claude-code" if shutil.which("claude") else "api"
+        kind = "claude-code" if claude() else "api"
         if kind == "api" and not os.environ.get("ANTHROPIC_API_KEY"):
-            raise ValueError("Install Claude Code and log in, or set ANTHROPIC_API_KEY.")
-    if kind == "claude-code" and not shutil.which("claude"):
+            raise ValueError("Claude Code was not found. Install it from https://claude.com/claude-code, run 'claude' once to log in, and try again. "
+                             "Or set ANTHROPIC_API_KEY.")
+    if kind == "claude-code" and not claude():
         raise ValueError("The 'claude' command is not installed.")
     return {"claude-code": ClaudeCode, "api": Api}[kind](model, effort)
 
@@ -206,4 +260,4 @@ def validated(model, folder, prompt, files, shape, accept=lambda value: value):
     raise ValueError(f"The model's answer was not usable: {error}")
 
 
-__all__ = ["Deck", "Review", "backend", "validated", "write_prompt"]
+__all__ = ["Deck", "Review", "backend", "outline_prompt", "validated", "write_prompt"]

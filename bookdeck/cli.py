@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import sys
@@ -10,28 +11,37 @@ from bookdeck import author, source
 from bookdeck.job import Job
 
 
+def lecture_options(command):
+    command.add_argument("pdf", type=Path)
+    command.add_argument("section", nargs="?", help="chapter or section: 3, 3.8, or part of its title")
+    command.add_argument("--pages", help="physical PDF pages instead of a section, for example 87-96")
+    command.add_argument("--name", help="lecture name to use with --pages")
+    command.add_argument("--out", type=Path, help="lecture folder (default: lectures/<book>/<section>)")
+    command.add_argument("--minutes", type=int, default=50, help="speaking time (default 50)")
+    command.add_argument("--audience", default="university students meeting this topic for the first time")
+    command.add_argument("--ask", default="", metavar="TEXT", help="anything else the lecture should do")
+    command.add_argument("--redo", action="store_true", help="set the existing lecture folder aside and start again")
+
+
 def parser():
     root = argparse.ArgumentParser(prog="bookdeck", description=__doc__)
     commands = root.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("chapters", help="list the chapters and sections of a PDF")
     listing.add_argument("pdf", type=Path)
-    make = commands.add_parser("make", help="write, check and export a lecture")
-    make.add_argument("pdf", type=Path)
-    make.add_argument("section", nargs="?", help="chapter or section: 3, 3.8, or part of its title")
-    make.add_argument("--pages", help="physical PDF pages instead of a section, for example 87-96")
-    make.add_argument("--name", help="lecture name to use with --pages")
-    make.add_argument("--out", type=Path, help="lecture folder (default: lectures/<book>/<section>)")
-    make.add_argument("--minutes", type=int, default=50, help="speaking time (default 50)")
-    make.add_argument("--audience", default="university students meeting this topic for the first time")
-    make.add_argument("--ask", default="", metavar="TEXT", help="anything else the lecture should do")
-    make.add_argument("--rounds", type=int, default=1, help="review rounds after writing (default 1)")
-    make.add_argument("--redo", action="store_true", help="set the existing lecture folder aside and start again")
-    revise = commands.add_parser("revise", help="change an existing lecture in plain words")
+    make = commands.add_parser("make", help="write, check and export a lecture in one go")
+    outline = commands.add_parser("outline", help="propose an outline and stop, so you can edit and approve it")
+    write = commands.add_parser("write", help="approve the outline: write, check and export the lecture")
+    write.add_argument("folder", type=Path)
+    for command in (make, outline):
+        lecture_options(command)
+    for command in (make, write):
+        command.add_argument("--rounds", type=int, default=1, help="review rounds after writing (default 1)")
+    revise = commands.add_parser("revise", help="change an outline or a finished lecture in plain words")
     revise.add_argument("folder", type=Path)
     revise.add_argument("request", help='for example "split slide 9 and add a numeric example"')
     build = commands.add_parser("build", help="rebuild the PowerPoint after editing deck.json (no model call)")
     build.add_argument("folder", type=Path)
-    for command in (make, revise):
+    for command in (make, outline, write, revise):
         command.add_argument("--with", dest="backend", choices=("auto", "claude-code", "api"), default="auto",
                              help="Claude Code login or API key (default: Claude Code when installed)")
         command.add_argument("--model", default=author.MODEL)
@@ -58,12 +68,26 @@ def run(args):
         return
     if args.command == "revise":
         job = existing(args.folder)
-        job.revise(author.backend(args.backend, args.model, args.effort), args.request)
+        model = author.backend(args.backend, args.model, args.effort)
+        if job.info["stage"] == "outlined":
+            job.outline(model, args.request)
+            show(job)
+        else:
+            job.revise(model, args.request)
+        return
+    if args.command == "write":
+        job = existing(args.folder)
+        if job.info["stage"] not in ("outlined", "written"):
+            raise ValueError(f"{args.folder} has no outline waiting for approval.")
+        rounds(args)
+        job.make(author.backend(args.backend, args.model, args.effort), args.rounds)
         return
     if bool(args.section) == bool(args.pages):
         raise ValueError("Give either a section or --pages.")
-    if not 5 <= args.minutes <= 180 or not 0 <= args.rounds <= 4:
-        raise ValueError("Use 5 to 180 minutes and 0 to 4 review rounds.")
+    if not 5 <= args.minutes <= 180:
+        raise ValueError("Use 5 to 180 minutes.")
+    if args.command == "make":
+        rounds(args)
     model = author.backend(args.backend, args.model, args.effort)
     wanted = f"pages:{args.pages}" if args.pages else args.section
     with source.open_pdf(args.pdf) as doc:
@@ -80,7 +104,20 @@ def run(args):
         raise ValueError(f"{folder} is not empty. Choose another --out folder.")
     job = Job(folder)
     job.prepare(args.pdf, wanted, args.name, minutes=args.minutes, audience=args.audience, ask=args.ask)
-    job.make(model, args.audience, args.minutes, args.ask, args.rounds)
+    if args.command == "make":
+        job.make(model, args.rounds)
+    else:
+        job.outline(model)
+        show(job)
+
+
+def rounds(args):
+    if not 0 <= args.rounds <= 4:
+        raise ValueError("Use 0 to 4 review rounds.")
+
+
+def show(job):
+    print(f"\n{job.approved()}\n\nEdit {job.outline_file} if you like, then approve it with:\n  bookdeck write {shlex.quote(str(job.folder))}")
 
 
 def existing(folder):
