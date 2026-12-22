@@ -3,7 +3,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QComboBox, QSpinBox, QCheck
                                QListWidget, QPlainTextEdit, QMessageBox)
 from PySide6.QtCore import Qt
 from b2s_gui import box, label, button
-from b2s_lesson import quality, report, clock, budget
+from b2s_lesson import quality, report, clock, budget, DENSITIES, slide_range
 
 
 class Brief(QDialog):
@@ -22,7 +22,7 @@ class Brief(QDialog):
         right=box(main,"card",pad=18,stretch=5)
         left.addWidget(label("LECTURE SETTINGS","eyebrow"))
         self.controls={}
-        for key,title,keys in [("level","Academic level",quality.LEVELS),("style","Teaching style",quality.STYLES)]:
+        for key,title,keys in [("level","Academic level",quality.LEVELS),("style","Teaching style",quality.STYLES),("density","Slide density",DENSITIES)]:
             row=box(left,horizontal=True)
             row.addWidget(label(title),1)
             selector=self.controls[key]=QComboBox()
@@ -37,6 +37,7 @@ class Brief(QDialog):
         self.slides.setCurrentIndex(self.slides.findData(self.team.brief["slides"]))
         self.controls["slides"]=self.slides
         self.slides.currentIndexChanged.connect(self.update_budget)
+        self.controls["density"].currentIndexChanged.connect(self.update_budget)
         for key,title,control in [("slides","Slide target",self.slides),("minutes","Speaking time",QSpinBox()),
                                   ("wpm","Speaking pace",QSpinBox())]:
             row=box(left,horizontal=True)
@@ -84,9 +85,10 @@ class Brief(QDialog):
     def update_budget(self):
         minutes=self.controls["minutes"].value()
         wpm=self.controls["wpm"].value()
-        slides=self.slides.currentData() or 6
-        words=budget(minutes,wpm,self.team.lesson["estimated_seconds"],slides)
-        hint="" if minutes else f" · estimated for {slides} slides, averaging at least 120 words each"
+        slides=self.slides.currentData()
+        lo,hi,_=slide_range({"slides":slides,"density":self.controls["density"].currentData()})
+        words=budget(minutes,wpm,self.team.lesson["estimated_seconds"],slides or 6)
+        hint=f" · {lo}–{hi} slides" if lo!=hi else f" · {hi} slides"
         self.budget.setText(f"{clock(round(words*60/wpm))} speaking time   ·   {words:,} target words"+hint)
 
     def commit(self):

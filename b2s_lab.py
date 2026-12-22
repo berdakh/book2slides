@@ -123,6 +123,7 @@ class Lab(QDialog):
             "average":"Enter samples separated by commas. Each mean ends at the current sample.",
             "wave":"Frequencies in Hz, separated by commas. Simulated at 256 Hz for one second.",
             "spectrum":"Frequencies in Hz. One-sided FFT of a one-second signal sampled at 256 Hz.",
+            "quantile":"Probability q between 0 and 1; illustration uses a Uniform(0,1) CDF, not source data.",
             "quadratic":"Coefficients a, b, c for f(x) = ax² + bx + c."}.get(k,"One label per line. Use two to four steps in order."))
         from b2s_story import STEPS
         if k in STEPS:

@@ -5,7 +5,7 @@ import sys
 from PySide6.QtCore import QProcess,Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QListWidget,QListWidgetItem,QPlainTextEdit,
-                               QPushButton,QProgressBar,QCheckBox)
+                               QPushButton,QProgressBar,QCheckBox,QInputDialog)
 import b2s_edit
 from b2s_gui import box,label,button
 from b2s_ollama import local
@@ -26,6 +26,8 @@ class Coverage(QDialog):
         self.existing = sum(map(protected,self.rows))
         self.chosen = set()
         self.proc = None
+        self.ocr_proc = None
+        self.ocr_cache = {}
         self.queue = []
         self.cache = {}
         layout = QVBoxLayout(self)
@@ -69,10 +71,13 @@ class Coverage(QDialog):
         self.canvas = Canvas()
         middle.addWidget(self.canvas,1)
         cited = box(middle,"card",pad=12,gap=6)
-        cited.addWidget(label("CITED PASSAGES","eyebrow"))
+        cited_head = box(cited,horizontal=True)
+        cited_head.addWidget(label("CITED PASSAGES","eyebrow"),1)
+        self.ocr = button("Recover cited text (local OCR)",self.recover)
+        cited_head.addWidget(self.ocr)
         self.sources = QPlainTextEdit()
         self.sources.setReadOnly(True)
-        self.sources.setFixedHeight(108)
+        self.sources.setFixedHeight(150)
         cited.addWidget(self.sources)
         side = box(body,"card",stretch=4,pad=16,gap=12)
         side.addWidget(label("RECOMMENDATION","eyebrow"))
@@ -179,7 +184,9 @@ class Coverage(QDialog):
             refs.append(f'{b["file"]} · {unit} {b["start"]}\n{b["text"]}')
         if spec and spec["kind"] in ("average","wave","spectrum","quadratic"):
             refs.sort(key=lambda ref:not any(c.isdigit() for c in ref.split("\n",1)[1]))
-        self.sources.setPlainText("\n\n".join(refs))
+        previews = [self.ocr_cache[page] for page in self.cited_pages() if page in self.ocr_cache]
+        self.sources.setPlainText("\n\n".join(previews + (["ORIGINAL SAVED CITATIONS"] if previews else []) + refs))
+        self.ocr.setEnabled(bool(self.cited_pages()) and not self.ocr_proc)
         self.name.setText(TEMPLATES[spec["kind"]][0] if spec else p["status"])
         self.reason.setText(p["reason"])
         self.compare.setVisible("other" in p and bool(spec))
@@ -215,11 +222,69 @@ class Coverage(QDialog):
         self.hint.setText(hint)
         self.summary()
 
+    def cited_pages(self):
+        i = self.list.currentRow()
+        if i < 0 or self.editor.source.suffix.lower()!=".pdf":
+            return []
+        return sorted({self.editor.blocks[k]["start"] for k in self.rows[i]["source_ids"]
+                       if self.editor.blocks[k]["file"].lower().endswith(".pdf")})
+
+    def recover(self):
+        if self.ocr_proc:
+            return
+        pages = self.cited_pages()
+        if not pages:
+            return
+        if len(pages)>1:
+            value,ok = QInputDialog.getItem(self,"Recover cited text","Physical PDF page",
+                                          list(map(str,pages)),0,False)
+            if not ok: return
+            page=int(value)
+        else:
+            page=pages[0]
+        try:
+            manifest=json.loads((self.editor.host.root/"textbook.json").read_text())
+            expected=manifest["pdf_sha256"]
+            if not expected:
+                raise ValueError("No verified PDF checksum")
+        except (ValueError,OSError,KeyError):
+            self.status.setText("No verified original PDF checksum. OCR preview is unavailable for this project.")
+            return
+        proc=QProcess(self)
+        self.ocr_proc=proc
+        self.ocr.setEnabled(False)
+        self.status.setText(f"Recovering cited page {page} locally. Saved citations are unchanged.")
+        def complete(code,status):
+            if self.ocr_proc is not proc: return
+            self.ocr_proc=None
+            try:
+                if code:
+                    raise ValueError(bytes(proc.readAllStandardError()).decode("utf8","replace").strip()[:240])
+                data=json.loads(bytes(proc.readAllStandardOutput()))
+                self.ocr_cache[page]=f"READ-ONLY OCR PREVIEW · page {page} · {data['confidence']:g}% mean word confidence\n{data['text']}\nVerify equations in the original PDF. Saved citations were not changed."
+                self.status.setText("OCR preview ready. Saved citations and checkpoints are unchanged.")
+            except (ValueError,KeyError) as exc:
+                self.status.setText("OCR preview unavailable: "+str(exc))
+            proc.deleteLater()
+            self.show_slide(self.list.currentRow())
+        proc.finished.connect(complete)
+        proc.errorOccurred.connect(lambda error: complete(1,None) if self.ocr_proc is proc else None)
+        proc.start(sys.executable,["-m","b2s_prose_preview",str(self.editor.source),expected,str(page)])
+
+    def stop_ocr(self):
+        if self.ocr_proc:
+            proc=self.ocr_proc
+            self.ocr_proc=None
+            proc.kill()
+            proc.waitForFinished(1500)
+            proc.deleteLater()
+
     def commit(self):
         if self.proc or not self.chosen:
             return
         choices = {i:self.plans[i]["science"] for i in self.chosen}
         apply_batch(self.editor.session,choices)
+        self.stop_ocr()
         self.accept()
 
     def generate(self):
@@ -283,5 +348,6 @@ class Coverage(QDialog):
         self.summary()
 
     def reject(self):
+        self.stop_ocr()
         self.cancel()
         super().reject()

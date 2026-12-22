@@ -18,6 +18,7 @@ import tempfile
 import uuid
 
 import b2s_book as book
+from b2s_lesson import DENSITIES, DEFAULT_DENSITY, slide_range
 import b2s_plan as plan
 from b2s_pdf import document, fingerprint, page_numbers
 from b2s_reader import Block, scoped
@@ -32,7 +33,9 @@ def progress(message):
 
 
 def validate_target(target):
-    if (not isinstance(target, dict) or set(target) != set(TARGET)
+    if (not isinstance(target, dict) or not set(TARGET) <= set(target) <= set(TARGET) | {"density"}
+            or not isinstance(target.get("density", DEFAULT_DENSITY), str)
+            or target.get("density", DEFAULT_DENSITY) not in DENSITIES
             or type(target["slides"]) is not int or target["slides"] not in (0, *range(2, 11))
             or type(target["minutes"]) is not int or not 0 <= target["minutes"] <= 20):
         raise ValueError("Slide target: auto or 2–10; duration: auto or 1–20 minutes.")
@@ -111,6 +114,10 @@ class TextbookProject:
         if blocks is None:
             notify("Extracting text, headings and visual references locally…")
             blocks = scoped(source, section)
+        recovery = None
+        if is_pdf:
+            from b2s_pdf import recover_pdf_prose
+            blocks,recovery = recover_pdf_prose(source,blocks,notify)
         pdf_blocks = [b for b in blocks if b.kind == "PDFPage"]
         if not blocks or (pdf_blocks and all(b.warnings and b.warnings[0].startswith("No text") for b in pdf_blocks)):
             raise ValueError("No selectable textbook text. Run OCR or use prepared source first.")
@@ -147,6 +154,8 @@ class TextbookProject:
                      audience=audience.strip(), section=section, wpm=135, sources=serial,
                      source_hash=plan.digest(serial), lessons=plan.validate(result, blocks, 135, draft=True),
                      studio_targets=[dict(TARGET) for _ in result["lessons"]])
+        if recovery:
+            draft["pdf_text_recovery"] = recovery
         workspace = Path(workspace).expanduser().resolve()
         workspace.mkdir(parents=True, exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix="textbook-", dir=workspace))
@@ -227,14 +236,21 @@ class TextbookProject:
         self.outline, self.targets = updated, updated["studio_targets"]
         return True
 
-    def edit(self, number, title, objectives, prerequisites, slides, minutes):
+    def edit(self, number, title, objectives, prerequisites, slides, minutes, density=None):
         lessons = canonical_lessons(self.outline)
         targets = deepcopy(self.targets)
         if not 1 <= number <= len(lessons):
             raise ValueError("Select a lecture.")
         lessons[number-1].update(title=title.strip(), objectives=objectives, prerequisites=prerequisites)
-        targets[number-1] = dict(slides=slides, minutes=minutes)
+        targets[number-1] = dict(slides=slides, minutes=minutes,
+                                 **({"density":density} if density is not None else {}))
         return self._commit(lessons, targets)
+
+    def set_density(self, density):
+        if density not in DENSITIES:
+            raise ValueError("Choose a slide density.")
+        return self._commit(canonical_lessons(self.outline),
+                            [dict(t, density=density) for t in self.targets])
 
     def range_info(self, number):
         return [self.index[key] for key in self.outline["lessons"][number-1]["source_ids"]]
@@ -313,7 +329,18 @@ class TextbookProject:
         expected = self.manifest["pdf_sha256"]
         if expected and fingerprint(self.source) != expected:
             raise ValueError("The original PDF changed. Create a new textbook project.")
-        parsed = [asdict(b) for b in scoped(self.source, self.outline["section"])]
+        native = scoped(self.source,self.outline["section"])
+        recovery = self.outline.get("pdf_text_recovery")
+        if recovery is not None:
+            from b2s_pdf import verified_pdf_recovery
+            native = verified_pdf_recovery(self.source,self.outline["section"],recovery,native)
+            included = {k for lesson in self.outline["lessons"] for k in lesson["source_ids"]}
+            damaged = [str(r["page"]) for r in recovery["pages"]
+                       if r["status"]=="unresolved" and r["source_id"] in included]
+            if damaged:
+                raise ValueError("Unresolved PDF text on pages "+", ".join(damaged)+
+                                 ". Install local OCR and rebuild, or create a new project excluding those pages.")
+        parsed = [asdict(b) for b in native]
         if parsed != self.outline["sources"] or plan.digest(parsed) != self.outline["source_hash"]:
             raise ValueError("Source or assets changed. Reimport the textbook.")
         notify("Validating lecture boundaries, sources and objectives…")
@@ -347,7 +374,7 @@ class TextbookProject:
         words = sum(len(b.text.split()) for b in self.blocks)
         return dict(chapters=len(self.chapter_info()), lectures=len(self.targets), words=words,
                     blocks=len(self.blocks), pages=len(self.manifest["pages"]),
-                    slides=sum(t["slides"] or 6 for t in self.targets),
+                    slides=sum(slide_range(t)[2] for t in self.targets),
                     warnings=sum(bool(l["warnings"]) for l in self.outline["lessons"]))
 
     def lecture_pages(self, number):
@@ -412,6 +439,9 @@ class LegacyProject:
         if old.get("status") != "draft":
             raise ValueError("Expected the original draft outline.")
         blocks = scoped(self.source, old["section"])
+        if old.get("pdf_text_recovery") is not None:
+            from b2s_pdf import verified_pdf_recovery
+            blocks = verified_pdf_recovery(self.source,old["section"],old["pdf_text_recovery"],blocks)
         serial = [asdict(b) for b in blocks]
         if serial != old["sources"] or plan.digest(serial) != old["source_hash"]:
             raise ValueError("The original source or its assets changed. Saved files remain available.")

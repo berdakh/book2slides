@@ -74,7 +74,7 @@ class AgentAssets(unittest.TestCase):
         sample=test_agents.sample()
         team.store("curriculum",sample["curriculum"])
         job=team.job("slides")
-        self.assertIn("at most eight words",job["prompt"])
+        self.assertIn("up to three meaningful lines",job["prompt"])
         assets=job["payload"]["source_visuals"]
         figure=next(item for item in assets if item["kind"]=="figure")
         self.assertEqual(set(figure),{"kind","description","passage"})
@@ -92,7 +92,7 @@ class AgentAssets(unittest.TestCase):
         rows[1]["body"]="We can use fewer words to make this clear."
         team.edit(rows)
         report=team.job("review")["payload"]["visual_coverage"]
-        self.assertEqual(report,dict(total=2,with_visual=2,text_only=[],over_eight_words=[2]))
+        self.assertEqual(report,dict(total=2,with_visual=2,text_only=[],over_twenty_four_words=[]))
         self.assertEqual([r["notes"] for r in team.scripts()],sample["notes"]["notes"])
 
     def test_boundaries(self):

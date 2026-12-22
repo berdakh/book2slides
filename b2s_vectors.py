@@ -181,7 +181,7 @@ def export_assets(folder,rows,design):
                     writer.writerow(["query",*names,"output"])
                     for token,row,out in zip(names,weights,outputs):
                         writer.writerow([token,*row,out])
-            if kind in ("activation","wave","spectrum","quadratic","average"):
+            if kind in ("activation","wave","spectrum","quadratic","average","quantile"):
                 x,y,means=series(spec)
                 columns=[list(x)]
                 if kind=="activation":
@@ -189,7 +189,7 @@ def export_assets(folder,rows,design):
                     columns.extend(y)
                 else:
                     labels={"wave":["time_seconds","amplitude"],"spectrum":["frequency_hz","amplitude"],
-                            "average":["sample","value"],"quadratic":["x","f(x)"]}[kind]
+                            "average":["sample","value"],"quadratic":["x","f(x)"],"quantile":["x","uniform_cdf"]}[kind]
                     columns.append(y)
                 if means is not None:
                     labels.append("mean")

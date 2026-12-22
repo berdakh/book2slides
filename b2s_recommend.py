@@ -94,6 +94,9 @@ def recommend(row,blocks):
         spec = tones(text,mode)
         reason = ("Unit sine waves sampled at 256 Hz for one second. Verify the frequencies."
                   if spec else "Check the tone frequencies, amplitude, sampling rate and duration before plotting.")
+    elif re.search(r"\bquantiles?\b|inverse cdf",focus) and re.search(r"\bquantiles?\b|inverse cdf",text,re.I):
+        spec = template("quantile")
+        reason = "Illustrative uniform distribution, not textbook data. Shows how to read a quantile from a CDF."
     elif re.search(r"quadratic|polynomial|parabola|roots?|x²|x\^2",focus):
         spec = quadratic(text)
         reason = "Check the coefficients of the cited quadratic." if spec else "A complete quadratic with explicit terms is needed."

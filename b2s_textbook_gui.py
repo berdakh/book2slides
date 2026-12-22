@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
 
 from b2s_textbook import LegacyProject, TextbookProject, compress_pages
 from b2s_theme import Design, THEMES
+from b2s_lesson import DENSITIES, DEFAULT_DENSITY
 
 
 def label(text="", heading=False):
@@ -155,6 +156,9 @@ class CoursePanel(QWidget):
         main.addWidget(self.tabs)
         self.editor=QWidget()
         self.tabs.addTab(self.editor,"Course outline")
+        from b2s_sample_library_gui import SampleLibrary
+        self.sample_library=SampleLibrary(self)
+        self.tabs.addTab(self.sample_library,"Sample Library")
         self.navigator=self.make_navigator()
         self.make_editor()
         self.timer=QTimer(self)
@@ -291,6 +295,11 @@ class CoursePanel(QWidget):
         self.slides.addItem("Automatic",0)
         for n in range(2,11):
             self.slides.addItem(str(n),n)
+        self.density=QComboBox()
+        for mode in DENSITIES:
+            self.density.addItem(mode.title(),mode)
+        self.density.setToolTip("Automatic slide target per bounded lecture: Concise 2–4, Balanced 3–6, Detailed 5–10. Explicit slide count takes precedence.")
+        self.apply_density=button("Apply density to all lectures",self.set_course_density)
         self.minutes=QSpinBox()
         self.minutes.setRange(0,20)
         self.minutes.setSpecialValueText("Automatic")
@@ -298,6 +307,8 @@ class CoursePanel(QWidget):
         form.addRow("Lecture title",self.title)
         form.addRow("Objectives",self.objectives)
         form.addRow("Prerequisites",self.prerequisites)
+        form.addRow("Slide density",self.density)
+        form.addRow("",self.apply_density)
         form.addRow("Slide target",self.slides)
         form.addRow("Minutes",self.minutes)
         layout.addLayout(form)
@@ -334,7 +345,7 @@ class CoursePanel(QWidget):
         self.stop_btn.setVisible(self.worker is not None)
         self.tree.setEnabled(idle)
         active=idle and self.project is not None
-        for w in (self.title,self.objectives,self.prerequisites,self.slides,self.minutes,
+        for w in (self.title,self.objectives,self.prerequisites,self.slides,self.minutes,self.density,self.apply_density,
                   self.save_btn,self.split_btn,self.boundary_btn,self.merge_btn,self.approve_btn):
             w.setEnabled(active)
         self.inspect_btn.setEnabled(active and self.project.source.suffix.lower()==".pdf" and self.window.ready and not self.window.busy)
@@ -354,6 +365,18 @@ class CoursePanel(QWidget):
     def problem(self,error):
         self.status.setText(str(error))
         self.window.status.setText(str(error))
+
+    def use_sample_source(self,path):
+        if self.is_busy() or not self.saved_or_discard():
+            return False
+        self.source=Path(path)
+        self.pages.setText("all")
+        self.window.remember_directory("source",self.source.parent)
+        self.tabs.setCurrentWidget(self.editor)
+        self.refresh()
+        self.status.setText("Sample textbook selected. Choose pages, then build the course outline.")
+        self.workflow_notice(2)
+        return True
 
     def choose_source(self):
         if not self.saved_or_discard():
@@ -599,7 +622,8 @@ class CoursePanel(QWidget):
         lines=lambda w:[v.strip() for v in w.toPlainText().splitlines() if v.strip()]
         return (self.title.text().strip()!=lesson["title"] or lines(self.objectives)!=lesson["objectives"]
                 or lines(self.prerequisites)!=lesson["prerequisites"] or self.slides.currentData()!=self.project.targets[self.selected-1]["slides"]
-                or self.minutes.value()!=self.project.targets[self.selected-1]["minutes"])
+                or self.minutes.value()!=self.project.targets[self.selected-1]["minutes"]
+                or self.density.currentData()!=self.project.targets[self.selected-1].get("density",DEFAULT_DENSITY))
 
     def saved_or_discard(self):
         professional=getattr(self.window,"professional",None)
@@ -663,6 +687,7 @@ class CoursePanel(QWidget):
         target=p.targets[n-1]
         self.slides.setCurrentIndex(self.slides.findData(target["slides"]))
         self.minutes.setValue(target["minutes"])
+        self.density.setCurrentIndex(self.density.findData(target.get("density",DEFAULT_DENSITY)))
         parts=["SOURCE & KNOWLEDGE",f"Chapter: {p.chapter_by_id[blocks[0].id][1]}"]
         if n>1:
             parts+=["Previous lecture: "+p.outline["lessons"][n-2]["title"]]
@@ -696,8 +721,22 @@ class CoursePanel(QWidget):
         lines=lambda w:[s.strip() for s in w.toPlainText().splitlines() if s.strip()]
         try:
             self.edited(self.project.edit(self.selected,self.title.text(),lines(self.objectives),
-                                          lines(self.prerequisites),self.slides.currentData(),self.minutes.value()))
+                                          lines(self.prerequisites),self.slides.currentData(),self.minutes.value(),self.density.currentData()))
         except (ValueError,KeyError,TypeError,OSError) as error:
+            self.problem(error)
+
+    def set_course_density(self):
+        if self.is_busy() or not self.project or not self.confirm_edit():
+            return
+        professional=getattr(self.window,"professional",None)
+        if professional and not professional.can_leave():
+            return
+        if QMessageBox.question(self,"Apply density to course?",
+                "Apply this density to all lectures? Explicit slide targets and existing revision files are preserved. Other unsaved outline edits will be discarded.") != QMessageBox.Yes:
+            return
+        try:
+            self.edited(self.project.set_density(self.density.currentData()))
+        except (ValueError,OSError) as error:
             self.problem(error)
 
     def repartition(self,with_next):

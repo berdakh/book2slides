@@ -29,7 +29,7 @@ Return exactly {"slides":[{"title":"...", "body":"...", "notes":"...",
 "source_ids":["..."], "visual":null, "review":[]}]} as JSON.
 Open with a concrete question, explain the mechanism, use a supported example
 if available, and close with a check for understanding. Use at least two slides.
-One idea per slide. Title at most 38 characters. Body at most two lines of
+Combine adjacent related ideas where practical. Title at most 38 characters. Body at most three lines of
 52 characters each. Plain text only. Cite supplied block IDs for all claims.
 Use only numbers found in cited text. Select an available visual by its exact
 ID or null. Cite its source. Never invent an asset, example, result or citation.
@@ -54,6 +54,13 @@ def approved(chapter, path):
     if plan["status"] != "approved" or revision != digest(plan):
         raise ValueError("An unchanged approved outline is required")
     blocks = scoped(chapter, plan["section"])
+    if plan.get("pdf_text_recovery") is not None:
+        from b2s_pdf import verified_pdf_recovery
+        blocks = verified_pdf_recovery(chapter,plan["section"],plan["pdf_text_recovery"],blocks)
+        included={k for lesson in plan["lessons"] for k in lesson["source_ids"]}
+        if any(r["status"]=="unresolved" and r["source_id"] in included
+               for r in plan["pdf_text_recovery"]["pages"]):
+            raise ValueError("Unresolved PDF text in an approved lecture. Review the source.")
     if [asdict(b) for b in blocks] != plan["sources"] or digest(plan["sources"]) != plan["source_hash"]:
         raise ValueError("Source or local figure changed. Review the outline again.")
     plan["revision"] = revision
@@ -148,7 +155,7 @@ def fixture(blocks):
 
 
 def fits_slide(title,body):
-    return (len(title)<=38 and "\n" not in title and len(body.splitlines())<=2
+    return (len(title)<=38 and "\n" not in title and len(body.splitlines())<=3
             and all(len(line)<=52 for line in body.splitlines()))
 
 
@@ -157,7 +164,7 @@ def fit_generated(row,position):
     if fits_slide(row["title"],row["body"]):
         return
     shortened = 0
-    for field,width,limit in (("title",38,1),("body",52,2)):
+    for field,width,limit in (("title",38,1),("body",52,3)):
         original = row[field]
         if len(original.split("\n"))<=limit and all(len(line)<=width for line in original.splitlines()):
             continue

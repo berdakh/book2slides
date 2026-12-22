@@ -253,6 +253,7 @@ class Editor(QDialog):
         self.lesson_title = lesson["title"]
         self.images = catalog(self.blocks)
         self.wpm = load(parent.root/"approved.json")["wpm"]
+        self.target_words = board.get("target_words",sum(len(r["notes"].split()) for r in self.original))
         self.source = Path(parent.data["source"]).resolve()
         self.root = self.source if self.source.is_dir() else self.source.parent
         self.design = parent.design()
@@ -279,6 +280,7 @@ class Editor(QDialog):
         top.addWidget(self.arrange)
         top.addWidget(button("Cited visuals",self.cited,"main"))
         top.addWidget(button("Visual coverage",self.coverage,"main"))
+        top.addWidget(button("Preview & optimize",self.optimize))
         top.addWidget(self.undo_btn)
         top.addWidget(self.redo_btn)
         top.addWidget(button("▶  Present",self.present,"dark"))
@@ -482,7 +484,7 @@ class Editor(QDialog):
             QShortcut(QKeySequence("F5"),self,activated=self.present)
         self.populate()
 
-    def render(self,i,geometry=None,override=None):
+    def render(self,i,geometry=None,override=None,count=None):
         row = self.session.rows[i] if override is None else override
         entry = dict(title=row["title"] or "Title",body=row["body"] or "Slide text")
         for key in ("layout","element_boxes","text_style"):
@@ -507,7 +509,7 @@ class Editor(QDialog):
             entry["_pdf_bytes"] = self.file_cache[key]
         elif key:
             entry["equation"] = self.visuals[key]["equation"]
-        return picture(compose(None,entry,i+1,len(self.session.rows),self.root,self.design,geometry))
+        return picture(compose(None,entry,i+1,len(self.session.rows) if count is None else count,self.root,self.design,geometry))
 
     def thumbnail(self,i,pix):
         item = self.list.item(i)
@@ -734,6 +736,14 @@ class Editor(QDialog):
             if source not in row["source_ids"]:
                 row["source_ids"].append(source)
         self.select(self.session.index)
+
+    def optimize(self):
+        from b2s_optimize_gui import Optimize
+        self.end_group()
+        dialog = Optimize(self)
+        if dialog.exec():
+            self.populate()
+        dialog.deleteLater()
 
     def coverage(self):
         from b2s_coverage import Coverage
