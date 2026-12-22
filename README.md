@@ -9,7 +9,13 @@ bookdeck write lectures/book/3.8-orthogonal-projections    # approve it: write, 
 bookdeck revise lectures/book/3.8-orthogonal-projections "split slide 9 and add a numeric example"
 ```
 
-`bookdeck-window` offers the same steps in a small desktop window.
+`bookdeck-window` offers the same steps in a desktop window, with more controls:
+
+- **Book pages:** the PDF beside your work, with zoom and search. It opens at the section you choose, and at the source page of the
+  slide you click. "Start here" and "End here" pick any page range to teach.
+- **Lecture settings:** length, audience, requests, slide density, model, care, review rounds and where to save.
+- **Speaker notes:** click a slide to read or edit its notes, then "Update PowerPoint". This does not call the model.
+- The chapter list shows which sections already have an outline or a lecture.
 
 ## The outline
 

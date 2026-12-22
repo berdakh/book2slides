@@ -325,7 +325,71 @@ def test_window_outline(book, tmp_path, monkeypatch):
     started = []
     monkeypatch.setattr(window.process, "start", lambda program, arguments: started.append(arguments[2:]))
     window.start()
-    assert started == [["write", str(window.folder)]]
+    assert started[0][:2] == ["write", str(window.folder)] and cli.parser().parse_args(started[0]).effort == "medium"
+    window.close()
+    app.processEvents()
+
+
+def test_window_reads_the_book_and_edits_notes(book, tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from bookdeck.window import Window
+    app = QApplication.instance() or QApplication([])
+    window = Window(QSettings(str(tmp_path/"s.ini"), QSettings.Format.IniFormat))
+    window.settings.setValue("place", str(tmp_path/"elsewhere"))
+    window.load(book)
+    window.show()
+    app.processEvents()
+    viewer, beta = window.viewer, window.tree.topLevelItem(0).child(1)
+    window.tree.setCurrentItem(beta)
+    assert viewer.page.value() == 3 and window.folder.is_relative_to(tmp_path/"elsewhere")
+    viewer.search.setText("running head")
+    for step, page in ((1, 3), (1, 4), (-1, 3), (-1, 2), (-1, 1), (-1, 6), (1, 1)):    # Wraps at both ends.
+        viewer.find(step)
+        assert viewer.page.value() == page
+    viewer.search.setText("nowhere")
+    viewer.find(1)
+    assert "not found" in viewer.found.text() and viewer.page.value() == 1
+    for zoom in range(viewer.zoom.count()):
+        viewer.zoom.setCurrentIndex(zoom)
+        assert not viewer.image.pixmap().isNull()
+
+    viewer.show_page(2)
+    window.mark(first=2)
+    assert window.choice()[0] == "2-4"
+    window.mark(last=1)
+    assert window.choice()[0] == "1-1" and viewer.page.value() == 2
+    window.tree.setCurrentItem(window.tree.topLevelItem(0).child(0))
+    assert window.choice()[1] == "1.1 Alpha"    # Choosing a section replaces the typed pages.
+
+    window.tree.setCurrentItem(beta)
+    folder = window.folder
+    (folder/"preview").mkdir(parents=True)
+    (folder/"job.json").write_text(json.dumps(dict(stage="done", book="book.pdf", first=3, minutes=25, audience="a", ask="")))
+    (folder/"deck.json").write_text(deck(slide("A"), slide("B", notes="Old words", pages=(2,))).model_dump_json())
+    for n in (1, 2):
+        mathtext_png = mathtext.display("x")[0]
+        (folder/"preview"/f"{n:03}.png").write_bytes(mathtext_png)
+    (folder/"lecture.pptx").write_bytes(b"x")
+    os.utime(folder/"deck.json", (1, 1))
+    window.refresh()
+    assert beta.text(2) == "ready" and window.slides.count() == 2 and not window.update_button.isEnabled()
+    window.slides.setCurrentRow(1)
+    assert window.notes.toPlainText() == "Old words" and viewer.page.value() == 4
+    window.notes.setPlainText("New words")
+    saved = [s.notes for s in Job(folder).deck().slides]
+    assert saved == ["Spoken words.", "New words"] and window.update_button.isEnabled()
+    window.refresh()    # Clearing the list must not write empty notes.
+    assert [s.notes for s in Job(folder).deck().slides] == saved and window.notes.isReadOnly()
+    started = []
+    monkeypatch.setattr(window.process, "start", lambda program, arguments: started.append(arguments[2:]))
+    window.density.setCurrentText("Concise")
+    window.model.setCurrentText("Cheaper (Sonnet)")
+    window.start()
+    args = cli.parser().parse_args(started[0])
+    assert args.redo and "concise" in args.ask and "sonnet" in args.model
     window.close()
     app.processEvents()
 
@@ -352,7 +416,7 @@ def test_window(book, tmp_path, monkeypatch):
     window.refresh()
     assert window.make.text() == "Continue lecture"
     window.start()
-    assert started[1][2:] == ["write", str(window.folder)]
+    assert started[1][2:4] == ["write", str(window.folder)]
     (window.folder/"job.json").write_text(json.dumps(dict(stage="prepared", minutes=25, audience="a", ask="")))
     window.approve.setChecked(False)
     window.start()
