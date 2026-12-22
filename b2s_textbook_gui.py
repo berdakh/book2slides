@@ -135,6 +135,7 @@ class CoursePanel(QWidget):
         super().__init__(window)
         self.window=window
         self.source=Path(source) if source else None
+        self._selected_pdf=None
         self.project=None
         self.production=None
         self.worker=None
@@ -236,6 +237,9 @@ class CoursePanel(QWidget):
         form.addRow("PDF pages",self.pages)
         form.addRow("Audience",self.audience)
         layout.addLayout(form)
+        self.select_pdf_btn=button("Select PDF pages…",self.select_pdf_pages)
+        self.select_pdf_btn.setToolTip("Browse the PDF in a separate window and choose pages for a new outline.")
+        layout.addWidget(self.select_pdf_btn)
         self.create_btn=button("Build course outline",self.build,True)
         self.stop_btn=button("Cancel local task",self.cancel)
         layout.addWidget(self.create_btn)
@@ -325,6 +329,7 @@ class CoursePanel(QWidget):
         idle=not self.is_busy()
         for w in (self.source_btn,self.open_btn,self.folder_btn,self.pages,self.audience):
             w.setEnabled(idle)
+        self.select_pdf_btn.setEnabled(idle and self.source is not None and self.source.suffix.lower()==".pdf")
         self.create_btn.setEnabled(idle and self.source is not None)
         self.stop_btn.setVisible(self.worker is not None)
         self.tree.setEnabled(idle)
@@ -356,12 +361,45 @@ class CoursePanel(QWidget):
         path,_=QFileDialog.getOpenFileName(self,"Choose textbook",str(self.source.parent if self.source else self.window.last_directory("source")),
                                             "Textbooks (*.pdf *.tex *.md *.markdown *.txt)")
         if path:
+            if self.source!=Path(path):
+                self.pages.setText("all")
+                self._selected_pdf=None
             self.source=Path(path)
             self.window.remember_directory("source", self.source.parent)
             self.refresh()
             self.status.setText("Textbook selected. Set pages and audience, then build the course outline. "
                                 "An existing open course is unchanged.")
             self.workflow_notice(2)
+
+    def select_pdf_pages(self,viewer=None):
+        """Apply a visual page selection to the pending form, never the saved project."""
+        if self.is_busy() or not self.source or self.source.suffix.lower()!=".pdf":
+            return
+        from b2s_professional import open_pdf_preview, PDFViewer
+        source=self.source
+        try:
+            stat=source.stat()
+            signature=(stat.st_size,stat.st_mtime_ns)
+            professional=getattr(self.window,"professional",None)
+            if not isinstance(viewer,PDFViewer):
+                viewer=professional.pdf if professional else None
+            if viewer is not None and viewer.path==source and viewer._source_unchanged():
+                result=open_pdf_preview(self,source,viewer.page.value(),viewer.regions,viewer.scope.text(),
+                                        viewer.search.text(),viewer.zoom.currentIndex(),selection=self.pages.text())
+            else:
+                result=open_pdf_preview(self,source,selection=self.pages.text())
+            if result is None:return
+            stat=source.stat()
+            if self.source!=source or self.is_busy() or (stat.st_size,stat.st_mtime_ns)!=signature:
+                raise ValueError("The source changed. Open the PDF viewer again before selecting pages.")
+            self._selected_pdf=(source,signature)
+            self.pages.setText(result)
+            self.status.setText("Selected PDF pages "+result+". Build course outline to use them. Existing project files are unchanged.")
+            if professional:
+                professional.step_focus=2
+                professional.refresh_steps()
+        except (OSError,ValueError,RuntimeError) as exc:
+            self.problem(exc)
 
     def choose_folder(self):
         if not self.saved_or_discard():
@@ -411,6 +449,14 @@ class CoursePanel(QWidget):
         if self.project and QMessageBox.question(self,"Create a separate course",
             "Start a new project folder? The open project and its results will be kept.")!=QMessageBox.Yes:
             return
+        if self._selected_pdf:
+            source,signature=self._selected_pdf
+            try:
+                stat=source.stat()
+                if source!=self.source or (stat.st_size,stat.st_mtime_ns)!=signature:
+                    raise ValueError("The selected PDF changed. Choose its pages again before building.")
+            except (OSError,ValueError) as error:
+                self.problem(error);return
         args=["create",str(self.source),str(self.window.workspace),"--pages",self.pages.text(),
               "--audience",self.audience.text()]
         if self.window.run_dir:
@@ -494,6 +540,7 @@ class CoursePanel(QWidget):
         self.remove_production()
         self.project=project
         self.source=project.source
+        self._selected_pdf=None
         self.window.workspace=project.root.parent
         self.window.refresh_source()
         self.pages.setText(compress_pages(project.manifest["pages"]) or "all")

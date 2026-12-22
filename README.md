@@ -9,7 +9,12 @@ the Windows launcher) now opens directly into the Developer Workspace, with
 **Step 1 · Import** through **Step 6 · Export** in one window. Use the Course
 navigator to choose a textbook, choose an output folder, and open or resume a
 `textbook.json` project. **File → Recent projects** remembers these
-projects. In Step 4 or Step 6, **Export available slides…** snapshots any
+projects. In Step 2, use **Select PDF pages…** to open a separate maximizable
+PDF window. Check individual pages, mark a range by navigating from its start to
+its end, or add ranges such as `6-12,20`. Click **Use selected pages**, then
+**Build course outline**. The new outline is local, uses only those physical PDF
+pages, and is created in a separate project folder if another course is open.
+In Step 4 or Step 6, **Export available slides…** snapshots any
 saved slide drafts as separate lecture and (in Book mode) chapter PowerPoints,
 even while other lectures or agent stages are unfinished. Missing narration,
 visuals and review stages are identified; pending narration is only a placeholder.

@@ -192,7 +192,24 @@ class UnifiedGuiTests(unittest.TestCase):
         with patch("b2s_textbook_gui.QFileDialog.getOpenFileName",return_value=(str(self.pdf),"PDF")):
             panel.choose_source()
         self.assertTrue(controller.steps[2].isChecked())
+        from PySide6.QtCore import QTimer
+        from b2s_professional import PDFPageSelection, PDFWindow
+        errors=[]
+        def select_pdf():
+            dialog=self.app.activeModalWidget()
+            try:
+                self.assertIsInstance(dialog,PDFWindow)
+                picker=dialog.findChild(PDFPageSelection)
+                self.assertIsNotNone(picker)
+                picker.all_btn.click()
+                picker.use.click()
+            except BaseException as exc:
+                errors.append(exc)
+                if dialog:dialog.reject()
+        QTimer.singleShot(60,select_pdf)
         guide_title("Plan your course").click()
+        if errors:raise errors[0]
+        self.assertEqual(panel.pages.text(),"1-2")
         self.assertIsNone(controller.guide_dialog)
         self.assertIsNone(panel.worker)  # Setup is not an automatic build.
         panel.build()

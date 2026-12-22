@@ -202,6 +202,8 @@ class ViewerTests(unittest.TestCase):
             try:
                 self.assertIsInstance(dialog,QDialog)
                 self.assertEqual(dialog.windowTitle(),"Original PDF")
+                self.assertEqual(dialog.windowType(),Qt.Window)
+                self.assertIsNone(dialog.parentWidget())
                 self.assertTrue(dialog.windowFlags() & Qt.WindowMaximizeButtonHint)
                 self.assertTrue(dialog.isSizeGripEnabled())
                 child=dialog.findChild(PDFViewer)
