@@ -126,6 +126,12 @@ else as it is, and take facts only from the book pages. In the summary say what 
 """ + FORMAT
 
 
+OLD = """source.pdf holds the lecturer's old slides, not a book. The new deck improves on them on purpose, so corrected errors, shorter text and split
+slides are right. Report only what the new slides get wrong or lost. Every slide keeps the old slides it is made from in pages.
+
+"""
+
+
 def lecture(name, book, sheets, audience, minutes, extra):
     return dict(name=name, book=book, audience=audience, minutes=minutes, low=max(5, round(minutes*.4)), high=max(8, round(minutes*.6)),
                 sheets=sheet_text(sheets), extra=f"The lecturer also asks: {extra}\n" if extra else "")

@@ -337,7 +337,7 @@ def title(page, slide, x, y, w, h, sizes, color, anchor):
     return issues
 
 
-def build(deck, path, labels, excerpt, figures):
+def build(deck, path, labels, excerpt, figures, cite="Book p. "):
     """Write the PPTX. Return {slide number: [problems]} for the review step."""
     presentation, layout = base_presentation()
     presentation.core_properties.title = deck.title
@@ -378,8 +378,8 @@ def build(deck, path, labels, excerpt, figures):
         if len(cited) != len(slide.pages):
             found.append("cites a page outside the excerpt")
         footer = PAPER if slide.kind != "content" else MUTED
-        if cited and slide.kind == "content":
-            page.text(LEFT, 508, 600, 16, [[mathtext.Run("Book p. "+", ".join(labels[p-1] for p in sorted(set(cited))))]], 12, footer, name="Source")
+        if cited and cite and slide.kind == "content":
+            page.text(LEFT, 508, 600, 16, [[mathtext.Run(cite+", ".join(labels[p-1] for p in sorted(set(cited))))]], 12, footer, name="Source")
         page.text(LEFT+WIDTH-80, 508, 80, 16, [[mathtext.Run(str(number))]], 12, footer, align=PP_ALIGN.RIGHT, name="Page number")
         target.notes_slide.notes_text_frame.text = slide.notes.strip()
         if found:
