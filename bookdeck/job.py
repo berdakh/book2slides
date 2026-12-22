@@ -130,7 +130,8 @@ class Job:
             self.pptx.rename(kept)
             self.say(f"lecture.pptx was changed outside bookdeck. Kept as {kept.name}.")
         deck = self.deck()
-        faults = render.build(deck, self.pptx, self.info["labels"], self.pdf, self.figures)
+        faults = render.build(deck, self.pptx, self.info["labels"], self.pdf, self.figures,
+                              "" if self.info.get("slides") else "Book p. ")
         self.record(built=digest(self.pptx))
         images = render.previews(self.pptx, self.preview)
         if len(images) != len(deck.slides):
@@ -165,7 +166,7 @@ class Job:
 
     def review(self, model):
         faults, slides = self.build()
-        self.say(f"Checking {len(self.deck().slides)} rendered slides against the book ({len(faults)} with layout faults)...")
+        self.say(f"Checking {len(self.deck().slides)} rendered slides against {'the old slides' if self.info.get('slides') else 'the book'} ({len(faults)} with layout faults)...")
         listed = "\n".join(f"- Slide {n}: {p}" for n, items in faults.items() for p in items) or "- none"
         words = sum(len(s.notes.split()) for s in self.deck().slides)
         wanted = self.info["minutes"]*author.PACE
@@ -176,6 +177,8 @@ class Job:
         if outline:
             outline = ("The lecturer approved the outline below. Keep its topics, order and slide density; fix slides rather than "
                        f"dropping them, and report anything in it that disagrees with the book.\n\n<outline>\n{outline}\n</outline>\n\n")
+        if self.info.get("slides"):
+            outline = author.OLD
         review = self.edits("review", model, author.REVIEW.format(outline=outline, timing=timing, previews=", ".join(p.name for p in slides), faults=listed), slides)
         self.say(f"Review: {len(review.edits)} edits. {review.summary}")
         self.record(reviews=self.info.get("reviews", 0)+1)

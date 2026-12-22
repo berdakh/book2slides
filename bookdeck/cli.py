@@ -50,9 +50,27 @@ def parser():
     plan = commands.add_parser("plan", help="propose the lectures of a course made in the window")
     plan.add_argument("folder", type=Path)
     plan.add_argument("--ask", default="", metavar="TEXT", help="anything else the plan should do")
+    old = commands.add_parser("slides", help="improve slides from past classes (PowerPoint or PDF) and add speaker notes")
+    steps = old.add_subparsers(dest="step", required=True)
+    opened = steps.add_parser("open", help="copy the slides into a new folder (no model call)")
+    opened.add_argument("file", type=Path)
+    opened.add_argument("--out", type=Path, help="folder (default: revised-slides/<file> beside the file)")
+    improve = steps.add_parser("improve", help="suggest better text and write speaker notes")
+    improve.add_argument("folder", type=Path)
+    improve.add_argument("--design", choices=("old", "new"), default="old", help="keep the old design (cheaper, default) or make a new one")
+    improve.add_argument("--task", choices=("both", "notes", "text"), default="both")
+    improve.add_argument("--minutes", type=int, default=50, help="speaking time (default 50)")
+    improve.add_argument("--audience", default="")
+    improve.add_argument("--ask", default="", metavar="TEXT", help="anything else the revision should do")
+    improve.add_argument("--course", type=Path, help="course folder this lecture belongs to")
+    alter = steps.add_parser("change", help="ask for a change in plain words")
+    alter.add_argument("folder", type=Path)
+    alter.add_argument("request")
+    again = steps.add_parser("build", help="update the PowerPoint after editing revision.json (no model call)")
+    again.add_argument("folder", type=Path)
     models = commands.add_parser("models", help="test a connection and list its models")
     models.add_argument("backend", choices=("claude-code", "api", "openai"))
-    for command in (make, outline, write, revise, review, plan):
+    for command in (make, outline, write, revise, review, plan, improve, alter):
         command.add_argument("--with", dest="backend", choices=("auto", "claude-code", "api", "openai"), default="auto",
                              help="Claude Code login, Claude API key or OpenAI API key (default: Claude Code when installed)")
         command.add_argument("--model", default=author.MODEL)
@@ -89,6 +107,34 @@ def run(args):
         print(f"Planned {count} lectures{f', about ${cost:.2f} at API list prices' if cost else ''}.")
         for lecture in project.course.lectures:
             print(f"  Week {lecture.week}: {lecture.title} (PDF pages {lecture.pages})")
+        return
+    if args.command == "slides":
+        from bookdeck.slides import Revision, place
+        if args.step == "open":
+            if not args.file.is_file():
+                raise ValueError(f"{args.file} was not found.")
+            revision = Revision(args.out or place(args.file))
+            revision.open(args.file)
+            print(f"\nNext:\n  bookdeck slides improve {shlex.quote(str(revision.folder))}")
+            return
+        revision = Revision(args.folder)
+        revision.ready()
+        if args.step == "build":
+            revision.build()
+            return
+        if args.step == "improve" and not 5 <= args.minutes <= 180:
+            raise ValueError("Use 5 to 180 minutes.")
+        model = author.backend(args.backend, args.model, args.effort)
+        if args.step == "change":
+            revision.change(model, args.request)
+            return
+        known = ""
+        if args.course:
+            from bookdeck.course import Project
+            project = Project(args.course)
+            lecture = project.find(args.folder)
+            known = project.context(lecture)+(f"\nThe lecturer's style for every lecture: {project.course.style}\n" if project.course.style else "") if lecture else ""
+        revision.improve(model, args.design, args.task, args.minutes, args.audience, args.ask, known)
         return
     if args.command == "restore":
         existing(args.folder).restore(args.version)

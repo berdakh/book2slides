@@ -23,6 +23,30 @@ hidden (View menu), and the layout is remembered.
   without a model call.
 - **Record:** the settings, every model call with its model, effort and cost, and every earlier version, which you can restore.
 
+## Revising old slides
+
+**File > Revise old slides** (or the tab) improves slides from past classes and writes speaker notes. It opens PowerPoint, LibreOffice and PDF
+files. The original is copied and never changed.
+
+1. **Open.** A PDF is converted to an editable PowerPoint on your computer, without a model call. Formulas and drawings stay pictures, and
+   pages that only build up to the next one are left out.
+2. **Suggest.** One model call returns text corrections with reasons, advice, and speaker notes for the length you set.
+3. **Approve.** Compare old and new side by side. Untick or edit any suggestion, edit the notes, or ask for a change.
+4. **Export.** Save a copy of the PowerPoint. Updating it costs nothing.
+
+- **Keep the old design** is the cheapest: only changed text and notes are written, so layout, pictures and animations stay. **New design** writes
+  every slide again in the clean lecture style. An 8-slide sample cost about $0.14 the first way and $0.39 the second, with Sonnet.
+- Text inside pictures, charts and SmartArt is not changed; the advice points out errors there. A scanned PDF has no text to correct, but
+  notes and a new design work.
+- Results are kept in `revised-slides` beside your file. In a course, **Add old slides** copies each file in as its own lecture, and its notes can refer
+  to earlier lectures. A course does not need a textbook.
+
+```bash
+bookdeck slides open "Old class.pptx"
+bookdeck slides improve revised-slides/old-class.pptx --minutes 50      # --design new, --task notes
+bookdeck slides change revised-slides/old-class.pptx "shorten the notes on slide 3"
+```
+
 ## A semester course
 
 **File > New course** keeps a whole semester together: one book, a schedule, a plan of lectures by week, and every lecture's files.

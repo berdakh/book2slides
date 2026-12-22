@@ -11,9 +11,10 @@ from pydantic import BaseModel, ValidationError
 from bookdeck import author, source
 from bookdeck.deck import Strict
 from bookdeck.job import digest, save
+from bookdeck.slides import Revision, read
 
 KEEP = 30
-TEXTS = ("course.json", "job.json", "outline.md", "course.md", "deck.json")
+TEXTS = ("course.json", "revision.json", "job.json", "outline.md", "course.md", "deck.json")
 
 
 # Lectures a week, minutes each, and whether they are taught in one sitting.
@@ -24,14 +25,14 @@ SCHEDULES = {"Twice a week, 70 minutes": (2, 70, False), "Three times a week, 50
 class Lecture(BaseModel):
     week: int
     title: str
-    pages: str
+    pages: str      # empty for a lecture that comes from old slides
     minutes: int
     folder: str     # inside the course folder
 
 
 class Course(BaseModel):
     title: str
-    book: str
+    book: str = ""    # empty for a course made only from slides
     audience: str = ""
     weeks: int = 14
     per_week: int = 2
@@ -78,6 +79,14 @@ def started(folder):
         return {}
 
 
+def titles(folder):
+    """The slide titles of a finished lecture, written from the book or revised from old slides."""
+    if (folder/"revision.json").exists():
+        return Revision(folder).titles()
+    deck = json.loads((folder/"deck.json").read_text(encoding="utf8"))
+    return [slide["title"] for slide in deck["slides"] if slide["kind"] == "content"]
+
+
 class Project:
     def __init__(self, folder, course=None):
         self.folder = Path(folder)
@@ -93,6 +102,8 @@ class Project:
 
     @property
     def book(self):
+        if not self.course.book:
+            return None
         path = Path(self.course.book)
         return path if path.is_absolute() else (self.folder/path).resolve()
 
@@ -126,7 +137,11 @@ class Project:
 
     def bring(self, folder):
         """Copy a lecture made earlier into the course. The original stays where it is."""
-        info = started(folder)
+        info, old = started(folder), read(folder)
+        if old.get("slides"):
+            lecture = self.add(old["name"], "", old.get("minutes") or self.course.minutes)
+            shutil.copytree(folder, self.path(lecture))
+            return lecture
         if not info.get("labels"):
             raise ValueError(f"{folder} is not a lecture folder.")
         lecture = self.add(info["name"], f"{info['first']}-{info['last']}", info["minutes"])
@@ -150,10 +165,9 @@ class Project:
         here = lectures.index(lecture)
         lines = [f"# {self.course.title}", f"This is lecture {here+1} of {len(lectures)}, in week {lecture.week}: {lecture.title}", "", "## Already taught"]
         for number, other in enumerate(lectures[:here], 1):
-            lines.append(f"### Lecture {number}: {other.title} (PDF pages {other.pages})")
+            lines.append(f"### Lecture {number}: {other.title}"+(f" (PDF pages {other.pages})" if other.pages else ""))
             try:
-                deck = json.loads((self.path(other)/"deck.json").read_text(encoding="utf8"))
-                lines += [f"- {slide['title']}" for slide in deck["slides"] if slide["kind"] == "content"]
+                lines += [f"- {title}" for title in titles(self.path(other))]
             except (OSError, ValueError, KeyError):
                 lines.append("(planned; its slides are not written yet)")
         lines += [] if here else ["Nothing. This is the first lecture."]
@@ -162,17 +176,20 @@ class Project:
 
     def plan(self, model, wishes=""):
         """Ask for a semester plan. Lectures that already have work are kept."""
+        if not self.book:
+            raise ValueError("Add a textbook to this course first (File > Open textbook PDF).")
         with source.open_pdf(self.book) as doc:
             known, count = source.sections(doc), len(doc)
         if not known:
             raise ValueError("This PDF has no bookmarks, so a plan cannot be proposed. Add lectures by page range instead.")
         course = self.course
         weeks, each = course.weeks, course.per_week
-        made = [l for l in course.lectures if started(self.path(l))]
+        made = [l for l in course.lectures if started(self.path(l)) or read(self.path(l))]
         need = weeks*each-len(made)
         if need < 1:
             raise ValueError(f"The course already has {len(made)} lectures with work in them. Choose more weeks or lectures.")
-        kept = "\n".join(f"- week {l.week}: {l.title}, pages {l.pages}" for l in made)
+        kept = "\n".join(f"- week {l.week}: {l.title}, "+(f"pages {l.pages}" if l.pages else
+                         "from the lecturer's own slides: "+"; ".join(titles(self.path(l)))[:600]) for l in made)
         prompt = PLAN.format(
             book=self.book.name, title=course.title, weeks=weeks, each=each, count=weeks*each, minutes=course.minutes, audience=course.audience,
             sitting="The lectures of one week are parts of a single class with short breaks between them, so give each week one theme and let its "
@@ -197,7 +214,7 @@ class Project:
         for slot in plan.lectures:
             self.add(slot.title, f"{slot.first}-{slot.last}", course.minutes, slot.week)
         if made:    # Within a week, an existing lecture goes where its pages fall.
-            course.lectures.sort(key=lambda l: (l.week, int(l.pages.split("-")[0])))
+            course.lectures.sort(key=lambda l: (l.week, int(l.pages.split("-")[0] or 0)))
             self.save()
         return len(plan.lectures), cost
 
@@ -211,6 +228,10 @@ def backup(folder):
     for job in folder.rglob("job.json"):
         pptx = job.parent/"lecture.pptx"
         if "backups" not in job.parts and pptx.exists() and digest(pptx) != started(job.parent).get("built"):
+            files.append(pptx)
+    for job in folder.rglob("revision.json"):
+        pptx = job.parent/"revised.pptx"
+        if not {"backups", "history"} & set(job.parts) and pptx.exists() and digest(pptx) != read(job.parent).get("built"):
             files.append(pptx)
     files += [p for p in folder.rglob("*") if p.name in TEXTS and "backups" not in p.relative_to(folder).parts]
     if not files:
@@ -237,7 +258,7 @@ def restore(folder, archive):
     try:
         with zipfile.ZipFile(archive) as file:
             names = [PurePosixPath(n) for n in file.namelist()]
-            if any(n.is_absolute() or ".." in n.parts or n.name not in (*TEXTS, "lecture.pptx") for n in names) or file.testzip():
+            if any(n.is_absolute() or ".." in n.parts or n.name not in (*TEXTS, "lecture.pptx", "revised.pptx") for n in names) or file.testzip():
                 raise ValueError(f"{archive} is not an undamaged Book2Slides backup.")
             contents = {n: file.read(str(n)) for n in names}
     except (OSError, zipfile.BadZipFile) as exc:

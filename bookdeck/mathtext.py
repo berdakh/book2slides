@@ -15,7 +15,7 @@ UPRIGHT = {"text", "mathrm", "operatorname", "textbf", "mathsf", "texttt", "text
 STYLE = {"boldsymbol", "mathbf", "bm", "textbf", "pmb"}
 KEEP = {"mathcal", "mathit", "displaystyle", "textstyle", "left", "right", "big", "Big", "bigl", "bigr", "Bigl",
         "Bigr", "limits", "nolimits"}
-NAMES = "sin cos tan exp log ln max min arg det dim ker rank tr sup inf lim Pr span diag sgn cov var".split()
+NAMES = "sin cos tan sinh cosh tanh exp log ln max min arg det dim ker rank tr sup inf lim Pr span diag sgn cov var".split()
 SPECIAL = {",": "\u2009", ";": " ", ":": " ", "!": "", " ": " ", "quad": "  ", "qquad": "   ", "{": "{", "}": "}",
            "%": "%", "_": "_", "#": "#", "&": "&", "|": "‖", "lVert": "‖", "rVert": "‖", "Vert": "‖",
            "lvert": "|", "rvert": "|", "vert": "|", "mid": " | ", "top": "⊤", "colon": ":", "ldots": "…", "dots": "…",
