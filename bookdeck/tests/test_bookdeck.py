@@ -1,6 +1,7 @@
 """Offline tests. The model is replaced; PDF reading, layout, PowerPoint and LibreOffice are real."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import shutil
 import threading
@@ -10,7 +11,7 @@ import pytest
 from pptx import Presentation
 
 from bookdeck import author, cli, mathtext, render, source
-from bookdeck.deck import Deck, Edit, Review, Slide, apply
+from bookdeck.deck import Deck, Edit, Outline, Part, Review, Slide, apply
 from bookdeck.job import Job
 
 office = pytest.mark.skipif(not (shutil.which("soffice") or shutil.which("libreoffice")), reason="needs LibreOffice")
@@ -155,11 +156,11 @@ def test_interrupted_run_resumes_and_hand_edits_survive(book, tmp_path):
     job = Job(folder, said.append)
     job.prepare(book, "1.2", minutes=20, audience="a", ask="")
     with pytest.raises(KeyboardInterrupt):
-        job.make(Model(deck(), KeyboardInterrupt()), "a", 20, "", 1)
+        job.make(Model(deck(), KeyboardInterrupt()), 1)
 
     again, model = Job(folder, said.append), Model(review)
     again.prepare(book, "1.2", minutes=20, audience="a", ask="")
-    again.make(model, "a", 20, "", 1)
+    again.make(model, 1)
     assert len(model.calls) == 1 and "deck.json" in model.calls[0][1] and "slides-1.png" in model.calls[0][1]
     assert again.deck().slides[1].title == "Better" and again.info["stage"] == "done" and again.info["cost"] == 1.0
     assert len(list((folder/"preview").glob("*.png"))) == 3 and (folder/"history"/"deck-01.json").exists()
@@ -170,6 +171,39 @@ def test_interrupted_run_resumes_and_hand_edits_survive(book, tmp_path):
         file.write(b" ")
     assert cli.main(["build", str(folder)]) == 0
     assert (folder/"lecture-edited-1.pptx").exists()
+
+
+def plan(*titles, pages=(1,)):
+    return Outline(title="Plan", objectives=["Do it"], prerequisites=["Sums"], density="concise",
+                   slides=[Part(title=t, covers="Shows it", pages=list(pages), minutes=5) for t in titles or "ABC"])
+
+
+@office
+def test_outline_waits_for_approval(book, tmp_path, monkeypatch, capsys):
+    folder = tmp_path/"lecture"
+    model = Model(plan(pages=(9,)), plan(), plan("A", "B", "Changed"), deck(), Review(summary="Fine.", edits=[]))
+    monkeypatch.setattr(author, "backend", lambda *_: model)
+    outline = ["outline", str(book), "1.2", "--out", str(folder), "--minutes", "20"]
+    assert cli.main(outline) == 0
+    assert "outside 1 to 2" in model.calls[1][0]    # A page that does not exist was sent back.
+    assert "bookdeck write" in capsys.readouterr().out and not (folder/"deck.json").exists()
+    file = folder/"outline.md"
+    assert "1. A  (book p. 3; 5 min)" in file.read_text() and "Slide density: concise" in file.read_text()
+    assert cli.main(outline) == 0 and len(model.calls) == 2    # Asking again neither pays nor overwrites.
+
+    file.write_text(file.read_text()+"4. My own slide\n")
+    assert cli.main(["revise", str(folder), "rename C"]) == 0
+    assert "outline.md" in model.calls[2][1] and "rename C" in model.calls[2][0]
+    assert "My own slide" in (folder/"history"/"outline-01.md").read_text() and "Changed" in file.read_text()
+
+    edited = file.read_text().replace("Changed", "Mine {x}")
+    file.write_text("")
+    assert cli.main(["write", str(folder)]) == 1 and len(model.calls) == 3
+    file.write_text(edited)
+    assert cli.main(["write", str(folder)]) == 0
+    assert all("Mine {x}" in prompt for prompt, _ in model.calls[3:]) and len(model.calls) == 5
+    assert Job(folder).info["stage"] == "done" and (folder/"lecture.pptx").exists()
+    assert cli.main(["write", str(folder)]) == 1 and cli.main(outline) == 1 and len(model.calls) == 5
 
 
 def test_unusable_answers_are_retried_once(tmp_path):
@@ -234,6 +268,27 @@ def test_api_request(book, tmp_path, monkeypatch):
         server.shutdown()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="uses a shell script")
+def test_claude_code_is_found_off_the_path_and_uses_the_login(tmp_path, monkeypatch):
+    program = tmp_path/".local"/"bin"/"claude"
+    program.parent.mkdir(parents=True)
+    program.write_text("""#!/bin/sh
+/bin/cat > prompt.txt
+echo "{\\"structured_output\\": {\\"key\\": \\"$ANTHROPIC_API_KEY\\"}, \\"total_cost_usd\\": 1}"
+""")
+    program.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
+    model = author.backend("auto", author.MODEL, "medium")
+    assert model.ask(tmp_path, "Write", [], Deck) == ({"key": ""}, 1)
+    assert (tmp_path/"prompt.txt").read_text().endswith("Write")
+    program.unlink()
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    with pytest.raises(ValueError, match="run 'claude' once"):
+        author.backend("auto", author.MODEL, "medium")
+
+
 def test_missing_api_key_is_explained(book, tmp_path, monkeypatch, capsys):
     pytest.importorskip("anthropic")
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
@@ -241,6 +296,38 @@ def test_missing_api_key_is_explained(book, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert cli.main(["make", str(book), "1", "--with", "api", "--out", str(tmp_path/"out")]) == 1
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+
+
+def test_window_outline(book, tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from bookdeck.window import Window
+    app = QApplication.instance() or QApplication([])
+    window = Window(QSettings(str(tmp_path/"s.ini"), QSettings.Format.IniFormat))
+    window.load(book)
+    alpha, beta = (window.tree.topLevelItem(0).child(i) for i in (0, 1))
+    window.tree.setCurrentItem(beta)
+    assert window.make.text() == "Make outline"
+    file = window.folder/"outline.md"
+    file.parent.mkdir(parents=True)
+    file.write_text("1. Théorème\n", encoding="utf8")
+    (window.folder/"job.json").write_text(json.dumps(dict(stage="outlined", minutes=25, audience="a", ask="")))
+    window.selected()
+    assert window.outline.toPlainText() == "1. Théorème\n" and window.views.currentWidget() is window.outline
+    assert window.make.text() == "Approve and write lecture" and not window.minutes.isEnabled() and "25-minute" in window.status.text()
+    window.outline.setPlainText("1. Mine\n")
+    window.tree.setCurrentItem(alpha)    # Leaving the section neither loses the edit nor clears the file.
+    assert window.outline.toPlainText() == "" and file.read_text() == "1. Mine\n"
+    window.tree.setCurrentItem(beta)
+    assert window.outline.toPlainText() == "1. Mine\n"
+    started = []
+    monkeypatch.setattr(window.process, "start", lambda program, arguments: started.append(arguments[2:]))
+    window.start()
+    assert started == [["write", str(window.folder)]]
+    window.close()
+    app.processEvents()
 
 
 def test_window(book, tmp_path, monkeypatch):
@@ -259,12 +346,17 @@ def test_window(book, tmp_path, monkeypatch):
     monkeypatch.setattr(window.process, "start", lambda program, arguments: started.append(arguments))
     window.start()
     args = cli.parser().parse_args(started[0][2:])
-    assert args.pages == "3-4" and args.name == "1.2 Beta" and args.minutes == 50
+    assert args.command == "outline" and args.pages == "3-4" and args.name == "1.2 Beta" and args.minutes == 50
     window.folder.mkdir(parents=True)
     (window.folder/"job.json").write_text(json.dumps(dict(stage="written", minutes=25, audience="a", ask="")))
     window.refresh()
     assert window.make.text() == "Continue lecture"
     window.start()
-    assert cli.parser().parse_args(started[1][2:]).minutes == 25
+    assert started[1][2:] == ["write", str(window.folder)]
+    (window.folder/"job.json").write_text(json.dumps(dict(stage="prepared", minutes=25, audience="a", ask="")))
+    window.approve.setChecked(False)
+    window.start()
+    args = cli.parser().parse_args(started[2][2:])
+    assert args.command == "make" and args.minutes == 25
     window.close()
     app.processEvents()

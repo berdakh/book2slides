@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 
 from bookdeck import author, render, source
-from bookdeck.deck import Deck, Review, apply
+from bookdeck.deck import Deck, Outline, Review, apply, outline_text
 
 
 def digest(path):
@@ -23,6 +23,7 @@ class Job:
     def __init__(self, folder, say=print):
         self.folder, self.say = Path(folder), say
         self.file, self.deck_file = self.folder/"job.json", self.folder/"deck.json"
+        self.outline_file = self.folder/"outline.md"
         self.pdf, self.figures = self.folder/"source.pdf", self.folder/"figures"
         self.pptx, self.preview = self.folder/"lecture.pptx", self.folder/"preview"
         self.info = json.loads(self.file.read_text(encoding="utf8")) if self.file.exists() else {}
@@ -60,13 +61,48 @@ class Job:
         except (OSError, ValueError) as exc:
             raise ValueError(f"{self.deck_file} is missing or invalid: {exc}") from exc
 
-    def keep(self, deck):
+    def keep(self, path, text):
         """Every version stays in history/, including your own edits."""
-        if self.deck_file.exists():
+        if path.exists():
             history = self.folder/"history"
             history.mkdir(exist_ok=True)
-            shutil.copy2(self.deck_file, history/f"deck-{len(list(history.glob('deck-*.json')))+1:02}.json")
-        save(self.deck_file, deck.model_dump_json(indent=2))
+            number = len(list(history.glob(f"{path.stem}-*{path.suffix}")))+1
+            shutil.copy2(path, history/f"{path.stem}-{number:02}{path.suffix}")
+        save(path, text)
+
+    def about(self):
+        return self.info["name"], self.info["book"], self.sheets(), self.info["audience"], self.info["minutes"], self.info["ask"]
+
+    def outline(self, model, request=""):
+        """Propose the outline, or change the one on disk, and stop there for the lecturer's approval."""
+        if self.info["stage"] not in ("prepared", "outlined"):
+            raise ValueError(f"{self.folder} already holds a written lecture. Add --redo to start again from a new outline.")
+        if self.info["stage"] == "outlined" and not request:
+            self.say(f"There is already an outline in {self.outline_file}.")
+            return
+        self.say(f"{'Changing' if request else 'Planning'} the outline with {model.name} ({model.model})...")
+        labels, files = self.info["labels"], [self.pdf, *self.sheets()]
+        if request:
+            self.approved()    # Refuse to change an outline that is missing or empty.
+            files.append(self.outline_file)
+
+        def accept(outline):
+            if len(outline.slides) < 3:
+                raise ValueError("The outline has fewer than three slides.")
+            if any(not 1 <= p <= len(labels) for part in outline.slides for p in part.pages):
+                raise ValueError(f"The outline refers to pages outside 1 to {len(labels)}.")
+            return outline
+        plan, cost = author.validated(model, self.folder, author.outline_prompt(*self.about(), request=request), files, Outline, accept)
+        self.keep(self.outline_file, outline_text(plan, labels))
+        self.record(stage="outlined", cost=self.info["cost"]+cost)
+        self.say(f"Outline: {len(plan.slides)} slides, about {sum(p.minutes for p in plan.slides):.0f} minutes, "
+                 f"about ${self.info['cost']:.2f} so far at API list prices.")
+
+    def approved(self):
+        text = self.outline_file.read_text(encoding="utf8").strip() if self.outline_file.exists() else ""
+        if not text:
+            raise ValueError(f"{self.outline_file} is missing or empty. Earlier versions are in {self.folder/'history'}.")
+        return text
 
     def build(self):
         """deck.json to PPTX and previews. A PPTX changed in PowerPoint is set aside, never lost."""
@@ -86,17 +122,18 @@ class Job:
         slides = render.contact_sheets([(f"Slide {i}", p) for i, p in enumerate(images, 1)], self.folder, "slides")
         return faults, slides
 
-    def write(self, model, audience, minutes, extra):
+    def write(self, model):
+        outline = self.approved() if self.info["stage"] == "outlined" else ""
         self.say(f"Writing the lecture with {model.name} ({model.model})...")
-        prompt = author.write_prompt(self.info["name"], self.info["book"], self.sheets(), audience, minutes, extra)
+        prompt = author.write_prompt(*self.about(), outline=outline)
 
         def accept(deck):
             if len(deck.slides) < 3:
                 raise ValueError("The deck has fewer than three slides.")
             return deck
         deck, cost = author.validated(model, self.folder, prompt, [self.pdf, *self.sheets()], Deck, accept)
-        self.keep(deck)
-        self.record(stage="written", cost=self.info["cost"]+cost)
+        self.keep(self.deck_file, deck.model_dump_json(indent=2))
+        self.record(stage="written", outline=outline, cost=self.info["cost"]+cost)
         self.say(f"Wrote {len(deck.slides)} slides.")
 
     def edits(self, model, prompt, slides):
@@ -104,7 +141,7 @@ class Job:
         files = [self.deck_file, self.pdf, *self.sheets(), *slides]
         (review, edited), cost = author.validated(model, self.folder, prompt, files, Review, lambda r: (r, apply(deck, r)))
         if review.edits:
-            self.keep(edited)
+            self.keep(self.deck_file, edited.model_dump_json(indent=2))
         self.record(cost=self.info["cost"]+cost, summary=review.summary)
         return review
 
@@ -117,14 +154,18 @@ class Job:
         timing = f"The notes have {words} words and the lecture has time for about {wanted}."
         if abs(words-wanted) > .12*wanted:
             timing += f" Bring them within 10% by {'cutting or tightening the least useful slides' if words > wanted else 'explaining the hardest steps more fully'}."
-        review = self.edits(model, author.REVIEW.format(timing=timing, previews=", ".join(p.name for p in slides), faults=listed), slides)
+        outline = self.info.get("outline", "")
+        if outline:
+            outline = ("The lecturer approved the outline below. Keep its topics, order and slide density; fix slides rather than "
+                       f"dropping them, and report anything in it that disagrees with the book.\n\n<outline>\n{outline}\n</outline>\n\n")
+        review = self.edits(model, author.REVIEW.format(outline=outline, timing=timing, previews=", ".join(p.name for p in slides), faults=listed), slides)
         self.say(f"Review: {len(review.edits)} edits. {review.summary}")
         self.record(reviews=self.info.get("reviews", 0)+1)
         return bool(review.edits)
 
-    def make(self, model, audience, minutes, extra, rounds):
-        if self.info["stage"] == "prepared":
-            self.write(model, audience, minutes, extra)
+    def make(self, model, rounds):
+        if self.info["stage"] in ("prepared", "outlined"):
+            self.write(model)
         if self.info["stage"] == "written":
             while self.info.get("reviews", 0) < rounds and self.review(model):
                 pass

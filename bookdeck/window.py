@@ -5,12 +5,13 @@ import sys
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QSplitter,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from bookdeck import source
 from bookdeck.cli import slug
+from bookdeck.job import save
 
 
 class Window(QMainWindow):
@@ -40,6 +41,8 @@ class Window(QMainWindow):
         self.minutes = QSpinBox(minimum=5, maximum=180, value=int(self.settings.value("minutes", 50)), suffix=" min")
         self.audience = QLineEdit(str(self.settings.value("audience", "university students meeting this topic for the first time")))
         self.ask = QLineEdit(placeholderText="optional, e.g. include a short in-class exercise")
+        self.approve = QCheckBox("Let me approve the outline first", checked=self.settings.value("approve", "true") != "false")
+        self.approve.toggled.connect(self.refresh)
         self.make = QPushButton("Make lecture")
         self.make.clicked.connect(self.start)
         left, form = QVBoxLayout(), QFormLayout()
@@ -48,15 +51,21 @@ class Window(QMainWindow):
         for label, widget in (("Pages", self.pages), ("Length", self.minutes), ("Audience", self.audience), ("Requests", self.ask)):
             form.addRow(label, widget)
         left.addLayout(form)
+        left.addWidget(self.approve)
         left.addWidget(self.make)
 
         self.slides = QListWidget(viewMode=QListWidget.ViewMode.IconMode, resizeMode=QListWidget.ResizeMode.Adjust,
                                   movement=QListWidget.Movement.Static, spacing=8)
         self.slides.setIconSize(QSize(352, 198))
         self.slides.itemDoubleClicked.connect(lambda item: self.show_file(Path(item.data(Qt.ItemDataRole.UserRole))))
+        self.outline = QPlainTextEdit()
+        self.outline.textChanged.connect(self.save_outline)
+        self.views = QStackedWidget()
+        self.views.addWidget(self.slides)
+        self.views.addWidget(self.outline)
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=2000)
         self.log.setMaximumHeight(150)
-        self.request = QLineEdit(placeholderText="Ask for a change, e.g. “split slide 9 and add a numeric example”")
+        self.request = QLineEdit()
         self.request.returnPressed.connect(self.revise)
         self.revise_button = QPushButton("Change")
         self.revise_button.clicked.connect(self.revise)
@@ -69,7 +78,7 @@ class Window(QMainWindow):
         right, bar = QVBoxLayout(), QHBoxLayout()
         self.status = QLabel("Open a textbook to begin.")
         right.addWidget(self.status)
-        right.addWidget(self.slides, 1)
+        right.addWidget(self.views, 1)
         bar.addWidget(self.request, 1)
         for button in (self.revise_button, self.stop, self.powerpoint, self.files):
             bar.addWidget(button)
@@ -128,6 +137,15 @@ class Window(QMainWindow):
         if self.pdf and choice:
             self.folder = self.pdf.parent/"lectures"/slug(self.pdf.stem)/slug(choice[1])
         self.refresh()
+        if self.info().get("stage") == "outlined":
+            self.explain_outline()
+
+    def explain_outline(self):
+        self.status.setText(f"Outline for a {self.info()['minutes']}-minute lecture. Edit it here (it saves as you type), then approve it.")
+
+    def save_outline(self):
+        if self.info().get("stage") == "outlined":
+            save(self.folder/"outline.md", self.outline.toPlainText())
 
     def info(self):
         try:
@@ -139,12 +157,29 @@ class Window(QMainWindow):
         busy = self.process.state() != QProcess.ProcessState.NotRunning
         info = self.info()
         ready = info.get("stage") == "done" and (self.folder/"lecture.pptx").exists()
-        for widget in (self.open_button, self.tree, self.pages, self.minutes, self.audience, self.ask):
+        stage = info.get("stage")
+        outlined = stage == "outlined"
+        for widget in (self.open_button, self.tree, self.pages):
             widget.setEnabled(not busy)
+        for widget in (self.minutes, self.audience, self.ask, self.approve):
+            widget.setEnabled(not busy and stage not in ("outlined", "written"))    # Settled once the outline exists.
         self.make.setEnabled(bool(not busy and self.pdf and self.choice()))
-        self.make.setText("Make again (keeps the old one)" if ready else "Continue lecture" if info else "Make lecture")
-        for widget in (self.request, self.revise_button, self.powerpoint, self.files):
-            widget.setEnabled(bool(ready and not busy))
+        first = "outline" if self.approve.isChecked() else "lecture"
+        self.make.setText("Approve and write lecture" if outlined else "Continue lecture" if stage == "written" else
+                          f"Make {first} again (keeps the old one)" if ready else f"Continue {first}" if info else f"Make {first}")
+        for widget in (self.request, self.revise_button, self.files):
+            widget.setEnabled(bool((ready or outlined) and not busy))
+        self.powerpoint.setEnabled(bool(ready and not busy))
+        self.request.setPlaceholderText("Ask Claude to change the outline, e.g. “add a second worked example and drop the history”" if outlined
+                                        else "Ask for a change, e.g. “split slide 9 and add a numeric example”")
+        self.views.setCurrentWidget(self.outline if outlined else self.slides)
+        self.outline.setReadOnly(busy)
+        file = self.folder/"outline.md" if outlined else None
+        text = file.read_text(encoding="utf8") if file and file.exists() else ""
+        if text != self.outline.toPlainText():
+            self.outline.blockSignals(True)
+            self.outline.setPlainText(text)
+            self.outline.blockSignals(False)
         self.stop.setEnabled(busy)
         self.slides.clear()
         for path in sorted((self.folder/"preview").glob("*.png")) if self.folder and not busy else ():
@@ -160,6 +195,9 @@ class Window(QMainWindow):
 
     def start(self):
         choice, info = self.choice(), self.info()
+        if info.get("stage") in ("outlined", "written"):
+            self.command("write", self.folder)
+            return
         minutes, audience, ask = self.minutes.value(), self.audience.text().strip(), self.ask.text().strip()
         redo = []
         if info.get("stage") == "done":
@@ -168,7 +206,8 @@ class Window(QMainWindow):
             minutes, audience, ask = info["minutes"], info["audience"], info["ask"]
         self.settings.setValue("minutes", minutes)
         self.settings.setValue("audience", audience)
-        self.command("make", self.pdf, "--pages", choice[0], "--name", choice[1], "--out", self.folder, "--minutes", minutes,
+        self.settings.setValue("approve", "true" if self.approve.isChecked() else "false")
+        self.command("outline" if self.approve.isChecked() else "make", self.pdf, "--pages", choice[0], "--name", choice[1], "--out", self.folder, "--minutes", minutes,
                      "--audience", audience, "--ask", ask, *redo)
 
     def revise(self):
@@ -188,6 +227,8 @@ class Window(QMainWindow):
         if not code:
             self.request.clear()
         self.refresh()
+        if not code and self.info().get("stage") == "outlined":
+            self.explain_outline()
 
     def show_file(self, path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
