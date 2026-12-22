@@ -584,3 +584,59 @@ def test_connection_dialog(window, ring, monkeypatch):
     assert "session" not in " ".join(window.started[-1])
     assert window.process.processEnvironment().value("ANTHROPIC_API_KEY") == "sk-ant-session"
     dialog.reject()
+
+
+def test_six_steps_and_the_guide(window):
+    window.tree.setCurrentItem(None)
+    now = lambda: ([b.isEnabled() for b in window.steps].count(True), window.step)
+    assert now() == (2, 2) and window.steps[0].text() == "✓ Step 1 · Import"
+    window.guide()
+    guide = window.wizard
+    assert guide.isVisible() and "Step 2 of 6" in guide.where.text() and not guide.main.isEnabled()
+
+    names = [guide.section.itemText(i).strip() for i in range(guide.section.count())]
+    assert names == ["1 First  (1–4)", "1.1 Alpha  (1–3)", "1.2 Beta  (3–4)", "2 Second  (5–6)"]
+    guide.section.setCurrentIndex(2)
+    guide.section.activated.emit(2)
+    assert window.choice() == ("3-4", "1.2 Beta") and guide.main.isEnabled()
+    guide.range.setText("2-3")
+    guide.range.textEdited.emit("2-3")
+    assert window.choice()[0] == "2-3" and guide.section.currentIndex() == -1
+    window.tree.itemClicked.emit(beta(window), 0)    # Choosing in the main window shows in the guide.
+    assert guide.section.currentIndex() == 2 and guide.range.text() == ""
+    guide.minutes.setValue(15)
+    guide.ask.setPlainText("- one quiz")
+    guide.main.click()
+    args = cli.parser().parse_args(window.started[-1])
+    assert (args.command, args.minutes, args.ask, args.pages) == ("outline", 15, "- one quiz", "3-4")
+
+    job_file(window.folder, "outlined")
+    (window.folder/"outline.md").write_text("# T\n1. A\n   x\n2. B\n")
+    window.finished(0)    # The guide moves on with the work.
+    assert now() == (3, 3) and "2 slides planned for 25 minutes" in guide.proposal.text()
+    guide.back.click()
+    assert window.step == 2 and "already has an outline" in guide.planning.text() and not guide.main.isEnabled()
+    guide.next.click()
+    guide.change.setText("add a proof")
+    guide.changed.click()
+    assert window.started[-1][0] == "revise" and window.started[-1][-1] == "add a proof"
+    guide.main.click()
+    assert window.started[-1][0] == "write"
+
+    job_file(window.folder, "written")
+    window.finished(1)
+    assert now() == (4, 4) and guide.main.text() == "Continue writing" and guide.main.isEnabled()
+    job_file(window.folder, "done", summary="All good.")
+    (window.folder/"lecture.pptx").write_bytes(b"x")
+    window.finished(0)
+    assert now() == (6, 5) and guide.verdict.toPlainText() == "All good."
+    guide.main.click()
+    assert window.step == 6 and guide.main.text() == "Open PowerPoint"
+    guide.close()
+    window.steps[1].click()
+    assert guide.isVisible() and window.step == 2
+    guide.auto.setChecked(False)
+    guide.close()
+    window.steps[4].click()
+    window.finished(0)
+    assert not guide.isVisible() and window.step == 5

@@ -19,6 +19,7 @@ from bookdeck.connection import NAMES, Connection
 from bookdeck.deck import Slide
 from bookdeck.job import Job, save
 from bookdeck.viewer import Viewer
+from bookdeck.wizard import STEPS, Wizard
 
 DENSITY = {"Claude decides": "", "Concise": "Slide density: concise, at most about 30 words on a slide.",
            "Standard": "Slide density: standard, about 60 words on a slide.",
@@ -65,7 +66,8 @@ class Window(QMainWindow):
         self.setWindowTitle("Book2Slides")
         self.settings = settings or QSettings("Book2Slides", "bookdeck")
         self.pdf = self.folder = None
-        self.session, self.began, self.task = {}, 0, ""
+        self.session, self.began, self.task, self.job = {}, 0, "", ""
+        self.step, self.wizard = 1, None
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.process.readyReadStandardOutput.connect(self.output)
@@ -141,6 +143,7 @@ class Window(QMainWindow):
         for column in (1, 2):
             self.tree.header().setSectionResizeMode(column, self.tree.header().ResizeMode.ResizeToContents)
         self.tree.currentItemChanged.connect(self.section_chosen)
+        self.tree.itemClicked.connect(self.pick)
         layout = QVBoxLayout()
         layout.addWidget(self.search)
         layout.addWidget(self.tree)
@@ -275,7 +278,29 @@ class Window(QMainWindow):
         self.action(info, "&How it works", lambda: QMessageBox.information(self, "How it works", HELP), "F1")
         self.action(info, "Project page", lambda: QDesktopServices.openUrl(QUrl("https://github.com/berdakh/book2slides")))
 
-        tools = self.addToolBar("Steps")
+        guide = self.addToolBar("Step by step")
+        guide.setObjectName("guide")
+        guide.setMovable(False)
+        self.steps = []
+        for number, name in enumerate(STEPS, 1):
+            button = QToolButton(checkable=True)
+            button.clicked.connect(lambda _=False, number=number: self.go(number, True))
+            button.setStyleSheet("QToolButton {padding: 5px 11px; margin: 2px; border: 1px solid palette(mid); border-radius: 3px}"
+                                 "QToolButton:checked {background: #0f766e; color: white; border-color: #0f766e; font-weight: bold}")
+            guide.addWidget(button)
+            self.steps.append(button)
+        guide.addSeparator()
+        ask = QToolButton(text="What’s next?", toolTip="Open the step-by-step guide")
+        ask.clicked.connect(self.guide)
+        guide.addWidget(ask)
+        self.action(info, "&What’s next?", self.guide, "F2")
+        auto = self.action(info, "Open the guide automatically", lambda: None)
+        auto.setCheckable(True)
+        auto.setChecked(self.guided())
+        auto.toggled.connect(lambda on: self.settings.setValue("wizard", "true" if on else "false"))
+        info.aboutToShow.connect(lambda: auto.setChecked(self.guided()))
+        self.addToolBarBreak()
+        tools = self.addToolBar("Actions")
         tools.setObjectName("steps")
         tools.setMovable(False)
         for item in (self.open_action, None, self.propose, self.write, self.check, self.update_action, self.powerpoint, None, self.stop):
@@ -293,6 +318,59 @@ class Window(QMainWindow):
         self.use_connection(self.kind)
         self.model.currentTextChanged.connect(lambda text: self.settings.setValue("model/"+self.kind, text))
         self.effort.currentTextChanged.connect(lambda text: self.settings.setValue("effort", text))
+
+    # The six steps
+
+    def guided(self):
+        return self.settings.value("wizard", "true") != "false"
+
+    def due(self):
+        """The step this lecture is at."""
+        stage = self.info().get("stage")
+        if self.running():
+            return {"outline": 2, "make": 4, "write": 4}.get(self.job, 3 if stage == "outlined" else 5)
+        return 1 if not self.pdf else {"outlined": 3, "written": 4, "done": 5}.get(stage, 2)
+
+    def reachable(self, step):
+        return step <= max(self.due(), 2 if self.pdf else 1) or step == 6 and self.due() == 5
+
+    def go(self, step, guide=False):
+        """Show a step: bring its panel forward, and the guide if wanted."""
+        if self.reachable(step):
+            self.step = step
+            if step == 2:
+                self.docks[1].show()
+            elif step == 3:
+                self.tabs.setCurrentWidget(self.outline)
+            elif step == 4 and self.running():
+                self.lower.setCurrentWidget(self.log)
+            elif step > 4:
+                self.tabs.setCurrentWidget(self.slides)
+        self.show_steps()
+        if guide and self.guided():
+            self.guide()
+
+    def guide(self):
+        if not self.wizard:
+            self.wizard = Wizard(self)
+        self.wizard.auto.setChecked(self.guided())
+        self.wizard.sync()
+        if not self.wizard.isVisible():
+            self.wizard.adjustSize()
+            self.wizard.show()
+            # Over the lecture plan, which the guide repeats, so the outline and the slides stay visible.
+            corner = self.mapToGlobal(self.rect().bottomLeft())
+            self.wizard.move(corner.x()+8, corner.y()-self.wizard.frameGeometry().height()-8)
+        self.wizard.raise_()
+
+    def show_steps(self):
+        due = self.due()
+        for number, (button, name) in enumerate(zip(self.steps, STEPS), 1):
+            button.setText(f"{'✓ ' if number < due else ''}Step {number} · {name}")
+            button.setEnabled(self.reachable(number))
+            button.setChecked(number == self.step)
+        if self.wizard:
+            self.wizard.sync()
 
     # Settings
 
@@ -313,6 +391,7 @@ class Window(QMainWindow):
         self.model.setCurrentText(chosen)
         self.model.blockSignals(False)
         self.engine_button.setText(f"AI: {NAMES[kind]}")
+        self.show_steps()
 
     def connection(self):
         dialog = Connection(self, self.kind, self.session)
@@ -440,6 +519,13 @@ class Window(QMainWindow):
             first = min(last, old[0]) if old else last
         self.pages.setText(f"{first}-{last}")
 
+    def pick(self, item, *_):
+        """Choosing the section that is already current must still replace typed pages."""
+        if item is not self.tree.currentItem():
+            self.tree.setCurrentItem(item)
+        elif self.pages.text():
+            self.section_chosen(item)
+
     def section_chosen(self, item, *_):
         if item:
             self.pages.clear()
@@ -463,6 +549,7 @@ class Window(QMainWindow):
     def selected(self, *_):
         choice = self.choice()
         self.folder = self.lecture_folder(choice[1]) if self.pdf and choice else None
+        self.step = self.due()
         self.refresh()
         self.tabs.setCurrentWidget(self.slides if self.info().get("stage") == "done" else self.outline)
 
@@ -514,6 +601,7 @@ class Window(QMainWindow):
         self.fill_slides()
         self.fill_figures(info)
         self.fill_record(info)
+        self.show_steps()
 
     @staticmethod
     def fill(editor, text):
@@ -601,6 +689,7 @@ class Window(QMainWindow):
         deck.slides[self.slides.currentRow()] = slide
         save(job.deck_file, deck.model_dump_json(indent=2))
         self.update_action.setEnabled(True)
+        self.show_steps()
 
     def save_notes(self):
         self.save_slide(self.current().model_copy(update={"notes": self.notes.toPlainText()}))
@@ -648,7 +737,7 @@ class Window(QMainWindow):
     def command(self, task, *arguments):
         self.log.clear()
         self.lower.setCurrentWidget(self.log)
-        self.task, self.began = task, time.monotonic()
+        self.task, self.job, self.began = task, arguments[0], time.monotonic()
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONUNBUFFERED", "1")
         for name, value in self.session.items():
@@ -657,11 +746,14 @@ class Window(QMainWindow):
         self.process.start(sys.executable, ["-m", "bookdeck", *map(str, arguments)])
         self.clock.start()
         self.tick()
+        self.step = self.due()
         self.refresh()
 
     def tick(self):
         seconds = int(time.monotonic()-self.began)
         self.state.setText(f"{self.task}: {seconds//60}:{seconds%60:02}")
+        if self.wizard and self.wizard.isVisible():
+            self.wizard.sync()
 
     def start(self, command):
         """'outline' stops for approval; 'make' writes the lecture straight away."""
@@ -704,9 +796,15 @@ class Window(QMainWindow):
         self.state.setText(f"{self.task}: {'done' if not code else 'stopped, see Messages'}")
         if not code:
             self.request.clear()
+        if self.job != "build" or code:    # Rebuilding belongs to the export step, so stay there.
+            self.step = self.due()
+        else:
+            self.step = 6
         self.refresh()
         if not code:
             self.tabs.setCurrentWidget(self.outline if self.info().get("stage") == "outlined" else self.slides)
+        if self.guided():
+            self.guide()
 
     def show_file(self, path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
@@ -729,6 +827,8 @@ def main():
     app.setStyle("Fusion")
     window = Window()
     window.show()
+    if window.guided():
+        window.guide()
     return app.exec()
 
 

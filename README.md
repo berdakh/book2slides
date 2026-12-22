@@ -14,6 +14,8 @@ bookdeck revise lectures/book/3.8-orthogonal-projections "split slide 9 and add 
 `bookdeck-window` shows the book, the plan, the outline and the slides side by side. Every panel can be resized, moved, floated or
 hidden (View menu), and the layout is remembered.
 
+- **Steps 1 to 6** across the top (Import, Outline, Approve, Generate, Review, Export) show where a lecture is. **What's next?** (F2) opens
+  a guide that takes you through each step. Untick "Open this guide automatically" once you know the way.
 - **Book contents** and **Source PDF:** filter chapters, search the book, zoom, and mark any page range with "Start here" and "End here".
 - **Lecture plan:** length, audience, requests, density, model, effort, review rounds and where to save.
 - **Outline, Slides, Book figures:** click a slide or figure to see its book page. Double-click a figure to ask for it on a slide.
