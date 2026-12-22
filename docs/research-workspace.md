@@ -200,9 +200,20 @@ Settings offers a persistent light/dark theme, font size and per-project slide d
   lectures show ✓ and ◐ respectively; an empty circle indicates no saved agent results.
 - The source PDF viewer renders a single page on demand, with page number, zoom
   and detected scientific regions. Click **Open PDF window…** in the dock or
-  **View source PDF** in the outline review to open a larger, independent viewer
-  on the selected original page. Double-click the native title bar or use the
-  maximize button / F11 to maximize and restore the PDF and large review dialogs.
+  **View source PDF** in the outline review to open a larger, independent,
+  normal top-level window on the selected original page. Double-click its native
+  title bar or use **Maximize / restore** or F11 (the button also has a screen-fit
+  fallback if a window manager ignores maximize).
+- In course planning, **Select PDF pages…** opens that same viewer with a page
+  checklist. Click a page number to preview it; check pages individually or use
+  **Include current page**. For a continuous range, navigate to the first page,
+  click **Start range**, navigate to the last page and click **End range**. Or type ranges such as `6-12, 20, 35-40` and click **Add range**.
+  Ranges are inclusive and can be disjoint. The count and scope update immediately.
+  **Use selected pages** applies them to the PDF pages field; **Cancel** leaves
+  the previous input unchanged. Use **Build course outline** to create slides'
+  source outline locally. Existing saved courses and their generation checkpoints
+  are not edited: building a different scope creates a separate project.
+  These are physical PDF page numbers, not printed textbook page labels.
 - Click the PDF canvas to navigate with **Left/Right** (previous/next page),
   **Up/Down** (scroll at higher zoom; turn pages at the edges), **Page Up/Down**
   (turn pages), and **Home/End** (first/last page). The search and page-number

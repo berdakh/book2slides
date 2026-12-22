@@ -12,10 +12,12 @@ from PySide6.QtWidgets import (
     QWidget, QLabel, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox, QSpinBox,
     QLineEdit, QGraphicsView, QGraphicsScene, QFileDialog, QMessageBox, QPlainTextEdit,
     QProgressBar, QToolBar, QTreeWidgetItem, QFormLayout, QScrollArea, QFrame, QDialog, QCheckBox,
+    QListWidget, QListWidgetItem, QSplitter,
 )
 from PySide6.QtGui import QKeySequence
-from b2s_textbook_gui import label, button, enable_dialog_maximize, toggle_dialog_maximize
-from b2s_pdf import document, render_page
+from b2s_textbook_gui import label, button, toggle_dialog_maximize
+from b2s_pdf import document, render_page, page_numbers
+from b2s_textbook import compress_pages
 from b2s_theme import Design, THEMES, MODES
 from b2s_research_pipeline import read_json, write_json
 
@@ -96,9 +98,10 @@ class PDFViewer(QWidget):
 
     SEARCH_LIMIT = 20000
 
-    def __init__(self,parent=None, *, standalone=False):
+    def __init__(self,parent=None, *, standalone=False, select_pages=None):
         super().__init__(parent)
         self.path=None
+        self.select_pages=select_pages
         self.region_items=[]
         self._signature=None
         self._page_size=None
@@ -140,7 +143,7 @@ class PDFViewer(QWidget):
         row.addWidget(self.zoom,1)
         self.scope=label(""); row.addWidget(self.scope,1)
         if standalone:
-            self.maximize_btn=button("Maximize / restore",lambda:toggle_dialog_maximize(self.window()))
+            self.maximize_btn=button("Maximize / restore",lambda: self.window().toggle_maximize() if isinstance(self.window(), PDFWindow) else toggle_dialog_maximize(self.window()))
             self.maximize_btn.setToolTip("Maximize or restore this window (F11 or double-click the title bar)")
             row.addWidget(self.maximize_btn)
         col.addLayout(row)
@@ -485,6 +488,8 @@ class PDFViewer(QWidget):
 
     def open_window(self):
         if self.path:
+            if self.select_pages and self.select_pages(self):
+                return
             open_pdf_preview(self,self.path,self.page.value(),self.regions,self.scope.text(),
                              self.search.text(),self.zoom.currentIndex())
 
@@ -528,19 +533,246 @@ class PDFViewer(QWidget):
         if self.zoom.currentIndex()<2:QTimer.singleShot(0,self.apply_zoom)
 
 
-def open_pdf_preview(parent,path,number=1,regions=None,scope="",query="",zoom=0):
-    """Open the same viewer in a regular resizable, natively maximizable dialog."""
-    preview=enable_dialog_maximize(QDialog(parent))
-    preview.setWindowTitle("Original PDF")
-    preview.resize(1000,800)
+class PDFWindow(QDialog):
+    """A real independent window, not a window-manager transient dialog.
+
+    In particular, GNOME/Mutter on X11 may ignore maximize hints for dialogs.
+    Keep the normal window type and no transient parent even while exec() is
+    blocking the outline form. The parent supplies its theme, not its native
+    window relationship.
+    """
+    def __init__(self, owner):
+        super().__init__(None, Qt.Window | Qt.WindowSystemMenuHint |
+                         Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+        self.setSizeGripEnabled(True)
+        if owner.screen():self.setScreen(owner.screen())
+        # The course panel has a "window" attribute shadowing QWidget.window().
+        # Copy effective theme from its widget ancestry without a transient parent.
+        ancestor=owner
+        while ancestor is not None:
+            if ancestor.styleSheet():
+                self.setStyleSheet(ancestor.styleSheet())
+                break
+            ancestor=ancestor.parentWidget()
+        self._manual_restore=None
+        self._maximize_attempt=0
+        QShortcut(QKeySequence("F11"),self,activated=self.toggle_maximize)
+
+    def toggle_maximize(self):
+        self._maximize_attempt+=1
+        attempt=self._maximize_attempt
+        if self._manual_restore is not None:
+            old=self._manual_restore
+            self._manual_restore=None
+            self.showNormal()
+            self.setGeometry(old)
+        elif self.isMaximized():
+            self.showNormal()
+        else:
+            old=self.geometry()
+            self.showMaximized()
+            # Some X11 window managers acknowledge the state but do not resize
+            # the window. Fall back to fitting the usable screen, retaining the
+            # normal title bar and the previous geometry for restoration.
+            QTimer.singleShot(300,self,lambda:self._ensure_expanded(old,attempt))
+
+    def _ensure_expanded(self,old,attempt):
+        if not self.isVisible() or attempt!=self._maximize_attempt or self._manual_restore is not None:
+            return
+        screen=self.screen()
+        if not screen:return
+        available=screen.availableGeometry()
+        frame=self.frameGeometry()
+        if (self.isMaximized() and frame.width()>=available.width()-32
+                and frame.height()>=available.height()-32):
+            return
+        self.showNormal()
+        margins=self.windowHandle().frameMargins() if self.windowHandle() else None
+        target=available.marginsRemoved(margins) if margins is not None else available
+        self._manual_restore=old
+        self.setGeometry(target)
+
+
+class PDFPageSelection(QWidget):
+    """Choose physical PDF pages; checking a page never changes the source."""
+    def __init__(self,viewer,initial):
+        super().__init__(viewer.window())
+        self.viewer=viewer
+        self.selected=set()
+        self.count=viewer.page.maximum() if viewer.path else 0
+        self.anchor=None
+        self.signature=viewer._signature
+        self.path=viewer.path
+        self.result=None
+        layout=QVBoxLayout(self);layout.setContentsMargins(9,7,9,7);layout.setSpacing(8)
+        layout.addWidget(label("Pages for slides",True))
+        layout.addWidget(label("Check pages to include. Click a page to preview it. Numbers refer to physical PDF pages."))
+        self.current=QCheckBox("Include current page")
+        self.current.toggled.connect(self.toggle_current)
+        layout.addWidget(self.current)
+        row=QHBoxLayout()
+        self.start_btn=button("Start range",self.start_range)
+        self.start_btn.setToolTip("Set the first page of a range to the current PDF page.")
+        self.end_btn=button("End range",self.end_range)
+        self.end_btn.setToolTip("Include every page between the range start and the current PDF page.")
+        row.addWidget(self.start_btn);row.addWidget(self.end_btn);layout.addLayout(row)
+        self.list=QListWidget()
+        self.list.setAccessibleName("Select PDF pages for slides")
+        self.list.setUniformItemSizes(True)
+        self.list.setAlternatingRowColors(True)
+        self.list.setStyleSheet("QListWidget::item {padding: 4px 3px;}")
+        for number in range(1,self.count+1):
+            item=QListWidgetItem(f"Page {number}",self.list)
+            item.setData(Qt.UserRole,number)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Unchecked)
+        self.list.currentRowChanged.connect(self.goto_page)
+        self.list.itemChanged.connect(self.item_changed)
+        layout.addWidget(self.list,1)
+        self.range=QLineEdit()
+        self.range.setAccessibleName("Page ranges to add")
+        self.range.setPlaceholderText("e.g. 6-12, 20, 35-40")
+        self.range.returnPressed.connect(self.add_range)
+        row=QHBoxLayout();row.addWidget(self.range,1)
+        self.add_btn=button("Add range",self.add_range)
+        row.addWidget(self.add_btn);layout.addLayout(row)
+        row=QHBoxLayout()
+        self.all_btn=button("Select all",lambda:self.replace(range(1,self.count+1)))
+        self.clear_btn=button("Clear",self.clear)
+        row.addWidget(self.all_btn);row.addWidget(self.clear_btn);layout.addLayout(row)
+        self.summary=label()
+        layout.addWidget(self.summary)
+        self.error=label();self.error.setStyleSheet("color:#c27b26")
+        layout.addWidget(self.error)
+        self.use=button("Use selected pages",self.apply,True)
+        self.cancel=button("Cancel",viewer.window().reject)
+        layout.addWidget(self.use);layout.addWidget(self.cancel)
+        for control in self.findChildren(QPushButton):control.setAutoDefault(False)
+        # "all" is the untouched form default: start a fresh visual selection.
+        # A previously scoped course or explicit range is restored exactly.
+        if self.count and initial.strip().lower() not in ("","all"):
+            try:self.replace(page_numbers(re.sub(r"\s+","",initial),self.count))
+            except ValueError as exc:self.error.setText(str(exc))
+        viewer.page.valueChanged.connect(self.sync_current)
+        self.sync_current()
+        self.refresh()
+
+    def goto_page(self,row):
+        if row>=0 and self.viewer.path:
+            self.viewer.page.setValue(row+1)
+
+    def sync_current(self,*_):
+        number=self.viewer.page.value()
+        with QSignalBlocker(self.list):
+            self.list.setCurrentRow(number-1 if self.viewer.path else -1)
+            item=self.list.currentItem()
+            if item:self.list.scrollToItem(item)
+        with QSignalBlocker(self.current):
+            self.current.setText(f"Include current page (p. {number})")
+            self.current.setChecked(number in self.selected)
+        self.refresh()
+
+    def item_changed(self,item):
+        number=item.data(Qt.UserRole)
+        if item.checkState()==Qt.Checked:self.selected.add(number)
+        else:self.selected.discard(number)
+        self.error.clear()
+        self.sync_current()
+
+    def toggle_current(self,checked):
+        if self.viewer.path and self.count:
+            self.list.item(self.viewer.page.value()-1).setCheckState(Qt.Checked if checked else Qt.Unchecked)
+
+    def replace(self,pages):
+        self.selected=set(pages)
+        with QSignalBlocker(self.list):
+            for i in range(self.list.count()):
+                self.list.item(i).setCheckState(Qt.Checked if i+1 in self.selected else Qt.Unchecked)
+        self.error.clear()
+        self.sync_current()
+
+    def start_range(self):
+        if self.viewer.path:
+            self.anchor=self.viewer.page.value()
+            self.refresh()
+
+    def end_range(self):
+        if self.anchor is not None and self.viewer.path:
+            first,last=sorted((self.anchor,self.viewer.page.value()))
+            self.anchor=None
+            self.replace(self.selected.union(range(first,last+1)))
+
+    def clear(self):
+        self.anchor=None
+        self.replace(())
+
+    def add_range(self):
+        try:
+            pages=page_numbers(re.sub(r"\s+","",self.range.text()),self.count)
+        except ValueError as exc:
+            self.error.setText(str(exc));return
+        self.replace(self.selected.union(pages))
+        self.range.clear()
+
+    def refresh(self):
+        scope=compress_pages(self.selected)
+        count=len(self.selected)
+        self.summary.setText(f"{count} of {self.count} pages selected" + (f" · {scope}" if scope else ""))
+        # Avoid very long disjoint selections making the window unresizable.
+        self.summary.setMaximumHeight(76)
+        self.summary.setToolTip(scope)
+        available=bool(self.viewer.path and self.count)
+        for control in (self.current,self.list,self.range,self.add_btn,self.all_btn,self.clear_btn):
+            control.setEnabled(available)
+        self.start_btn.setText(f"Start: p. {self.anchor}" if self.anchor is not None else "Start range")
+        self.start_btn.setEnabled(available)
+        self.end_btn.setEnabled(available and self.anchor is not None)
+        self.use.setEnabled(available and bool(self.selected))
+
+    def apply(self):
+        if not self.selected:return
+        if (self.viewer.path!=self.path or self.viewer._signature!=self.signature
+                or not self.viewer._source_unchanged()):
+            self.error.setText("The source PDF changed. Close and reopen the viewer.")
+            self.use.setEnabled(False);return
+        self.result=compress_pages(self.selected)
+        self.viewer.window().accept()
+
+
+def open_pdf_preview(parent,path,number=1,regions=None,scope="",query="",zoom=0, *, selection=None):
+    """Open a normal maximizable PDF window; optionally return a page selection.
+
+    A read-only preview returns the dialog result as before. When selection is
+    supplied, return the compressed physical page range or None on cancellation.
+    Nothing is ever written to the PDF or project here.
+    """
+    preview=PDFWindow(parent)
+    preview.setWindowTitle("Select PDF pages for slides" if selection is not None else "Original PDF")
+    screen=preview.screen()
+    available=screen.availableGeometry() if screen else None
+    width=1280 if selection is not None else 1000
+    preview.resize(min(width,available.width()-36) if available else width,
+                   min(800,available.height()-64) if available else 800)
+    if available:preview.move(available.center()-preview.rect().center())
     viewer=PDFViewer(preview,standalone=True)
-    QVBoxLayout(preview).addWidget(viewer)
     viewer.set_source(path,number,regions,scope)
+    layout=QVBoxLayout(preview)
+    picker=None
+    if selection is not None:
+        splitter=QSplitter(Qt.Horizontal,preview)
+        picker=PDFPageSelection(viewer,selection)
+        picker.setMinimumWidth(245)
+        splitter.addWidget(picker);splitter.addWidget(viewer)
+        splitter.setStretchFactor(0,0);splitter.setStretchFactor(1,1)
+        splitter.setSizes([280,980])
+        layout.addWidget(splitter)
+    else:layout.addWidget(viewer)
     viewer.zoom.setCurrentIndex(zoom)
     if query:viewer.search.setText(query);viewer.highlight()
     viewer.view.setFocus(Qt.OtherFocusReason)
     try:
-        return preview.exec()
+        result=preview.exec()
+        return picker.result if picker is not None and result==QDialog.Accepted else (None if picker is not None else result)
     finally:
         viewer._close_scan()
         preview.deleteLater()
@@ -636,7 +868,7 @@ class ProfessionalWorkspace:
         self.markdown=MarkdownPanel(window)
         window.workspace_tabs.addTab(self.markdown,"Markdown studio")
 
-        self.pdf=PDFViewer(window)
+        self.pdf=PDFViewer(window, select_pages=self.open_pdf_selection)
         self.pdf_dock=window.dock("Source PDF",self.pdf,Qt.RightDockWidgetArea)
         self.dashboard=Dashboard(self)
         self.dashboard_dock=window.dock("Project overview",self.dashboard,Qt.RightDockWidgetArea)
@@ -698,7 +930,15 @@ class ProfessionalWorkspace:
 
     def source_waiting(self):
         p=self.panel
-        return bool(p.source and (not p.project or p.source!=p.project.source))
+        return bool(p.source and (not p.project or p.source!=p.project.source or
+                    (p.source.suffix.lower()==".pdf" and p.pages.text().strip()!=
+                     compress_pages(p.project.manifest["pages"]))))
+
+    def open_pdf_selection(self,viewer):
+        if self.mode=="planning" and not self.panel.is_busy() and self.panel.source==viewer.path:
+            self.panel.select_pdf_pages(viewer)
+            return True
+        return False
 
     def slide_ready(self, number):
         return all(role in self.states.get(number,{}).get("results",{})
@@ -798,10 +1038,12 @@ class ProfessionalWorkspace:
             action="Choose textbook"; callback=lambda: p.choose_source() if self.set_mode("planning") else None
         elif number==2:
             title="Plan your course"
-            detail="Textbook selected. Decide which PDF pages to teach and who the audience is. Then click Build course outline. This is local and does not use API credits."
-            if p.source and p.source.suffix.lower()!=".pdf":
+            if p.source and p.source.suffix.lower()==".pdf":
+                detail="Open the PDF window and check the pages you want to teach. You can also type a page range. Then choose your audience and build the outline locally, without API credits."
+                action="Select PDF pages";callback=lambda:p.select_pdf_pages() if self.set_mode("planning") else None
+            else:
                 detail="Textbook selected. Choose your audience, then click Build course outline. This is local and does not use API credits."
-            action="Set up outline";callback=setup_outline
+                action="Set up outline";callback=setup_outline
         elif number==3:
             title="Review the course outline"
             detail="The outline is available. Check chapter boundaries, lecture titles, learning objectives and slide targets. Mark front matter for exclusion if needed, then approve the outline."
@@ -992,9 +1234,9 @@ class ProfessionalWorkspace:
 
     def sync_pdf(self):
         p=self.panel.project
-        source=p.source if p else self.panel.source
+        source=(self.panel.source if self.mode=="planning" else p.source if p else self.panel.source)
         number=1;regions=[];scope=""
-        if p and source.suffix.lower()==".pdf":
+        if p and source==p.source and source.suffix.lower()==".pdf":
             blocks=p.range_info(self.panel.selected)
             if blocks:number=blocks[0].start
             scope=f"Lecture {self.panel.selected:03}"
