@@ -147,6 +147,9 @@ class Api:
         return dict(type=kind, source=dict(type="base64", media_type=media, data=data))
 
     def ask(self, folder, prompt, files, shape):
+        size = sum(p.stat().st_size for p in files)*4/3/1e6
+        if size > 31:
+            raise ValueError(f"These pages make a {size:.0f} MB request; the API accepts 32 MB. Choose a shorter section or use Claude Code.")
         content = []
         for path in files:
             if path.suffix != ".json":
@@ -161,6 +164,10 @@ class Api:
                     output_config=dict(effort=self.effort, format=dict(type="json_schema", schema=schema)),
                     messages=[dict(role="user", content=content)]) as stream:
                 message = stream.get_final_message()
+        except TypeError as exc:
+            if "authentication method" not in str(exc):
+                raise
+            raise ValueError("No API credentials found. Set ANTHROPIC_API_KEY, or run 'ant auth login'.") from None
         except self.sdk.AuthenticationError:
             raise ValueError("The API rejected the credentials. Check ANTHROPIC_API_KEY.") from None
         except self.sdk.APIStatusError as exc:

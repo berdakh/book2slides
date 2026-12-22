@@ -110,6 +110,14 @@ def test_display_math():
         mathtext.display(r"\begin{bmatrix}1")
 
 
+@pytest.mark.parametrize("latex, tidied", [
+    (r"\|x\|^2", r"\Vert x\Vert ^2"), (r"a \\| b", r"a \\| b"), (r"J := 1", r"J \coloneqq  1"), (r"x = -6", r"x ={-}6"), ("a-b", "a-b"),
+    (r"\Bigl\|x\Bigr\|", r"\Vert x\Vert "), (r"\Bigl(x\Bigr)", r"\Bigl(x\Bigr)")])
+def test_display_math_workarounds(latex, tidied):
+    assert mathtext.tidy(latex) == tidied
+    mathtext.display(latex.replace("|", "") if "\\\\" in latex else latex)
+
+
 def test_apply_uses_original_numbers():
     before = deck(*(slide(str(i)) for i in range(1, 5)))
     review = Review(summary="", edits=[
@@ -224,6 +232,15 @@ def test_api_request(book, tmp_path, monkeypatch):
             model.ask(tmp_path, "Write", [book], Deck)
     finally:
         server.shutdown()
+
+
+def test_missing_api_key_is_explained(book, tmp_path, monkeypatch, capsys):
+    pytest.importorskip("anthropic")
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert cli.main(["make", str(book), "1", "--with", "api", "--out", str(tmp_path/"out")]) == 1
+    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
 
 
 def test_window(book, tmp_path, monkeypatch):

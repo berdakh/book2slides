@@ -178,10 +178,19 @@ def rich(text):
     return runs
 
 
+def tidy(latex):
+    """Work around constructs that ziamath draws badly."""
+    source = latex.strip().strip("$").strip()
+    source = re.sub(r"(?<!\\)((?:\\\\)*)\\\|", r"\1\\Vert ", source)       # Norm bars, but not a row break before "|".
+    source = re.sub(r"\\[bB]igg?[lrm]?\s*(?=\\[a-zA-Z])", "", source)      # Sizes only work on plain delimiters.
+    source = re.sub(r":\s*=", r"\\coloneqq ", source)
+    return re.sub(r"(=|\\Rightarrow|\\le|\\ge)\s*-\s*(?=[\w\\])", r"\1{-}", source)    # Unary minus.
+
+
 @lru_cache(maxsize=512)
 def display(latex, color="#17324D"):
     """Return PNG bytes and the size in points at a 28 pt math size."""
-    source = latex.strip().strip("$").strip()
+    source = tidy(latex)
     try:
         svg = ziamath.Latex(source, size=28, color=color).svg()
         with pymupdf.open(stream=svg.encode(), filetype="svg") as doc:
