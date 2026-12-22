@@ -1,5 +1,9 @@
 # Book2Slides
 
+> **Start here: [bookdeck](bookdeck/README.md)** turns a chapter into a finished lecture with one command,
+> `bookdeck make book.pdf 3.8`. The [audit](docs/audit.md) explains why it replaces the workflow described below,
+> which is still installed.
+
 Book2Slides turns an approved chapter outline into an ordered set of lectures with native PowerPoint speaker notes. Start with [installation](#quick-install-on-pop_os-or-ubuntu-2204), then try the [two-lecture walkthrough](#offline-course-walkthrough) or [draft with a model](#draft-one-approved-lesson). The [development brief](docs/development.md) tracks broader goals.
 
 ## Desktop: unified Developer Workspace
