@@ -65,7 +65,7 @@ class SampleLibrary(QWidget):
         book = self.selected()
         cached = path_for(book, self.folder).is_file()
         idle = self.process is None
-        self.detail.setText(f"{book.publisher}\n" + ("Original scientific example with plots, text and equations." if not book.pdf else "Free access from the official publisher. Check the book’s license and attribution requirements before adapting or sharing exported material."))
+        self.detail.setText(f"{book.publisher}\n{book.license_notice}")
         self.download.setText("Download PDF" if book.pdf else "Prepare offline sample")
         self.download.setEnabled(idle and not cached)
         self.use.setEnabled(idle and (cached or not book.pdf))
@@ -75,7 +75,7 @@ class SampleLibrary(QWidget):
 
     def open_publisher(self):
         if self.selected().page:
-            QDesktopServices.openUrl(QUrl(self.selected().page))
+            QDesktopServices.openUrl(QUrl(self.selected().license_page))
 
     def import_selected(self):
         book = self.selected()
