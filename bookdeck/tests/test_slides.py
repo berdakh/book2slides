@@ -1,5 +1,7 @@
 """Revising old slides: the engine, the PDF conversion, the tab and courses made from slides."""
+from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
+from io import StringIO
 import json
 from pathlib import Path
 
@@ -192,7 +194,11 @@ def tab(window, monkeypatch):
     def command(task, *arguments):
         reviser.task = task
         reviser.commands.append(list(map(str, arguments)))
-        reviser.finished(cli.main(["slides", *map(str, arguments)]))
+        said = StringIO()
+        with redirect_stdout(said), redirect_stderr(said):
+            code = cli.main(["slides", *map(str, arguments)])
+        reviser.log.setPlainText(said.getvalue())
+        reviser.finished(code)
     monkeypatch.setattr(reviser, "command", command)
     window.tabs.setCurrentWidget(reviser)
     return reviser
@@ -241,6 +247,7 @@ def test_course_from_slides_only(tab, window, old, old_pdf, tmp_path, monkeypatc
     assert window.project.book is None and window.pdf is None and not window.course_buttons[-1].isEnabled()
     broken = tmp_path/"broken.pptx"
     broken.write_bytes(b"x")
+    monkeypatch.setattr("bookdeck.reviser.QMessageBox.warning", lambda *_: None)
     tab.add([old, broken, old_pdf])
     lectures = window.project.course.lectures
     assert [(l.title, l.pages) for l in lectures] == [("Old class", ""), ("Old", "")]    # The unreadable file is not in the plan.
@@ -311,3 +318,125 @@ def test_course_panel_stays_with_old_slides(tab, window, old, tmp_path):
     again.tabs.setCurrentWidget(again.outline)
     assert not any(d.isHidden() for d in again.docks)
     again.close()
+
+
+@pytest.fixture
+def maths(tmp_path):
+    """Formulas as LaTeX draws them: every raised or lowered part is a separate piece."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=362, height=272)
+    page.insert_text((100, 24), "Dual SVM", fontsize=14)
+    for x, y, text, size in ((46, 90, "min", 10), (80, 90, "q", 10), (86, 92, "nm", 7), (98, 90, "= z", 10), (112, 86, "T", 7), (112, 93, "n", 7), (117, 90, "z", 10),
+                             (28, 130, "a", 10), (34, 126, "T", 7), (34, 133, "m", 7), (41, 130, "= the unit direction", 10),
+                             (28, 150, "Large problems need a specal solver", 10)):
+        page.insert_text((x, y), text, fontsize=size)
+    for y in (130, 150):
+        page.insert_text((16, y), "•", fontsize=10)
+    path = tmp_path/"Maths.pdf"
+    doc.save(path)
+    return path
+
+
+def test_formulas_stay_as_drawn(maths, tmp_path):
+    shown = lambda name: [s.text_frame.text for s in Presentation(tmp_path/name).slides[0].shapes if s.has_text_frame]
+    unpdf.convert(maths, tmp_path/"a.pptx", tmp_path/"kept.pdf")
+    assert shown("a.pptx") == ["Dual SVM", "min", "Large problems need a specal solver"]
+    slides.office(tmp_path/"a.pptx", tmp_path/"a.pdf")
+    with pymupdf.open(tmp_path/"a.pdf") as doc:    # The words are level with the formulas beside them.
+        spans = [s for b in doc[0].get_text("dict")["blocks"] for l in b.get("lines", ()) for s in l["spans"]]
+        assert abs(next(s for s in spans if s["text"].strip() == "min")["origin"][1]*362/960-90) < .4
+
+
+def test_pdf_opened_by_an_older_version(maths, tmp_path, monkeypatch, capsys):
+    """Its formulas are repaired without paying again, and the suggestions stay on their texts."""
+    with monkeypatch.context() as before:
+        before.setattr(unpdf, "formulas", lambda lines: None)
+        before.setattr(unpdf, "VERSION", 1)
+        revision = Revision(tmp_path/"r")
+        revision.open(maths)
+        _, texts = revision.texts()
+        key = {text: i for (_, i), text in texts.items()}
+        stacked = next(t for t in key if "unit direction" in t)
+        revision.improve(Model(answer((1, [(key["Large problems need a specal solver"], "Large problems need a special solver"), (key[stacked], "a is a unit direction")],
+                                       "", "Words."))), minutes=5)
+    revision = Revision(tmp_path/"r")
+    assert revision.stale() and revision.status() == "edited"
+    assert cli.main(["slides", "build", str(revision.folder)]) == 0
+    revision = Revision(tmp_path/"r")
+    now = [text_of(p) for p, _ in paragraphs(Presentation(revision.revised).slides[0]).values()]
+    assert "Large problems need a special solver" in now and "a is a unit direction" in now and not any("nm" in t or "= z" in t for t in now)
+    assert not revision.stale() and revision.notes(0) == "Words." and len(revision.info["calls"]) == 1
+
+
+def test_saving_copies(old, tmp_path):
+    folder, out = slides.place(old), tmp_path/"out"
+    out.mkdir()
+    revision = Revision(folder)
+    revision.open(old)
+    revision.improve(Model(answer(*GOOD)))
+    assert revision.status() == "ready"
+    save = lambda *kinds: cli.main(["slides", "save", "--to", str(out), "--format", *kinds, "--", str(folder)])
+    assert save("pptx", "pdf") == 0 and Revision(folder).status() == "saved"
+    with pymupdf.open(out/"Old class-revised.pdf") as doc:
+        assert len(doc) == 2 and "between 0 and 1" in doc[0].get_text()    # A hidden slide is not in a PDF.
+    revision = Revision(folder)
+    revision.write_notes(0, "Newer.")
+    assert Revision(folder).status() == "edited" and save("pptx") == 0 and len(list(out.iterdir())) == 2    # Our own copy is replaced.
+    assert Presentation(out/"Old class-revised.pptx").slides[0].notes_slide.notes_text_frame.text == "Newer."
+    (out/"Old class-revised.pptx").write_bytes(b"changed by hand")
+    assert save("pptx") == 0 and (out/"Old class-revised.pptx").read_bytes() == b"changed by hand" and (out/"Old class-revised-2.pptx").exists()
+    assert cli.main(["slides", "save", str(folder), "--to", str(tmp_path/"nowhere")]) == 1
+
+
+def test_several_decks(tab, window, old, old_pdf, maths, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    broken, told, asked = tmp_path/"broken.pptx", [], []
+    broken.write_bytes(b"x")
+    monkeypatch.setattr("bookdeck.reviser.QMessageBox.warning", lambda *a: told.append(a[-1]))
+    monkeypatch.setattr("bookdeck.reviser.QMessageBox.question", lambda *a, **_: asked.append(a[2]) or QMessageBox.StandardButton.Yes)
+    column = lambda n: sorted(tab.decks.item(row, n).text() for row in range(tab.decks.rowCount()))
+    tab.add([old, broken, old_pdf, maths])
+    assert tab.stack.currentIndex() == 0 and column(0) == ["Maths", "Old", "Old class"] and column(2) == ["To do"]*3 and "not a readable" in told[0]
+    assert tab.many_button.text() == "Suggest improvements for 3 ticked" and not tab.save_button.isEnabled()
+
+    # Each is done in turn; one that fails is marked and does not hold up the others.
+    replies = {3: answer(*GOOD), 2: None, 1: answer((1, [], "", "a"))}
+
+    class Any(Model):
+        def ask(self, folder, prompt, files, shape):
+            reply = replies[len(Revision(folder).info["slides"])]
+            if not reply:
+                raise ValueError("Out of credit.")
+            return reply.model_dump(), .1
+    monkeypatch.setattr(cli.author, "backend", lambda *_: Any())
+    tab.start_many()
+    assert "3 decks with 6 slides" in asked[0]
+    assert column(2) == ["Ready to check", "Ready to check", "Stopped. Out of credit."] and not tab.queue
+    replies[2] = answer((1, [], "", "a"), (2, [], "", "b"))
+    failed = next(p for p in tab.shown if "Stopped" in tab.decks.item(tab.shown.index(p), 2).text())
+    tab.ticked = {str(failed)}
+    tab.refresh()
+    tab.start_many()
+    assert column(2) == ["Ready to check"]*3
+
+    # Check one, save and close it, then save them all together.
+    out = tmp_path/"finished"
+    out.mkdir()
+    monkeypatch.setattr("bookdeck.reviser.QFileDialog.getExistingDirectory", lambda *_: str(out))
+    tab.decks.selectRow(tab.shown.index(slides.place(old)))
+    tab.open_deck()
+    assert tab.stack.currentIndex() == 1 and tab.list.count() == 3 and not tab.all_button.isHidden()
+    tab.close_button.click()
+    assert tab.stack.currentIndex() == 0 and tab.revision is None and column(2) == ["Ready to check"]*2+["Saved"] and [p.name for p in out.iterdir()] == ["Old class-revised.pptx"]
+    tab.format.setCurrentText("PowerPoint and PDF")
+    tab.tick_all()
+    tab.save_many()
+    assert column(2) == ["Saved"]*3 and len(list(out.iterdir())) == 6
+
+    # Two failures in a row stop the rest, so that nothing more is paid for.
+    replies = dict.fromkeys(replies)
+    tab.start_many()
+    assert "Two decks failed" in told[-1] and sum("Stopped" in t for t in column(2)) == 2
+    tab.decks.selectRow(0)
+    tab.drop_deck()
+    assert tab.decks.rowCount() == 2

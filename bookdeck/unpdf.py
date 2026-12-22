@@ -15,6 +15,8 @@ from bookdeck.render import text_width
 WIDTH = 960
 BULLETS = {**{c: c for c in "•◦‣▪■□▶►●○∙–"}, "·": "•", "\uf0b7": "•", "\uf0a7": "▪", "\uf0d8": "➢", "\uf0fc": "✓"}
 MATH = re.compile(r"CMMI|CMSY|CMEX|CMBSY|CMMIB|MSAM|MSBM|EUFM|Math|Symbol|MT-?Extra|rsfs", re.I)
+FUNCTIONS = {"min", "max", "exp", "log", "sin", "cos", "tan", "tanh", "lim", "sup", "inf", "arg", "argmin", "argmax", "det", "sign", "diag", "var", "cov"}
+VERSION = 2    # Goes up when the conversion gets better, so that slides opened earlier are converted again.
 
 
 @dataclass
@@ -24,7 +26,9 @@ class Line:
     block: int
     bullet: str = ""
     mark: float = 0    # where the bullet starts
-    math: bool = False
+    math: bool = False       # has characters that text cannot show
+    formula: bool = False    # has stacked or raised parts that text would put in the wrong place
+    glyph: dict = None       # the bullet itself
 
     @property
     def size(self):
@@ -33,6 +37,15 @@ class Line:
     @property
     def text(self):
         return "".join(s["text"] for s in self.spans)
+
+    @property
+    def base(self):
+        """Its baseline."""
+        return max(self.spans, key=lambda s: s["size"])["origin"][1]
+
+    @property
+    def wordless(self):
+        return not any(w.lower() not in FUNCTIONS for w in re.findall(r"[^\W\d_]{3,}", self.text))
 
 
 @dataclass
@@ -50,6 +63,14 @@ class Paragraph:
     @property
     def left(self):
         return self.lines[0].mark if self.lines[0].bullet else self.box.x0
+
+    @property
+    def text(self):
+        """As it will read in PowerPoint."""
+        text = ""
+        for line in self.lines:
+            text += (" " if text and not text.endswith((" ", "-")) else "")+re.sub(r"\s+", " ", line.text)
+        return re.sub(r"\s+", " ", text).strip()
 
 
 @dataclass
@@ -78,22 +99,52 @@ def lines_of(page):
                     spans = spans[1:]
                 if not spans:
                     continue
-            spans[0]["text"] = spans[0]["text"].lstrip()
+            text = spans[0]["text"].lstrip()
             box = pymupdf.Rect(spans[0]["bbox"])
+            box.x0 += .25*spans[0]["size"]*(len(spans[0]["text"])-len(text))
+            spans[0]["text"] = text
             for span in spans[1:]:
                 box |= pymupdf.Rect(span["bbox"])
             text = "".join(s["text"] for s in spans)
             odd = any(MATH.search(s["font"]) for s in spans) or any(ord(c) == 0xfffd or 0xe000 <= ord(c) < 0xf900 or ord(c) < 32 for c in text)
             found.append(Line(box, spans, number, math=odd))
-    used = []
     for box, char, span in marks:
         beside = [l for l in found if not l.bullet and l.box.y0 < (box.y0+box.y1)/2 < l.box.y1 and -1 <= l.box.x0-box.x1 < 4*l.size]
         if beside:
             line = min(beside, key=lambda l: l.box.x0)
-            line.bullet, line.mark = char, box.x0
-            if not line.math:
-                used.append(span)
-    return found, used
+            line.bullet, line.mark, line.glyph = char, box.x0, span
+    formulas(found)
+    return found
+
+
+def formulas(lines):
+    """Mark the lines whose parts only stand right as they are drawn: a superscript over a subscript, and pieces around such a formula."""
+    raised = lambda s, line: s["size"] < .85*line.size and s["text"].strip()
+
+    def over(a, b):
+        """Two small parts above each other."""
+        (ax0, _, ax1, _), (bx0, _, bx1, _) = a["bbox"], b["bbox"]
+        return abs(a["origin"][1]-b["origin"][1]) > .3*a["size"] and min(ax1, bx1)-max(ax0, bx0) > .2*min(ax1-ax0, bx1-bx0)
+
+    def touch(a, b, reach):
+        size = max(a.size, b.size)
+        tall = min(a.box.y1, b.box.y1)-max(a.box.y0, b.box.y0)
+        return tall > .3*min(a.box.height, b.box.height) and max(a.box.x0, b.box.x0)-min(a.box.x1, b.box.x1) < reach*size
+
+    for line in lines:
+        small = [s for s in line.spans if raised(s, line)]
+        line.formula = bool(small) and (line.wordless or any(over(a, b) for a, b in zip(small, small[1:])))
+    for i, a in enumerate(lines):
+        for b in lines[i+1:]:
+            sizes = [s["size"] for s in a.spans+b.spans if s["text"].strip()]
+            if touch(a, b, .3) and min(sizes) < .85*max(sizes) and abs(a.spans[0]["origin"][1]-b.spans[0]["origin"][1]) > .05*max(sizes):
+                a.formula = b.formula = True
+    grown = True
+    while grown:
+        grown = False
+        for a in lines:
+            if not a.formula and a.wordless and any(b.formula and touch(a, b, .8) for b in lines):
+                a.formula = grown = True
 
 
 def paragraphs_of(lines):
@@ -116,11 +167,12 @@ def paragraphs_of(lines):
     return found
 
 
-def boxes_of(paragraphs):
-    """Paragraphs under each other share a text box, so the ones below move when one grows. One with math stays a picture and ends the box."""
+def boxes_of(paragraphs, editable=()):
+    """Paragraphs under each other share a text box, so the ones below move when one grows. One with math stays a picture and ends the box.
+    A paragraph whose text is in editable becomes text even with stacked parts, because it is going to be changed."""
     found = []
     for paragraph in sorted(paragraphs, key=lambda p: (p.lines[0].block, p.box.y0)):
-        if any(l.math for l in paragraph.lines):
+        if any(l.math for l in paragraph.lines) or any(l.formula for l in paragraph.lines) and paragraph.text not in editable:
             found.append(None)
             continue
         size, last = paragraph.lines[0].size, found[-1] if found else None
@@ -177,7 +229,11 @@ def write(slide, box, scale, right):
     if centred:
         slack = .04*area.width
         left, width = left-slack, area.x1+slack
-    shape = slide.shapes.add_textbox(*(Pt(v*scale) for v in (left, area.y0, width-left, area.height)))
+    # With exact line spacing the baseline is at 80 % of a line, whatever the font. So every baseline can be where it was, and words stay
+    # level with the formulas beside them.
+    pitches = [(p.lines[-1].base-p.lines[0].base)/(len(p.lines)-1) if len(p.lines) > 1 else 1.2*p.lines[0].size for p in box.paragraphs]
+    top = box.paragraphs[0].lines[0].base-.8*pitches[0]
+    shape = slide.shapes.add_textbox(*(Pt(v*scale) for v in (left, top, width-left, area.height)))
     frame = shape.text_frame
     frame.word_wrap, frame.vertical_anchor = True, MSO_ANCHOR.TOP
     frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
@@ -186,11 +242,11 @@ def write(slide, box, scale, right):
         target = frame.paragraphs[0] if not number else frame.add_paragraph()
         target.alignment = PP_ALIGN.CENTER if paragraph.centred else PP_ALIGN.LEFT
         lines = paragraph.lines
-        pitch = (lines[-1].box.y0-lines[0].box.y0)/(len(lines)-1) if len(lines) > 1 else lines[0].box.height
+        pitch = pitches[number]
         target.line_spacing = Pt(round(pitch*scale, 1))
         if before is not None:
-            target.space_before = Pt(max(0, round((paragraph.box.y0-before)*scale, 1)))
-        before = lines[-1].box.y0+pitch
+            target.space_before = Pt(max(0, round((lines[0].base-before-.2*pitches[number-1]-.8*pitch)*scale, 1)))
+        before = lines[-1].base
         properties = target._p.get_or_add_pPr()
         hang = lines[0].box.x0-paragraph.left if lines[0].bullet else 0
         properties.set("marL", str(Pt((paragraph.left-left+hang)*scale if not centred else 0)))
@@ -237,8 +293,8 @@ def build_ups(doc):
     return skip
 
 
-def convert(source, target, kept):
-    """Write target (.pptx) and kept (the PDF pages it was made from). Returns the number of slides and of skipped build-up pages."""
+def convert(source, target, kept, editable=None):
+    """editable: {slide number: texts that must stay text}. Write target (.pptx) and kept (the PDF pages it was made from). Returns the number of slides and of skipped build-up pages."""
     with pymupdf.open(source) as doc:
         if doc.needs_pass or not len(doc):
             raise ValueError(f"{source} is not a readable, unlocked PDF.")
@@ -249,21 +305,22 @@ def convert(source, target, kept):
     with pymupdf.open(kept) as doc:
         scale = WIDTH/doc[0].rect.width
         presentation.slide_width, presentation.slide_height = Pt(WIDTH), Pt(doc[0].rect.height*scale)
-        for page in doc:
+        for number, page in enumerate(doc, 1):
             page.remove_rotation()
             scale = min(WIDTH/page.rect.width, presentation.slide_height.pt/page.rect.height)
             slide = presentation.slides.add_slide(presentation.slide_layouts[6])
-            lines, marks = lines_of(page)
-            boxes = boxes_of(paragraphs_of(lines))
-            taken = [s for b in boxes for p in b.paragraphs for l in p.lines for s in l.spans]
+            lines = lines_of(page)
+            boxes = boxes_of(paragraphs_of(lines), (editable or {}).get(number, ()))
+            written = [l for b in boxes for p in b.paragraphs for l in p.lines]
+            taken = [s for l in written for s in l.spans]+[l.glyph for l in written if l.glyph]
             solid = [l.box for l in lines]+[pymupdf.Rect(i["bbox"]) for i in page.get_image_info() if pymupdf.Rect(i["bbox"]).width < .8*page.rect.width]
             solid += [r for r in page.cluster_drawings() if r.width < .8*page.rect.width]
             rights = [room(b, page, solid) for b in boxes]
-            for span in taken+marks:
+            for span in taken:
                 x0, y0, x1, y1 = span["bbox"]
                 page.add_redact_annot(pymupdf.Rect(x0+.2, y0+.45*(y1-y0), x1-.2, y0+.6*(y1-y0)), fill=False)
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
-            picture = page.get_pixmap(matrix=pymupdf.Matrix(2*scale, 2*scale))
+            picture = page.get_pixmap(matrix=pymupdf.Matrix(3*scale, 3*scale))
             slide.shapes.add_picture(BytesIO(picture.tobytes("png")), 0, 0, Pt(page.rect.width*scale), Pt(page.rect.height*scale))
             for box, right in zip(boxes, rights):
                 write(slide, box, scale, right)
