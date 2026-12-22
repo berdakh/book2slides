@@ -280,3 +280,34 @@ def test_course_from_slides_only(tab, window, old, old_pdf, tmp_path, monkeypatc
     window.project.plan(model)
     assert "from the lecturer's own slides: Sigmoid" in model.calls[0][0]
     assert [l.title for l in Project(window.project.folder).course.lectures] == ["New", "Old class", "Old"]
+
+
+def test_running_header_is_not_the_title(tmp_path):
+    doc = pymupdf.open()
+    for number, title in enumerate(("Why a dual?", "Lagrange function", "Strong duality", "Solving with QP", "Support vectors"), 1):
+        page = doc.new_page(width=362, height=272)
+        page.insert_text((20, 12), "Dual Support Vector Machine", fontsize=7)
+        page.insert_text((20, 40), title, fontsize=15)
+        page.insert_text((20, 90), f"Some text on slide {number}", fontsize=10)
+        page.insert_text((330, 265), f"{number}/5", fontsize=6)
+    doc.save(tmp_path/"svm.pdf")
+    revision = Revision(tmp_path/"r")
+    revision.open(tmp_path/"svm.pdf")
+    assert [s["title"] for s in revision.info["slides"]] == ["Why a dual?", "Lagrange function", "Strong duality", "Solving with QP", "Support vectors"]
+    path, texts = revision.texts()
+    assert set(texts.values()) == {s["title"] for s in revision.info["slides"]} | {f"Some text on slide {n}" for n in range(1, 6)}
+
+
+def test_course_panel_stays_with_old_slides(tab, window, old, tmp_path):
+    """Also after closing and starting the app again."""
+    window.create_course(tmp_path, Course(title="Mine"))
+    tab.add([old])
+    assert window.tabs.currentWidget() is tab and not window.docks[0].isHidden()
+    assert window.close()
+    from bookdeck.window import Window
+    again = Window(window.settings)
+    again.show()
+    assert again.tabs.currentWidget() is again.reviser and not again.docks[0].isHidden() and again.docks[2].isHidden()
+    again.tabs.setCurrentWidget(again.outline)
+    assert not any(d.isHidden() for d in again.docks)
+    again.close()

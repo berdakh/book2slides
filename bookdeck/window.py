@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
                                QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTextBrowser, QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from bookdeck import author, source
+from bookdeck import author, menu, source
 from bookdeck.cli import slug
 from bookdeck import course as courses
 from bookdeck.connection import NAMES, Connection
@@ -310,6 +310,8 @@ class Window(QMainWindow):
                 group.addAction(item)
             use(now)
         self.action(info, "&How it works", lambda: QMessageBox.information(self, "How it works", HELP), "F1")
+        if sys.platform.startswith("linux"):
+            self.action(info, "Add to the applications menu", self.add_to_menu, tip="Also refreshes the icon in the dock")
         self.action(info, "Project page", lambda: QDesktopServices.openUrl(QUrl("https://github.com/berdakh/book2slides")))
 
         guide = self.addToolBar("Step by step")
@@ -1301,6 +1303,14 @@ class Window(QMainWindow):
         if self.guided():
             self.guide()
 
+    def add_to_menu(self):
+        try:
+            menu.install()
+        except OSError as exc:
+            QMessageBox.warning(self, "Not added", str(exc))
+            return
+        QMessageBox.information(self, "Added", "Book2Slides is in your applications menu. Close the app and start it from there; you can then pin it to the dock.")
+
     def show_file(self, path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
 
@@ -1329,7 +1339,13 @@ class Window(QMainWindow):
 
 
 def main():
-    app = QApplication(sys.argv)
+    if "--install" in sys.argv[1:]:
+        print(f"Added {menu.install()}")
+        return 0
+    app = QApplication([menu.NAME, *sys.argv[1:]])    # The dock finds the menu entry, and so the icon, by this name.
+    app.setApplicationName(menu.NAME)
+    app.setDesktopFileName(menu.NAME)
+    app.setWindowIcon(QIcon(str(menu.ICON)))
     app.setStyle("Fusion")
     window = Window()
     window.show()
