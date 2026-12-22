@@ -27,12 +27,16 @@ PROMPTS = {
 "curriculum": """Design an instructional sequence for the approved lecture. Keep the approved scope.
 Follow the teaching brief and approved prerequisites. Preserve all approved objectives in order.
 Plan around what students can see. Build each step around a meaningful figure, graph, mechanism or comparison.
-Carry one concrete example across related slides. Introduce the parts, show a change, then explain its consequence.
+Group closely related definitions, equations, interpretations and worked examples into coherent slide units.
+Respect teaching_brief.slide_range and preferred_slides; avoid creating separate slides for every substep.
+A brief opening or comprehension check may share a substantive slide.
 Plan a concrete opening, the reasoning sequence, a misconception to address and a concise close.
 Keep the sequence realistic for the narration word target. Do not invent background knowledge.
 Return {"hook":"...","objectives":["..."],"sequence":["..."],"misconception":"..."}.""",
 "slides": """Create 2 to 10 slides following the curriculum. Begin with the hook, teach the mechanism,
-follow the teaching brief for examples and questions, and end with a check or summary. Each slide has one idea.
+follow the teaching brief for examples and questions, and end with a check or summary.
+Combine related definitions, formulas, key assumptions and worked examples on the same slide when readable.
+Treat slide_range as a target, not a reason to omit objectives or source evidence; exceed it only if clarity requires.
 Use every supplied passage at least once. Cite the exact passage keys. No slide numbers.
 Follow the teaching brief. If slides is nonzero, aim for that count. Use the curriculum sequence.
 Give each slide a purpose from opening, concept, example, comparison, practice, summary, check.
@@ -40,13 +44,14 @@ For objectives use one-based indices into the approved objectives, covering each
 Make the visual carry the main idea. Use source_visuals to find relevant extracted figures,
 graphs or equations and cite the passage containing the visual alongside its explanation.
 For prose alone, choose ideas that can be drawn as a sequence, structure or relationship.
-When a computed attention_story is supplied and fits the brief, plan four consecutive slides on scores,
-softmax, the full heatmap and the weighted result. Cite the table passage on each.
-Write a short title and one takeaway of at most eight words. Leave explanations and examples
-to the narrator. Avoid paragraphs, repeated titles and descriptions of missing visuals.
-Only use bullets if a contrast needs them. Supply two plain strings in a body array,
-each at most four words and 42 characters, without bullet markers.
-Return {"slides":[{"title":"up to 38 characters","body":"up to eight words","sources":["p1"],"purpose":"opening","objectives":[1]}]}.""",
+When a computed attention_story is supplied, teach scores, softmax, the heatmap and the weighted result.
+In concise mode combine related stages wherever a single visual and readable text can explain them;
+otherwise split for clarity. Cite the table passage.
+Write a short title and up to three meaningful lines, at most 52 characters per line and about 24 words total.
+Use concise instructional content: definition, interpretation, or a short calculation, not slogans.
+Place the detailed reasoning in the narration. Avoid paragraphs, redundant headings and filler.
+For multiple points supply two or three plain strings in a body array, each at most 50 characters without bullet markers.
+Return {"slides":[{"title":"up to 38 characters","body":"up to three short lines","sources":["p1"],"purpose":"opening","objectives":[1]}]}.""",
 "notes": teaching.quality.SPOKEN+"\n"+"""Write a distinct natural spoken script for each slide in order. Teach rather than read the slide.
 Use the per-slide word targets, teaching style and delivery cues in slide order.
 Treat cues as guidance only. Never read them aloud. Keep transitions within the cited evidence.
@@ -57,7 +62,7 @@ For a relevant simulation in the teaching material, ask students to predict a ch
 Treat simulation parameters as illustrative and do not claim specific settings unless given by the source.
 Keep the same example and labels across slides. For attention_story use its computed numbers,
 explain tokens in table order, and refer to the last query when discussing the weighted result.
-Keep the full spoken explanation and intuitive example even when the screen contains only a few words.
+Keep the full spoken explanation and intuitive example even when several related concepts share one slide.
 Aim for the full word target on each slide. Explain the mechanism before the takeaway.
 When worked_example is enabled, follow the explanation on each substantive slide with
 one short intuitive example where useful. Prefer a cited example. If none is given,
@@ -76,8 +81,8 @@ For a matching simulation in visual_choices, use its asset ref or customize its 
 specific effect in the approved explanation. Use {"slide":1,"kind":"simulation","ref":"s1v1","values":[...]}
 with parameters in simulation_fields order and within the provided bounds. Preserve quantities stated
 in the source. Use illustrative settings only for a clearly labeled teaching example. Never supply code.
-When the slides teach the supplied attention_story, select the matching numbered asset ref
-for each step using that slide’s visual_choices. Keep diagram labels in spoken order.
+When the slides teach the supplied attention_story, select the asset ref most relevant to the combined teaching unit
+using that slide’s visual_choices. Keep diagram labels in spoken order.
 First look for a relevant original textbook picture, graph or diagram in that slide's
 visual_choices. Selecting it places the extracted image directly on the slide. Use captions
 to judge relevance. Never claim to see image pixels. Prefer a supported computed plot for
@@ -107,8 +112,10 @@ study guide and flashcards against the approved objectives and source. Check ari
 contradictions, unsupported claims, missing concepts and teaching clarity.
 Check visual_coverage against the final slides. For each text-only slide, look for a useful
 cited picture, plot or diagram and suggest a specific fix for visuals if one is supported.
-Flag needless repetition, decorative art, misleading graphs and dense labels. For slide bodies
-over eight words, suggest a shorter takeaway for slides and move detail to the spoken explanation.
+Flag needless repetition, decorative art, misleading graphs and dense labels. Review teaching_brief.slide_range.
+Identify specific adjacent overlapping slides that can be consolidated without losing objectives, source citations,
+figures, equations, context or narration. Assign a merge proposal to slides with the titles and content to retain.
+Flag truly overloaded slides and propose a readable layout or split; do not flag merely because a body exceeds eight words.
 Verify each generated equation and its symbols against the cited prose. Check that
 illustrative analogies are labeled, accurate and distinct from source claims. Flag
 thin explanations and missing examples where the brief requests them and the source
@@ -381,7 +388,7 @@ class Team:
 
     @property
     def brief(self):
-        return self.state.get("brief", self.default_brief)
+        return {**self.default_brief, **self.state.get("brief", {})}
 
     def regenerate(self):
         """Archive only this lecture's results; retain teaching brief, routes and billing history."""
@@ -504,6 +511,7 @@ class Team:
                                         for row in payload["final_slides"] if row.get("visual")}
             prompt+=" For source images check relevance using captions only. Flag image content for human review."
             payload["teaching_report"]=teaching.report(self,payload["final_slides"])
+            payload["slide_density_review"]={"actual":len(payload["final_slides"]), "target":payload["teaching_brief"]["slide_range"]}
             prompt+=" Check slide alignment and timing against the teaching brief and report. Flag missing objectives."
             for dep in ("notes","slides","visuals"):
                 payload.pop(dep)
@@ -517,7 +525,7 @@ class Team:
             for slide in data["slides"]:
                 if isinstance(slide,dict) and isinstance(slide.get("body"),list):
                     values=slide["body"]
-                    texts(values,2,2)
+                    texts(values,2,3)
                     require(all(len(v.strip())<=50 and "\n" not in v for v in values),"Shorten the bullet points.")
                     slide["body"]="\n".join("• "+v.strip().lstrip("• ").strip() for v in values)
         validate(role,data,self.source,slides)

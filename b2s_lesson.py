@@ -3,6 +3,17 @@ from html import escape
 from math import ceil
 import b2s_quality as quality
 
+DENSITIES = {"concise": (2, 4, 3), "balanced": (3, 6, 5), "detailed": (5, 10, 8)}
+DEFAULT_DENSITY = "concise"
+
+
+def slide_range(values):
+    """Soft automatic target per bounded source unit; explicit count takes precedence."""
+    if values["slides"]:
+        return (values["slides"],) * 3
+    return DENSITIES[values.get("density", DEFAULT_DENSITY)]
+
+
 PURPOSES=("opening","concept","example","comparison","practice","summary","check")
 
 
@@ -19,10 +30,12 @@ DELIVERY = {
 
 def defaults(plan):
     return dict(level="audience",style="professor",minutes=0,slides=0,wpm=plan["wpm"],
-                worked_example=True,questions=True)
+                worked_example=True,questions=True,density=DEFAULT_DENSITY)
 
 
 def validate(values):
+    if values.get("density", DEFAULT_DENSITY) not in DENSITIES:
+        raise ValueError("Choose a slide density.")
     if values["level"] not in quality.LEVELS or values["style"] not in quality.STYLES:
         raise ValueError("Choose a listed teaching level and style.")
     for key,low,high in [("minutes",0,20),("slides",0,10),("wpm",60,200)]:
@@ -41,9 +54,10 @@ def budget(minutes,wpm,seconds,slides):
 
 def spec(team):
     values=team.brief
-    count=len(team.results.get("slides",{}).get("slides",[])) or values["slides"] or 6
-    target=budget(values["minutes"],values["wpm"],team.lesson["estimated_seconds"],count)
-    return dict(**values,word_target=target,
+    low, high, preferred=slide_range(values)
+    # Keep narration time independent of automatic deck compression.
+    target=budget(values["minutes"],values["wpm"],team.lesson["estimated_seconds"],values["slides"] or 6)
+    return dict(**values,word_target=target,slide_range=[low,high],preferred_slides=preferred,
                 instructions=quality.instructions(values))
 
 
@@ -78,16 +92,16 @@ def visual_coverage(rows):
     for i,row in enumerate(rows,1):
         if not (row.get("visual") or row.get("science") or row.get("equation_edit")):
             text_only.append(i)
-        if sum(word!="•" for word in row["body"].split())>8:
+        if sum(word!="•" for word in row["body"].split())>24:
             long_bodies.append(i)
     return dict(total=len(rows),with_visual=len(rows)-len(text_only),
-                text_only=text_only,over_eight_words=long_bodies)
+                text_only=text_only,over_twenty_four_words=long_bodies)
 
 
 def visual_summary(rows):
     data=visual_coverage(rows)
     lines=[f'{data["with_visual"]} of {data["total"]} slides have a visual']
-    for key,label in [("text_only","Text only"),("over_eight_words","Over eight body words")]:
+    for key,label in [("text_only","Text only"),("over_twenty_four_words","Over twenty-four body words")]:
         if data[key]:
             lines.append(label+" · "+", ".join(map(str,data[key])))
     return "\n".join(lines)

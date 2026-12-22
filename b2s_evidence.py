@@ -63,6 +63,8 @@ def inferred(text):
                           r"(?: with (?:layers?|widths?))?\s*[:=]?\s*([1-6](?:\s*(?:→|->|-)\s*[1-6]){1,5})(?!\d|\s*(?:→|->|-)\s*\d)",text,re.I))
     if len(widths)==1:
         yield dict(template("network"),values=[int(i) for i in re.findall(r"\d",widths.pop())])
+    if re.search(r"\bquantiles?\b|inverse cdf",text,re.I):
+        yield template("quantile")
     curves=[name for name in TEMPLATES["activation"][1] if re.search(r"\b"+name+r"\b",text,re.I)]
     if curves:
         yield dict(template("activation"),values=curves,note="Standard activation functions over the interval from −4 to 4.")

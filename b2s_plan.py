@@ -341,6 +341,11 @@ def run(args):
             a.section = "pages:"+a.pages
         emit("read")
         blocks = scoped(a.chapter, a.section)
+        if approving and draft.get("pdf_text_recovery") is not None:
+            from b2s_pdf import verified_pdf_recovery
+            blocks = verified_pdf_recovery(a.chapter,a.section,draft["pdf_text_recovery"],blocks)
+            if any(r["status"]=="unresolved" for r in draft["pdf_text_recovery"]["pages"]):
+                raise ValueError("Unresolved PDF text. Rebuild the outline before approval.")
         emit("prepare",len(blocks))
         source = [asdict(b) for b in blocks]
         if args[0] == "inspect":

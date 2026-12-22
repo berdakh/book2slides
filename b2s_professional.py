@@ -1114,8 +1114,11 @@ class ProfessionalWorkspace:
     def course_tab_changed(self,index):
         if self.switching:return
         if self.w.workspace_tabs.currentWidget() is self.panel:
-            mode="production" if self.panel.production and self.panel.tabs.currentWidget() is self.panel.production else "planning"
-            if mode!=self.mode:self.set_mode(mode,force=True)
+            current=self.panel.tabs.currentWidget()
+            mode="production" if self.panel.production and current is self.panel.production else "planning"
+            if mode!=self.mode and self.set_mode(mode,force=True):
+                if current is self.panel.sample_library:
+                    self.panel.tabs.setCurrentWidget(current)
 
     def tab_changed(self,index):
         if self.switching:return

@@ -11,6 +11,7 @@ TEMPLATES = {
     "wave": ("Signal in time", [10,22], "The signal is sampled 256 times per second."),
     "spectrum": ("Frequency spectrum", [10,22], "Each peak marks a frequency in the simulated signal."),
     "quadratic": ("Quadratic function", [1,0,-1], "Look for the points where the curve crosses the x-axis."),
+    "quantile": ("Quantile illustration", [0.75], "Illustrative Uniform(0,1); read probability q across, then down to its quantile."),
     "network": ("Dense network", [3,5,4,2], "Every unit connects to all units in the next layer."),
     "lstm": ("LSTM cell", ["Forget","Input","Candidate","Output"], "The cell state carries memory. The output gate controls what is exposed."),
     "activation": ("Activation curves", ["sigmoid","tanh","ReLU"], "Compare saturation and the response to negative inputs.")
@@ -69,6 +70,9 @@ def validate(spec):
     elif kind=="average":
         if type(spec["window"])!=int or not 2<=spec["window"]<=len(v):
             raise ValueError("Window size must be at least two and fit the samples.")
+    elif kind=="quantile":
+        if len(v)!=1 or not 0<v[0]<1:
+            raise ValueError("Choose a probability strictly between zero and one.")
     elif kind=="quadratic":
         if len(v)!=3 or not v[0]:
             raise ValueError("Enter a, b and c with a nonzero leading coefficient.")
@@ -88,6 +92,9 @@ def series(spec):
         x=np.linspace(-4,4,401)
         functions={"sigmoid":1/(1+np.exp(-x)),"tanh":np.tanh(x),"ReLU":np.maximum(0,x)}
         return x,np.array([functions[name] for name in v]),None
+    if kind=="quantile":
+        x=np.linspace(-.1,1.1,401)
+        return x,np.clip(x,0,1),None
     if kind=="quadratic":
         x = np.linspace(-4,4,401)
         return x,np.polyval(v,x),None
@@ -125,6 +132,15 @@ def plot(spec,palette,format="png"):
         ax.set_xlim(-4,4)
         ax.legend(frameon=False,ncols=len(y),loc="upper left",labelcolor=ink)
         axes="Input · x","Output"
+    elif kind=="quantile":
+        q=spec["values"][0]
+        ax.plot(x,y,color=accent,lw=2.5)
+        ax.plot([-.1,q,q],[q,q,0],color="#B35216",ls="--",lw=2)
+        ax.scatter([q],[q],color="#B35216",zorder=4)
+        ax.set(xlim=(-.1,1.1),ylim=(-.03,1.06))
+        ax.annotate(f"q = {q:g}",(q,q),xytext=(-10,8),textcoords="offset points",ha="right",color=ink)
+        ax.set_title("Illustrative distribution: Uniform(0,1)",color=ink,fontsize=11)
+        axes="x (quantile)","CDF · F(x)"
     elif kind=="average":
         k = spec["window"]
         ax.plot(x,y,color=accent,marker="o" if len(x)<=32 else None,lw=2,label="Samples")

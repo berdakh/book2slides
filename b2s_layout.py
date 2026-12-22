@@ -278,7 +278,7 @@ def draw_figure(c, row, root, ink, accent, full=False):
         frame = (430,180,478,end-180)
         c.report.append("Side-by-side figure")
     else:
-        c.text("Body",row["body"],(52,176,856,80),[28,26,24],ink)
+        c.text("Body",row["body"],(52,176,856,80),[28,26,24,22,20,18],ink)
         frame = (52,263,856,end-263)
     x,y,w,h = frame
     c.shape(*frame,WHITE)
@@ -511,7 +511,7 @@ def compose(slide, row, i, count, root, design=Design(),geometry=None):
         if visual == "figure":
             draw_figure(c,row,root,ink,accent)
         else:
-            c.text("Body",body,(52,176,856,80),[28,26,24],ink)
+            c.text("Body",body,(52,176,856,80),[28,26,24,22,20,18],ink)
             c.shape(52,272,856,197,t.tint)
             c.shape(52,272,6,197,t.accent)
             eq = row["equation"]
