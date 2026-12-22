@@ -797,3 +797,14 @@ def test_closing_asks_first(window, monkeypatch):
     again = Window(window.settings)    # Reopens the book at the same section.
     assert again.choice() == ("3-4", "1.2 Beta") and again.info()["stage"] == "outlined"
     again.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux menu entry")
+def test_menu_entry(tmp_path, monkeypatch):
+    from bookdeck import menu
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path/"my data"))
+    monkeypatch.setenv("PATH", "/a b:/50%$x")
+    entry = menu.install()
+    text = entry.read_text()
+    assert entry.name == "bookdeck.desktop" and "StartupWMClass=bookdeck\n" in text and '"PATH=/a b:/50%%\\\\$x"' in text
+    assert (tmp_path/"my data/icons/bookdeck.svg").read_bytes() == menu.ICON.read_bytes()

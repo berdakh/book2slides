@@ -84,6 +84,9 @@ sudo apt install libreoffice-impress fonts-crosextra-carlito
 pip install '.[desktop]'     # or '.' for the command line only
 ```
 
+On Linux, `bookdeck-window --install` (or **Help > Add to the applications menu**) adds Book2Slides and its icon to the menu. Run it again if you
+move the folder.
+
 Choose the model's connection under **Settings > AI connection**, or with `--with` on the command line:
 
 | Connection | What it needs |
