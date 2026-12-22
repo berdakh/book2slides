@@ -8,13 +8,15 @@ import time
 from pydantic import ValidationError
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFontDatabase, QIcon, QKeySequence, QPalette
-from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
+                               QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTextBrowser, QToolButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
 from bookdeck import author, source
 from bookdeck.cli import slug
+from bookdeck import course as courses
 from bookdeck.connection import NAMES, Connection
 from bookdeck.deck import Slide
 from bookdeck.job import Job, save
@@ -68,6 +70,7 @@ class Window(QMainWindow):
         self.pdf = self.folder = None
         self.session, self.began, self.task, self.job = {}, 0, "", ""
         self.step, self.wizard = 1, None
+        self.project = self.entry = None
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.process.readyReadStandardOutput.connect(self.output)
@@ -86,9 +89,14 @@ class Window(QMainWindow):
         if self.settings.value("geometry"):
             self.restoreGeometry(self.settings.value("geometry"))
             self.restoreState(self.settings.value("layout"))
-        last = str(self.settings.value("pdf", ""))
-        if last and Path(last).is_file():
+        last, course = str(self.settings.value("pdf", "")), str(self.settings.value("course", ""))
+        if course and (Path(course)/"course.json").is_file():
+            self.open_course(Path(course))
+        elif last and Path(last).is_file():
             self.load(Path(last))
+        self.saver = QTimer(self, interval=10*60*1000)
+        self.saver.timeout.connect(self.backup)
+        self.saver.start()
         self.refresh()
 
     # Building the window
@@ -147,20 +155,26 @@ class Window(QMainWindow):
         layout = QVBoxLayout()
         layout.addWidget(self.search)
         layout.addWidget(self.tree)
-        contents = QWidget()
-        contents.setLayout(layout)
+        chapters = QWidget()
+        chapters.setLayout(layout)
+        contents = self.side = QTabWidget(documentMode=True)
+        contents.addTab(chapters, "Chapters")
+        contents.addTab(self.course_panel(), "Course")
 
         self.pages = QLineEdit(placeholderText="or PDF pages, e.g. 87-96")
-        self.pages.textChanged.connect(self.selected)
+        self.pages.textChanged.connect(self.pages_typed)
         self.minutes = QSpinBox(minimum=5, maximum=180, value=int(self.settings.value("minutes", 50)), suffix=" min")
         self.audience = QLineEdit(str(self.settings.value("audience", "university students meeting this topic for the first time")))
         self.audience.setCursorPosition(0)
+        self.minutes.valueChanged.connect(self.save_course)
+        self.audience.editingFinished.connect(self.save_course)
         self.ask = QPlainTextEdit(placeholderText="What should this lecture do?\ne.g. assume linear algebra; include a short in-class exercise",
                                   tabChangesFocus=True)
         self.ask.setFixedHeight(76)
         self.density = QComboBox()
         self.density.addItems(list(DENSITY))
         self.density.setCurrentText(str(self.settings.value("density", "")))
+        self.density.currentIndexChanged.connect(self.save_course)
         self.model = QComboBox(editable=True, toolTip="Type any model name, or load the list under Settings > AI connection")
         self.effort = QComboBox(toolTip="How hard the model thinks. Higher is slower and costs more.")
         self.effort.addItems(EFFORT)
@@ -168,7 +182,7 @@ class Window(QMainWindow):
         self.rounds = QSpinBox(minimum=0, maximum=4, value=int(self.settings.value("rounds", 1)),
                                toolTip="How often the finished slides are compared with the book and corrected")
         self.place = QLineEdit(readOnly=True)
-        change = QToolButton(text="…", toolTip="Choose where lectures are saved")
+        change = self.change_place = QToolButton(text="…", toolTip="Choose where lectures are saved")
         change.clicked.connect(self.choose_place)
         place = QHBoxLayout()
         place.addWidget(small(self.place), 1)
@@ -237,6 +251,17 @@ class Window(QMainWindow):
         self.open_action = self.action(file, "&Open textbook PDF…", self.choose, "Ctrl+O")
         self.recent = file.addMenu("&Recent books")
         self.recent.aboutToShow.connect(self.fill_recent)
+        file.addSeparator()
+        self.course_actions = [self.action(file, "&New course…", self.new_course, "Ctrl+N"),
+                               self.action(file, "Open &course…", self.choose_course, "Ctrl+Shift+N")]
+        self.recent_courses = file.addMenu("Recent c&ourses")
+        self.recent_courses.aboutToShow.connect(self.fill_recent_courses)
+        self.bring_action = self.action(file, "Copy an existing lecture into the course…", self.bring_lecture)
+        self.close_action = self.action(file, "Close course", self.close_course)
+        file.addSeparator()
+        self.action(file, "&Back up now", lambda: self.backup(True), "Ctrl+S", "Backups are also made every ten minutes and when you close the app")
+        self.restore_action = self.action(file, "Restore from backup…", self.restore_backup)
+        file.addSeparator()
         self.action(file, "Open book in PDF app", lambda: self.pdf and self.show_file(self.pdf))
         file.addSeparator()
         self.place_action = self.action(file, "&Save lectures in…", self.choose_place)
@@ -328,7 +353,7 @@ class Window(QMainWindow):
         """The step this lecture is at."""
         stage = self.info().get("stage")
         if self.running():
-            return {"outline": 2, "make": 4, "write": 4}.get(self.job, 3 if stage == "outlined" else 5)
+            return {"outline": 2, "plan": 2, "make": 4, "write": 4}.get(self.job, 3 if stage == "outlined" else 5)
         return 1 if not self.pdf else {"outlined": 3, "written": 4, "done": 5}.get(stage, 2)
 
     def reachable(self, step):
@@ -420,7 +445,9 @@ class Window(QMainWindow):
         self.fill_slides()
 
     def root(self):
-        """The folder that holds all lectures: the chosen one, or 'lectures' beside the book."""
+        """The folder that holds all lectures: the course's, the chosen one, or 'lectures' beside the book."""
+        if self.project:
+            return self.project.folder/"lectures"
         chosen = self.settings.value("place")
         return Path(str(chosen)) if chosen else self.pdf.parent/"lectures" if self.pdf else None
 
@@ -447,16 +474,18 @@ class Window(QMainWindow):
         if name:
             self.load(Path(name))
 
-    def load(self, path):
+    def load(self, path, project=None):
         try:
             with source.open_pdf(path) as doc:
                 known = source.sections(doc)
             self.viewer.load(path)
         except ValueError as exc:
             QMessageBox.warning(self, "Cannot open the PDF", str(exc))
-            return
-        self.pdf = path
-        self.setWindowTitle(f"{path.stem} - Book2Slides")
+            return False
+        self.remember()
+        self.project, self.entry, self.pdf = project, None, path
+        self.settings.setValue("course", str(project.folder) if project else "")
+        self.setWindowTitle(f"{project.course.title if project else path.stem} - Book2Slides")
         self.settings.setValue("pdf", str(path))
         self.settings.setValue("recent", "\n".join([str(path), *(p for p in self.recents() if p != str(path))][:10]))
         self.pages.clear()
@@ -470,6 +499,21 @@ class Window(QMainWindow):
             item.setData(0, Qt.ItemDataRole.UserRole, (section.first, section.last, section.name))
             parents = {l: i for l, i in parents.items() if l < section.level} | {section.level: item}
         self.selected()
+        self.return_to(str(self.settings.value("last/"+path.stem, "")))
+        return True
+
+    def remember(self):
+        """Note the section in use, so that the book opens there next time."""
+        if self.pdf and self.choice() and not self.entry:
+            self.settings.setValue("last/"+self.pdf.stem, "\n".join(self.choice()))
+
+    def return_to(self, last):
+        pages, _, name = last.partition("\n")
+        item = next((i for i in self.items() if i.text(0) == name and i.text(1).replace("–", "-") == pages), None)
+        if item:
+            self.tree.setCurrentItem(item)
+        elif name.startswith("pages-"):
+            self.pages.setText(pages)
 
     def items(self):
         waiting = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
@@ -492,6 +536,8 @@ class Window(QMainWindow):
 
     def choice(self):
         """Always use pages: section names can repeat in a book, page ranges cannot."""
+        if self.entry:
+            return self.entry.pages, self.entry.title
         if self.pages.text().strip():
             text = self.pages.text().replace("–", "-").replace(" ", "")
             return text, f"pages-{text}"
@@ -523,19 +569,355 @@ class Window(QMainWindow):
         """Choosing the section that is already current must still replace typed pages."""
         if item is not self.tree.currentItem():
             self.tree.setCurrentItem(item)
-        elif self.pages.text():
+        elif self.pages.text() or self.entry:
             self.section_chosen(item)
+
+    def pages_typed(self, text):
+        if text.strip():
+            self.entry = None
+        self.selected()
 
     def section_chosen(self, item, *_):
         if item:
+            self.entry = None
             self.pages.clear()
             self.viewer.show_page(item.data(0, Qt.ItemDataRole.UserRole)[0])
         self.selected()
 
+    # The course
+
+    def course_panel(self):
+        self.course_title = QLabel(wordWrap=True)
+        self.plan_table = QTreeWidget(rootIsDecorated=False, editTriggers=QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.plan_table.setHeaderLabels(["Week", "Lecture", "Pages", "Min", "Status"])
+        header = self.plan_table.header()
+        header.setStretchLastSection(False)
+        for column in range(5):
+            header.setSectionResizeMode(column, header.ResizeMode.Stretch if column == 1 else header.ResizeMode.ResizeToContents)
+        self.plan_table.itemClicked.connect(self.entry_chosen)
+        self.plan_table.itemDoubleClicked.connect(self.edit_entry)
+        self.plan_table.itemChanged.connect(self.entry_edited)
+        self.plan_table.setToolTip("Click a lecture to work on it. Double-click a cell to change it.")
+        def button(words, action, tip=""):
+            made = small(QPushButton(words, toolTip=tip or words))
+            made.clicked.connect(lambda: action())
+            return made
+        self.begin = [button("New course…", self.new_course), button("Open course…", self.choose_course)]
+        self.course_buttons = [button("Add selection", self.add_selection, "Add the chosen section or pages as a lecture"), button("Remove", self.remove_entry),
+                               button("▲", lambda: self.move_entry(-1), "Move earlier"), button("▼", lambda: self.move_entry(1), "Move later"),
+                               button("Propose plan…", self.propose_plan, "Let the AI fill the semester from the table of contents")]
+        rows = QHBoxLayout(), QHBoxLayout(), QHBoxLayout()
+        for row, widgets in zip(rows, (self.begin, self.course_buttons[:4], self.course_buttons[4:])):
+            for widget in widgets:
+                row.addWidget(widget)
+        layout = QVBoxLayout()
+        layout.addWidget(self.course_title)
+        layout.addLayout(rows[0])
+        layout.addWidget(self.plan_table, 1)
+        layout.addLayout(rows[1])
+        layout.addLayout(rows[2])
+        page = QWidget()
+        page.setLayout(layout)
+        return page
+
+    def fill_course(self):
+        """Show the plan with each lecture's progress."""
+        busy = self.running()
+        for widget in self.begin:
+            widget.setVisible(not self.project)
+        for widget in (self.plan_table, *self.course_buttons):
+            widget.setVisible(bool(self.project))
+            widget.setEnabled(not busy)
+        self.plan_table.blockSignals(True)
+        self.plan_table.clear()
+        ready, lectures = 0, self.project.course.lectures if self.project else []
+        for lecture in lectures:
+            stage = self.info(self.project.path(lecture)).get("stage")
+            ready += stage == "done"
+            item = QTreeWidgetItem(self.plan_table, [str(lecture.week), lecture.title, lecture.pages, str(lecture.minutes), STAGES.get(stage, "planned")])
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+            item.setToolTip(1, lecture.title)
+            if lecture is self.entry:
+                self.plan_table.setCurrentItem(item)
+        self.plan_table.blockSignals(False)
+        self.course_title.setText(f"<b>{html.escape(self.project.course.title)}</b><br>{ready} of {len(lectures)} lectures ready" if self.project else
+                                  "A course keeps a whole semester together: one book, a plan of lectures by week, and what was already taught.")
+
+    def lecture_at(self, item):
+        return self.project.course.lectures[self.plan_table.indexOfTopLevelItem(item)]
+
+    def entry_chosen(self, item, *_):
+        lecture = self.lecture_at(item)
+        if lecture is not self.entry:
+            self.show_entry(lecture)
+
+    def show_entry(self, lecture):
+        self.tree.blockSignals(True)
+        self.tree.setCurrentItem(None)
+        self.tree.blockSignals(False)
+        self.pages.blockSignals(True)
+        self.pages.clear()
+        self.pages.blockSignals(False)
+        self.entry = lecture
+        self.minutes.setValue(lecture.minutes)
+        self.viewer.show_page(int(lecture.pages.split("-")[0]))
+        self.save_course()
+        self.selected()
+
+    def edit_entry(self, item, column):
+        """Pages and minutes are settled once the lecture has an outline."""
+        if column < 2 or column < 4 and not self.info(self.project.path(self.lecture_at(item))):
+            self.plan_table.editItem(item, column)
+        elif column < 4:
+            self.state.setText("This lecture is already started, so its pages and length are settled.")
+
+    def entry_edited(self, item, column):
+        lecture, text = self.lecture_at(item), item.text(column).strip()
+        try:
+            if column == 0 and 1 <= int(text) <= 52:
+                lecture.week = int(text)
+            elif column == 1 and text:
+                lecture.title = text
+            elif column == 2:
+                lecture.pages = "{}-{}".format(*source.page_range(text.replace("–", "-").replace(" ", ""), self.viewer.page.maximum()))
+            elif column == 3 and 5 <= int(text) <= 180:
+                lecture.minutes = int(text)
+                if lecture is self.entry:
+                    self.minutes.setValue(lecture.minutes)
+        except ValueError as exc:
+            self.state.setText(f"Not changed. {exc}")
+        self.project.order()
+        QTimer.singleShot(0, self.refresh)    # The table cannot be refilled while it is reporting an edit.
+
+    def add_selection(self):
+        choice = self.choice()
+        if self.entry or not choice:
+            self.side.setCurrentIndex(0)
+            self.state.setText("Choose a section under Chapters or enter PDF pages, then add it to the course.")
+            return
+        try:
+            first, last = source.page_range(choice[0], self.viewer.page.maximum())
+        except ValueError as exc:
+            self.state.setText(str(exc))
+            return
+        self.show_entry(self.project.add(choice[1], f"{first}-{last}", self.minutes.value()))
+        self.side.setCurrentIndex(1)
+
+    def remove_entry(self):
+        lecture = self.entry
+        if not lecture:
+            return
+        path = self.project.path(lecture)
+        if self.info(path) and QMessageBox.question(self, "Remove from the course?", f"“{lecture.title}” leaves the plan. Its files stay in\n{path}") != \
+                QMessageBox.StandardButton.Yes:
+            return
+        self.project.course.lectures.remove(lecture)
+        self.entry = None
+        self.save_course()
+        self.selected()
+
+    def move_entry(self, step):
+        if self.entry:
+            self.project.move(self.entry, step)
+            self.save_course()
+            self.refresh()
+
+    def save_course(self, *_):
+        """Course settings follow the lecture plan as it is edited."""
+        if not self.project or self.running():
+            return
+        course = self.project.course
+        course.audience, course.density = self.audience.text().strip(), self.density.currentText()
+        if self.entry and not self.info(self.project.path(self.entry)):
+            self.entry.minutes = self.minutes.value()
+        course.current = course.lectures.index(self.entry) if self.entry else -1
+        self.project.save()
+
+    def course_form(self, title, words, *rows):
+        """Ask a few questions. Returns True when confirmed."""
+        dialog, form = QDialog(self), QFormLayout()
+        dialog.setWindowTitle(title)
+        dialog.setMinimumWidth(520)
+        for label, widget in rows:
+            form.addRow(label, widget)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(words, wordWrap=True))
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+        return dialog.exec() == QDialog.DialogCode.Accepted
+
+    def schedule_rows(self, course):
+        """The usual timetables, or any other. Returns the form rows and a function that stores the answers."""
+        kind, weeks = QComboBox(), QSpinBox(minimum=1, maximum=52, value=course.weeks)
+        each, minutes = QSpinBox(minimum=1, maximum=7, value=course.per_week), QSpinBox(minimum=5, maximum=180, value=course.minutes, suffix=" min")
+        kind.addItems([*courses.SCHEDULES, "Other"])
+
+        def chosen(name):
+            if name in courses.SCHEDULES:
+                each.setValue(courses.SCHEDULES[name][0])
+                minutes.setValue(courses.SCHEDULES[name][1])
+            for widget in (each, minutes):
+                widget.setEnabled(name == "Other")
+
+        def store(course):
+            course.weeks, course.per_week, course.minutes = weeks.value(), each.value(), minutes.value()
+            course.one_sitting = courses.SCHEDULES.get(kind.currentText(), (0, 0, False))[2]
+        kind.currentTextChanged.connect(chosen)
+        now = (course.per_week, course.minutes, course.one_sitting)
+        kind.setCurrentText(next((name for name, value in courses.SCHEDULES.items() if value == now), "Other"))
+        chosen(kind.currentText())
+        return [("Schedule", kind), ("Weeks", weeks), ("Lectures a week", each), ("Lecture length", minutes)], store
+
+    def new_course(self):
+        if not self.pdf:
+            self.choose()
+        if not self.pdf:
+            return
+        name = QLineEdit(self.pdf.stem)
+        style = QPlainTextEdit(placeholderText="Optional, for every lecture. e.g. write vectors in bold; end with three review questions")
+        style.setFixedHeight(70)
+        # Offer lectures made from this book outside any course.
+        old = [] if self.project else sorted(p.parent for p in (self.root()/slug(self.pdf.stem)).glob("*/job.json") if self.info(p.parent).get("stage") in
+                                             ("outlined", "written", "done") and "-old-" not in p.parent.name)
+        copy = QComboBox()
+        copy.addItems([f"Yes, copy {len(old)} into the course", "No"])
+        schedule, store = self.schedule_rows(courses.Course(title="", book=""))
+        rows = [("Course title", name), *schedule, ("Style", style)]+([("Existing lectures", copy)] if old else [])
+        if not self.course_form("New course", f"The course uses {self.pdf.name}. Next, choose the folder to keep it in.", *rows):
+            return
+        place = QFileDialog.getExistingDirectory(self, "Keep the course in", str(self.pdf.parent))
+        if place:
+            course = courses.Course(title=name.text().strip() or self.pdf.stem, book=str(self.pdf.resolve()), style=style.toPlainText().strip(),
+                                    audience=self.audience.text().strip(), density=self.density.currentText())
+            store(course)
+            self.create_course(Path(place), course, old if copy.currentIndex() == 0 else [])
+
+    def create_course(self, place, course, old=()):
+        folder = place/slug(course.title)
+        if folder.exists() and any(folder.iterdir()):
+            QMessageBox.warning(self, "Choose another title", f"{folder} already exists and is not empty.")
+            return
+        project = courses.Project(folder, course)
+        for path in old:
+            project.bring(path)
+        self.open_course(folder)
+        self.side.setCurrentIndex(1)
+
+    def choose_course(self):
+        name, _ = QFileDialog.getOpenFileName(self, "Open course", str(self.pdf.parent if self.pdf else Path.home()), "Course (course.json)")
+        if name:
+            self.open_course(Path(name).parent)
+
+    def open_course(self, folder):
+        try:
+            project = courses.Project(folder)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot open the course", str(exc))
+            return
+        if not project.book.is_file():
+            QMessageBox.information(self, "Where is the book?", f"{project.book.name} has moved. Choose the same PDF again.")
+            name, _ = QFileDialog.getOpenFileName(self, f"Find {project.book.name}", str(folder), "PDF (*.pdf)")
+            if not name:
+                return
+            project.course.book = name
+            project.save()
+        course = project.course
+        if not self.load(project.book, project):
+            return
+        self.settings.setValue("courses", "\n".join([str(folder), *(c for c in self.course_list() if c != str(folder))][:10]))
+        current = course.current    # Filling the form saves the course, so read this first.
+        for widget in (self.audience, self.density, self.minutes):
+            widget.blockSignals(True)
+        self.audience.setText(course.audience)
+        self.audience.setCursorPosition(0)
+        self.density.setCurrentText(course.density)
+        self.minutes.setValue(course.minutes)
+        for widget in (self.audience, self.density, self.minutes):
+            widget.blockSignals(False)
+        self.side.setCurrentIndex(1)
+        if 0 <= current < len(course.lectures):
+            self.show_entry(course.lectures[current])
+
+    def reopen_course(self):
+        """Read a plan that was changed by the worker."""
+        folder = self.project.path(self.entry) if self.entry else None
+        self.project = courses.Project(self.project.folder)
+        self.entry = self.project.find(folder) if folder else None
+        self.selected()
+
+    def close_course(self):
+        self.backup()
+        self.load(self.pdf)
+        self.side.setCurrentIndex(0)
+
+    def course_list(self):
+        return [p for p in str(self.settings.value("courses", "")).split("\n") if p]
+
+    def fill_recent_courses(self):
+        self.recent_courses.clear()
+        for name in self.course_list():
+            action = self.recent_courses.addAction(Path(name).name, lambda name=name: self.open_course(Path(name)))
+            action.setEnabled((Path(name)/"course.json").is_file() and not self.running())
+
+    def bring_lecture(self):
+        name = QFileDialog.getExistingDirectory(self, "Choose a lecture folder", str(self.pdf.parent))
+        if name:
+            try:
+                self.show_entry(self.project.bring(name))
+            except ValueError as exc:
+                QMessageBox.warning(self, "Cannot add the lecture", str(exc))
+
+    def propose_plan(self):
+        schedule, store = self.schedule_rows(self.project.course)
+        wishes = QPlainTextEdit(placeholderText="Optional. e.g. midterm in week 8; skip chapter 1; two weeks on agents")
+        wishes.setFixedHeight(70)
+        if self.course_form("Propose a semester plan", "The AI plans the lectures from the book's table of contents. Lectures you have started are kept; "
+                            "the others are replaced. You can edit everything afterwards.",
+                            *schedule, ("Requests", wishes)):
+            store(self.project.course)
+            self.save_course()
+            self.command("Planning the course", "plan", self.project.folder, f"--ask={wishes.toPlainText().strip()}", *self.engine())
+
+    # Backups
+
+    def backup_folder(self):
+        return self.project.folder if self.project else self.root()/slug(self.pdf.stem) if self.pdf else None
+
+    def backup(self, asked=False):
+        if not self.pdf or self.running():
+            return
+        try:
+            made = courses.backup(self.backup_folder())
+        except OSError as exc:
+            self.state.setText(f"The backup failed: {exc}")
+            return
+        if made or asked:
+            self.state.setText(f"Backed up {time.strftime('%H:%M')}: {made.name}" if made else "Nothing changed since the last backup.")
+
+    def restore_backup(self):
+        base = self.backup_folder()
+        if not base or not (base/"backups").is_dir():
+            QMessageBox.information(self, "No backups yet", "Backups are made every ten minutes and when you close the app.")
+            return
+        name, _ = QFileDialog.getOpenFileName(self, "Restore from backup", str(base/"backups"), "Backups (backup-*.zip)")
+        if not name or QMessageBox.question(self, "Restore this backup?", f"Outlines, slides and notes go back to {Path(name).stem}. "
+                                            "The present state is backed up first.") != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            count = courses.restore(base, name)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Not restored", str(exc))
+            return
+        self.reopen_course() if self.project else self.selected()
+        self.state.setText(f"Restored {count} files. Press F5 on a lecture to update its PowerPoint.")
+
     # The lecture
 
     def lecture_folder(self, name):
-        return self.root()/slug(self.pdf.stem)/slug(name)
+        return self.root()/slug(name) if self.project else self.root()/slug(self.pdf.stem)/slug(name)
 
     def info(self, folder=None):
         try:
@@ -549,6 +931,10 @@ class Window(QMainWindow):
     def selected(self, *_):
         choice = self.choice()
         self.folder = self.lecture_folder(choice[1]) if self.pdf and choice else None
+        if self.project and self.folder:
+            self.entry = self.entry or self.project.find(self.folder)
+            if self.entry:
+                self.folder = self.project.path(self.entry)
         self.step = self.due()
         self.refresh()
         self.tabs.setCurrentWidget(self.slides if self.info().get("stage") == "done" else self.outline)
@@ -558,8 +944,13 @@ class Window(QMainWindow):
         stage, ready = info.get("stage"), info.get("stage") == "done" and (self.folder/"lecture.pptx").exists()
         for widget in (self.tree, self.pages, self.search, self.model, self.effort, self.rounds):
             widget.setEnabled(not busy)
-        for action in (self.open_action, self.place_action):
+        for action in (self.open_action, self.restore_action, *self.course_actions):
             action.setEnabled(not busy)
+        for action in (self.bring_action, self.close_action):
+            action.setEnabled(bool(self.project and not busy))
+        self.place_action.setEnabled(not busy and not self.project)
+        self.change_place.setEnabled(not busy and not self.project)
+        self.fill_course()
         for widget in (self.minutes, self.audience, self.ask, self.density):
             widget.setEnabled(not busy and stage not in ("outlined", "written"))    # Settled once the outline exists.
         self.connect_action.setEnabled(not busy)
@@ -760,17 +1151,23 @@ class Window(QMainWindow):
         choice, info = self.choice(), self.info()
         minutes, audience = self.minutes.value(), self.audience.text().strip()
         ask = " ".join(filter(None, (self.ask.toPlainText().strip(), DENSITY[self.density.currentText()])))
+        if self.project:
+            if not self.entry:    # A lecture made while a course is open belongs to the course.
+                self.entry = self.project.add(choice[1], choice[0], minutes)
+                self.folder = self.project.path(self.entry)
+            ask = " ".join(filter(None, (self.project.course.style, ask)))
         redo = []
         if info.get("stage") == "done":
             redo = ["--redo"]
         elif info:    # Continue with the settings the lecture was started with.
             minutes, audience, ask = info["minutes"], info["audience"], info["ask"]
+            choice = f"{info['first']}-{info['last']}", info["name"]
         for key, value in (("minutes", minutes), ("audience", audience), ("density", self.density.currentText()), ("rounds", self.rounds.value())):
             self.settings.setValue(key, value)
         checks = ["--rounds", self.rounds.value()] if command == "make" else []
         self.command("Planning the outline" if command == "outline" else "Writing the lecture", command, self.pdf, "--pages", choice[0],
                      "--name", choice[1], "--out", self.folder, "--minutes", minutes, "--audience", audience, f"--ask={ask}",
-                     *checks, *redo, *self.engine())
+                     *(["--course", self.project.folder] if self.project else []), *checks, *redo, *self.engine())
 
     def approve(self):
         self.command("Writing the lecture", "write", self.folder, "--rounds", self.rounds.value(), *self.engine())
@@ -796,6 +1193,9 @@ class Window(QMainWindow):
         self.state.setText(f"{self.task}: {'done' if not code else 'stopped, see Messages'}")
         if not code:
             self.request.clear()
+        if self.job == "plan" and not code:
+            self.reopen_course()
+            self.side.setCurrentIndex(1)
         if self.job != "build" or code:    # Rebuilding belongs to the export step, so stay there.
             self.step = self.due()
         else:
@@ -810,13 +1210,20 @@ class Window(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
 
     def closeEvent(self, event):
+        words = ("The AI is still working. Stop it and close? Finished steps are kept, and you can continue later." if self.running() else
+                 "Your work is saved, and a backup is made when you close.")
+        if self.fault.text().startswith("Not saved"):
+            words += "\n\nThe slide source you are editing has a mistake, so that last edit is NOT saved."
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        if QMessageBox.question(self, "Are you sure you want to close?", words, yes | no, no) != yes:
+            event.ignore()
+            return
         if self.running():
-            answer = QMessageBox.question(self, "Stop this lecture?", "A lecture is being made. Stop it and close? You can continue later.")
-            if answer != QMessageBox.StandardButton.Yes:
-                event.ignore()
-                return
             self.halt()
             self.process.waitForFinished(3000)
+        self.remember()
+        self.backup()
+        self.saver.stop()
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("layout", self.saveState())
         event.accept()

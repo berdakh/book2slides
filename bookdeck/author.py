@@ -131,6 +131,11 @@ def lecture(name, book, sheets, audience, minutes, extra):
                 sheets=sheet_text(sheets), extra=f"The lecturer also asks: {extra}\n" if extra else "")
 
 
+COURSE = """course.md describes the course this lecture belongs to. Build on what it lists as already taught: refer back to it in a
+sentence instead of teaching it again, and keep its notation. Do not teach what it lists as coming later. Facts still come only from source.pdf.
+"""
+
+
 def outline_prompt(*about, request=""):
     return OUTLINE.format(**lecture(*about), change=CHANGE.format(request=request) if request else "")
 
@@ -163,7 +168,7 @@ class ClaudeCode:
 
     def ask(self, folder, prompt, files, shape):
         names = ", ".join(p.name for p in files)
-        guide = (f"The files are in the current directory: {names}. Read each one completely before answering. "
+        guide = "" if not files else (f"The files are in the current directory: {names}. Read each one completely before answering. "
                  "The Read tool takes at most 20 PDF pages at a time, so read a longer source.pdf in several parts.\n\n")
         command = [claude(), "-p", "--model", self.model, "--effort", self.effort, "--tools", "Read", "--allowedTools", "Read",
                    "--setting-sources", "", "--no-session-persistence", "--output-format", "json",

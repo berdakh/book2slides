@@ -8,7 +8,7 @@ import signal
 import sys
 
 from bookdeck import author, source
-from bookdeck.job import Job
+from bookdeck.job import Job, save
 
 
 def lecture_options(command):
@@ -20,6 +20,7 @@ def lecture_options(command):
     command.add_argument("--minutes", type=int, default=50, help="speaking time (default 50)")
     command.add_argument("--audience", default="university students meeting this topic for the first time")
     command.add_argument("--ask", default="", metavar="TEXT", help="anything else the lecture should do")
+    command.add_argument("--course", type=Path, help="course folder: tells the model what earlier lectures covered")
     command.add_argument("--redo", action="store_true", help="set the existing lecture folder aside and start again")
 
 
@@ -46,9 +47,12 @@ def parser():
     restore = commands.add_parser("restore", help="go back to an earlier version of the slides (no model call)")
     restore.add_argument("folder", type=Path)
     restore.add_argument("version", help="a file in the lecture's history folder, for example deck-02.json")
+    plan = commands.add_parser("plan", help="propose the lectures of a course made in the window")
+    plan.add_argument("folder", type=Path)
+    plan.add_argument("--ask", default="", metavar="TEXT", help="anything else the plan should do")
     models = commands.add_parser("models", help="test a connection and list its models")
     models.add_argument("backend", choices=("claude-code", "api", "openai"))
-    for command in (make, outline, write, revise, review):
+    for command in (make, outline, write, revise, review, plan):
         command.add_argument("--with", dest="backend", choices=("auto", "claude-code", "api", "openai"), default="auto",
                              help="Claude Code login, Claude API key or OpenAI API key (default: Claude Code when installed)")
         command.add_argument("--model", default=author.MODEL)
@@ -75,6 +79,16 @@ def run(args):
         return
     if args.command == "models":
         print("\n".join(author.models(args.backend)))
+        return
+    if args.command == "plan":
+        from bookdeck.course import Project
+        project = Project(args.folder)
+        model = author.backend(args.backend, args.model, args.effort)
+        print(f"Planning {project.course.title} with {model.name} ({model.model})...")
+        count, cost = project.plan(model, args.ask)
+        print(f"Planned {count} lectures{f', about ${cost:.2f} at API list prices' if cost else ''}.")
+        for lecture in project.course.lectures:
+            print(f"  Week {lecture.week}: {lecture.title} (PDF pages {lecture.pages})")
         return
     if args.command == "restore":
         existing(args.folder).restore(args.version)
@@ -120,6 +134,12 @@ def run(args):
         raise ValueError(f"{folder} is not empty. Choose another --out folder.")
     job = Job(folder)
     job.prepare(args.pdf, wanted, args.name, minutes=args.minutes, audience=args.audience, ask=args.ask)
+    if args.course and job.info["stage"] == "prepared":
+        from bookdeck.course import Project
+        project = Project(args.course)
+        lecture = project.find(folder)
+        if lecture:
+            save(job.course_file, project.context(lecture))
     if args.command == "make":
         job.make(model, args.rounds)
     else:

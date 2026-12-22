@@ -23,6 +23,24 @@ hidden (View menu), and the layout is remembered.
   without a model call.
 - **Record:** the settings, every model call with its model, effort and cost, and every earlier version, which you can restore.
 
+## A semester course
+
+**File > New course** keeps a whole semester together: one book, a schedule, a plan of lectures by week, and every lecture's files.
+
+- Schedules: twice a week for 70 minutes, three times for 50, once for 3 hours, or your own. The usual length is 14 weeks. A 3-hour class is
+  planned as three 50-minute parts with breaks, each with its own slides.
+- **Propose plan** fills the semester from the book's table of contents. Lectures you have started are kept. Double-click a cell to edit it.
+- Each new lecture is told what the lectures before it covered (slide titles) and what comes later, so it builds on them. The list it was given is
+  `course.md` in its folder.
+- **File > Open course** or **Recent courses** reopens it at the lecture you left. The app also reopens the last course by itself.
+
+## Saving and backups
+
+Everything is saved as you type. Closing the app always asks first. A backup is made every ten minutes, when you close the app, and with
+Ctrl+S; the newest 30 are kept in the `backups` folder of the course (or of the book's lecture folder). **File > Restore from backup** backs up the present state,
+then puts the old one back. Backups hold the course plan, outlines, slides, notes and any PowerPoint you edited by hand. They do not hold
+the page copies, figures or slide previews, and they are on the same disk, so they do not replace a copy elsewhere.
+
 ## The outline
 
 `outline` writes `outline.md`: objectives, what students already know, slide density, and every slide with its point, book pages and

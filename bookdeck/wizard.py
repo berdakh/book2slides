@@ -206,7 +206,8 @@ class Wizard(QDialog):
         self.planning.setText(f"{w.state.text()}" if busy else
                               "This section already has an outline. Click Next to edit it." if stage == "outlined" else
                               "This section already has a lecture. A new outline keeps the old lecture in its own folder." if stage == "done" else
-                              "The slides for this section are already written. Click Next to continue." if stage == "written" else "")
+                              "The slides for this section are already written. Click Next to continue." if stage == "written" else
+                              f"From your course, week {w.entry.week}: {w.entry.title}, PDF pages {w.entry.pages}." if w.entry else "")
 
         slides = sum(line[:1].isdigit() for line in w.outline.toPlainText().splitlines())
         self.proposal.setText(w.state.text() if busy else f"{slides} slides planned for {info.get('minutes')} minutes." if stage == "outlined" else "")

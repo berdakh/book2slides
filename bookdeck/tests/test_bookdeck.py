@@ -12,6 +12,7 @@ import pytest
 from pptx import Presentation
 
 from bookdeck import author, cli, keys, mathtext, render, source
+from bookdeck.course import Course, Plan, Project, Slot, backup, restore
 from bookdeck.deck import Deck, Edit, Outline, Part, Review, Slide, apply
 from bookdeck.job import Job
 
@@ -426,6 +427,9 @@ def window(book, tmp_path, monkeypatch):
     made.load(book)
     made.show()
     app.processEvents()
+    from PySide6.QtWidgets import QMessageBox
+    made.answers = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: made.answers.append(a[1:3]) or QMessageBox.StandardButton.Yes)
     made.started = []
     monkeypatch.setattr(made.process, "start", lambda program, arguments: made.started.append(arguments[2:]))
     yield made
@@ -640,3 +644,147 @@ def test_six_steps_and_the_guide(window):
     window.steps[4].click()
     window.finished(0)
     assert not guide.isVisible() and window.step == 5
+
+
+@pytest.fixture
+def project(book, tmp_path):
+    made = Project(tmp_path/"course", Course(title="My course", book=str(book), audience="seniors", weeks=2, per_week=2, minutes=50))
+    for title, pages in (("One", "1-2"), ("Two", "3-4"), ("Three", "5-6")):
+        made.add(title, pages, 50)
+    return made
+
+
+def test_course_order_and_memory(project):
+    one, two, three = project.course.lectures
+    job_file(project.path(one), "done")
+    (project.path(one)/"deck.json").write_text(deck(slide("Opening", "title"), slide("Perplexity measures surprise")).model_dump_json())
+    text = project.context(two)
+    taught, later = text.split("## Comes later")
+    assert "lecture 2 of 3" in taught and "- Perplexity measures surprise" in taught and "Opening" not in taught and "- Three" in later
+    assert "first lecture" in project.context(one)
+    project.move(three, -1)
+    assert [l.title for l in Project(project.folder).course.lectures] == ["One", "Three", "Two"]
+    assert "not written yet" in project.context(two)
+    assert project.add("One", "1-1", 50).folder == "lectures/one-2"    # Two lectures never share a folder.
+    with pytest.raises(ValueError, match="readable course"):
+        Project(project.folder/"nowhere")
+
+
+def test_course_plan_keeps_started_lectures(project):
+    job_file(project.path(project.course.lectures[1]), "outlined")
+    slot = lambda week, title, last=6: Slot(week=week, title=title, first=1, last=last)
+    model = Model(Plan(lectures=[slot(1, "X", 99)], existing_weeks=[1]), Plan(lectures=[slot(2, "B"), slot(1, "A"), slot(2, "C")], existing_weeks=[2]))
+    project.course.one_sitting = True
+    count, cost = project.plan(model, "midterm in week 1")
+    prompt = model.calls[0][0]
+    assert "1.2 Beta: 3-4" in prompt and "midterm" in prompt and "Return 3 lectures" in prompt and "week 1: Two" in prompt and "single class" in prompt
+    assert "pages 1 to 6" in model.calls[1][0] and (count, cost) == (3, 1)
+    assert [(l.week, l.title) for l in Project(project.folder).course.lectures] == [(1, "A"), (2, "B"), (2, "C"), (2, "Two")]
+
+
+def test_lecture_is_told_what_the_course_covered(project, book, monkeypatch, tmp_path):
+    one, two, _ = project.course.lectures
+    model = Model(plan())
+    monkeypatch.setattr(author, "backend", lambda *_: model)
+    assert cli.main(["outline", str(book), "--pages", "3-4", "--name", "Two", "--out", str(project.path(two)), "--course", str(project.folder)]) == 0
+    prompt, files = model.calls[0]
+    assert "course.md" in files and "already taught" in prompt and "### Lecture 1: One" in (project.path(two)/"course.md").read_text()
+
+
+def test_backup_and_restore(project):
+    one = project.path(project.course.lectures[0])
+    job_file(one, "outlined", built="x")
+    (one/"outline.md").write_text("mine")
+    (one/"source.pdf").write_bytes(b"big")
+    (one/"lecture.pptx").write_bytes(b"edited by hand")
+    first = backup(project.folder)
+    import zipfile
+    assert set(zipfile.ZipFile(first).namelist()) == {"course.json", "lectures/one/job.json", "lectures/one/outline.md", "lectures/one/lecture.pptx"}
+    assert backup(project.folder) is None    # Nothing changed.
+    (one/"outline.md").write_text("spoiled")
+    os.utime(one/"outline.md", (4e9, 4e9))
+    assert restore(project.folder, first) == 4 and (one/"outline.md").read_text() == "mine"
+    kept = sorted((project.folder/"backups").glob("*.zip"))
+    assert any(zipfile.ZipFile(k).read("lectures/one/outline.md") == b"spoiled" for k in kept)    # The spoiled state is not lost either.
+    bad = project.folder/"backups"/"backup-bad.zip"
+    with zipfile.ZipFile(bad, "w") as file:
+        file.writestr("../job.json", "x")
+    with pytest.raises(ValueError):
+        restore(project.folder, bad)
+
+
+def test_window_course(window, project, tmp_path, book):
+    window.open_course(project.folder)
+    table = window.plan_table
+    assert table.topLevelItemCount() == 3 and "My course" in window.windowTitle() and window.audience.text() == "seniors"
+    window.entry_chosen(table.topLevelItem(1))
+    lectures = window.project.course.lectures
+    assert window.choice() == ("3-4", "Two") and window.folder == project.folder/"lectures/two" and window.viewer.page.value() == 3
+    window.minutes.setValue(65)
+    assert Project(project.folder).course.lectures[1].minutes == 65 and Project(project.folder).course.current == 1
+
+    for column, text, ok in ((2, "2-3", True), (2, "9-99", False), (0, "2", True), (0, "x", False), (1, "Second", True)):
+        item = next(table.topLevelItem(i) for i in range(3) if window.lecture_at(table.topLevelItem(i)) is window.entry)
+        item.setText(column, text)
+        from PySide6.QtWidgets import QApplication
+        QApplication.processEvents()
+        assert ("Not changed" in window.state.text()) != ok or ok
+    entry = window.entry
+    assert (entry.week, entry.title, entry.pages) == (2, "Second", "2-3") and lectures[-1] is entry
+
+    window.project.course.style = "Bold vectors."
+    window.start("outline")
+    args = cli.parser().parse_args(window.started[-1])
+    assert args.course == project.folder and args.ask == "Bold vectors." and args.out == project.folder/"lectures/two" and args.minutes == 65
+    window.tree.itemClicked.emit(beta(window), 0)    # A lecture made from the chapter list joins the course.
+    assert window.entry is None
+    window.start("outline")
+    assert [l.title for l in Project(project.folder).course.lectures][-1] == "1.2 Beta"
+
+    window.show_entry(lectures[0])
+    job_file(window.folder, "outlined")
+    (window.folder/"outline.md").write_text("1. A\n")
+    window.entry.title = "Renamed"
+    window.project.save()    # A new title must not stop a started lecture from continuing.
+    job_file(window.folder, "prepared")
+    window.start("outline")
+    assert cli.parser().parse_args(window.started[-1]).name == "1.2 Beta"
+    window.close_course()
+    assert window.project is None and list((project.folder/"backups").glob("*.zip"))
+    window.open_course(project.folder)
+    assert window.entry.title == "Renamed"    # Reopening returns to the same lecture.
+
+
+def test_new_course_and_schedules(window, tmp_path):
+    from bookdeck.course import SCHEDULES
+    beta(window)
+    job_file(window.folder, "done", labels=["3", "4"])
+    old = window.folder
+    course = Course(title="AI Engineering", book=str(window.pdf))
+    rows, store = window.schedule_rows(course)
+    kind, weeks, each, minutes = (widget for _, widget in rows)
+    assert kind.currentText() == "Twice a week, 70 minutes" and weeks.value() == 14 and not each.isEnabled()
+    for name, expected in SCHEDULES.items():
+        kind.setCurrentText(name)
+        store(course)
+        assert (course.weeks, course.per_week, course.minutes, course.one_sitting) == (14, *expected)
+    kind.setCurrentText("Other")
+    assert each.isEnabled()
+    window.create_course(tmp_path, course, [old])
+    assert window.project.folder == tmp_path/"ai-engineering" and window.project.course.lectures[0].title == "1.2 Beta"
+    assert (window.project.path(window.project.course.lectures[0])/"job.json").exists() and (old/"job.json").exists()
+    assert window.course_title.text().endswith("1 of 1 lectures ready")
+
+
+def test_closing_asks_first(window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    beta(window)
+    job_file(window.folder, "outlined")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: window.answers.append(a[1:3]) or QMessageBox.StandardButton.No)
+    assert not window.close() and window.isVisible() and "sure" in window.answers[0][0]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    assert window.close() and list(window.backup_folder().glob("backups/*.zip"))
+    from bookdeck.window import Window
+    again = Window(window.settings)    # Reopens the book at the same section.
+    assert again.choice() == ("3-4", "1.2 Beta") and again.info()["stage"] == "outlined"
+    again.close()

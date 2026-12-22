@@ -25,6 +25,7 @@ class Job:
         self.folder, self.say = Path(folder), say
         self.file, self.deck_file = self.folder/"job.json", self.folder/"deck.json"
         self.outline_file = self.folder/"outline.md"
+        self.course_file = self.folder/"course.md"
         self.pdf, self.figures = self.folder/"source.pdf", self.folder/"figures"
         self.pptx, self.preview = self.folder/"lecture.pptx", self.folder/"preview"
         self.info = json.loads(self.file.read_text(encoding="utf8")) if self.file.exists() else {}
@@ -85,7 +86,11 @@ class Job:
         save(path, text)
 
     def about(self):
-        return self.info["name"], self.info["book"], self.sheets(), self.info["audience"], self.info["minutes"], self.info["ask"]
+        ask = "\n".join(filter(None, (self.info["ask"], author.COURSE if self.course_file.exists() else "")))
+        return self.info["name"], self.info["book"], self.sheets(), self.info["audience"], self.info["minutes"], ask
+
+    def reading(self):
+        return [self.pdf, *self.sheets(), *([self.course_file] if self.course_file.exists() else [])]
 
     def outline(self, model, request=""):
         """Propose the outline, or change the one on disk, and stop there for the lecturer's approval."""
@@ -95,7 +100,7 @@ class Job:
             self.say(f"There is already an outline in {self.outline_file}.")
             return
         self.say(f"{'Changing' if request else 'Planning'} the outline with {model.name} ({model.model})...")
-        labels, files = self.info["labels"], [self.pdf, *self.sheets()]
+        labels, files = self.info["labels"], self.reading()
         if request:
             self.approved()    # Refuse to change an outline that is missing or empty.
             files.append(self.outline_file)
@@ -144,7 +149,7 @@ class Job:
             if len(deck.slides) < 3:
                 raise ValueError("The deck has fewer than three slides.")
             return deck
-        deck, cost = author.validated(model, self.folder, prompt, [self.pdf, *self.sheets()], Deck, accept)
+        deck, cost = author.validated(model, self.folder, prompt, self.reading(), Deck, accept)
         self.keep(self.deck_file, deck.model_dump_json(indent=2))
         self.paid("write", model, cost, stage="written", outline=outline)
         self.say(f"Wrote {len(deck.slides)} slides.")
