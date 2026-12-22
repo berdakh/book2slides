@@ -317,13 +317,39 @@ class Revision:
             notes = old.text.strip() if old is not None else ""
             slides.append(dict(slide=number, title=title, fixes=[], advice="", notes=notes, before=notes,
                                hidden=slide._element.get("show") in ("0", "false")))
-        self.record(name=file.stem, original=original.name, digest=digest(file), kind=kind[1:], skipped=skipped, design="old", slides=slides, calls=[],
+        self.record(converter=unpdf.VERSION, name=file.stem, original=original.name, digest=digest(file), kind=kind[1:], skipped=skipped, design="old", slides=slides, calls=[],
                     summary="", stage="opened")
         self.say(f"{file.name}: {len(slides)} slides.")
         if skipped:
             self.say(f"{skipped} pages that only led up to the next one (animation steps) were left out.")
         if kind == ".pdf" and not printed:
             self.say("This PDF holds only pictures (a scan), so its text cannot be edited. Speaker notes and a new design still work.")
+
+    def outdated(self):
+        """True for a PDF that was converted by an older version."""
+        return self.info.get("kind") == "pdf" and self.info.get("converter", 1) < unpdf.VERSION
+
+    def upgrade(self):
+        """Convert the PDF again. The suggestions and the notes stay."""
+        if not self.outdated():
+            return
+        fixes = {e["slide"]: {f["old"] for f in e["fixes"]} for e in self.info["slides"]}
+        base, kept = self.folder/"base-new.pptx", self.folder/"slides-new.pdf"
+        unpdf.convert(self.original, base, kept, fixes)
+        lost = 0
+        for slide, entry in zip(Presentation(base).slides, self.info["slides"]):
+            ids = {}
+            for key, (p, _) in paragraphs(slide).items():
+                ids.setdefault(text_of(p), []).append(key)
+            found = [(f, ids[f["old"]].pop(0)) for f in entry["fixes"] if ids.get(f["old"])]
+            lost += len(entry["fixes"])-len(found)
+            entry["fixes"] = [dict(f, id=key) for f, key in found]
+        if lost:
+            self.keep()
+            self.say(f"{lost} suggestions no longer match a text and were left out. The history folder still has them.")
+        base.replace(self.base)
+        kept.replace(self.folder/"slides.pdf")
+        self.record(converter=unpdf.VERSION)
 
     @staticmethod
     def photograph(pdf, folder):
@@ -366,6 +392,7 @@ class Revision:
     def improve(self, model, design="old", task="both", minutes=50, audience="", ask="", course=""):
         """One model call. The suggestions are all switched on and shown in revised.pptx for approval."""
         self.ready()
+        self.upgrade()
         for entry, title in zip(self.info["slides"], headings(Presentation(self.base))):    # Slides opened by an older version.
             entry["title"] = title
         self.record(minutes=minutes, audience=audience, ask=ask, task=task)
@@ -429,6 +456,7 @@ class Revision:
         if self.fresh:
             self.job.revise(model, request)
             return
+        self.upgrade()
         self.say(f"Making the change with {model.name} ({model.model})...")
         path, now = self.texts(now=True)
         _, first = self.original_texts()
@@ -466,6 +494,7 @@ class Revision:
         if self.fresh:
             self.job.finish()
             return
+        self.upgrade()
         if self.revised.exists() and digest(self.revised) != self.info.get("built"):
             number = len(list(self.folder.glob("revised-edited-*.pptx")))+1
             self.revised.rename(self.folder/f"revised-edited-{number}.pptx")
@@ -571,7 +600,41 @@ class Revision:
         """True when something was edited after the PowerPoint was made."""
         if self.fresh:
             return self.pptx.exists() and self.job.deck_file.stat().st_mtime > self.pptx.stat().st_mtime
-        return bool(self.info.get("edited"))
+        return bool(self.info.get("edited")) or self.info.get("stage") == "suggested" and self.outdated()
+
+    # Saving
+
+    def status(self):
+        """Where this deck stands: opened, edited, ready or saved."""
+        if self.info.get("stage") != "suggested" or not self.pptx.exists():
+            return "edited" if self.info.get("edited") else "opened"
+        if self.stale():
+            return "edited"
+        return "saved" if self.info.get("saved", {}).get("version") == self.pptx.stat().st_mtime_ns else "ready"
+
+    def export(self, folder, formats=("pptx",)):
+        """Save copies as <name>-revised. A file there that was changed since, or that is not ours, is never replaced."""
+        self.ready()
+        folder = Path(folder).resolve()
+        if not folder.is_dir():
+            raise ValueError(f"{folder} is not a folder.")
+        if self.stale() or not self.pptx.exists():
+            self.build()
+        mine, files = self.info.get("saved", {}).get("files", {}), {}
+        for kind in formats:
+            number = 1
+            while True:
+                target = folder/f"{self.info['name']}-revised{f'-{number}' if number > 1 else ''}.{kind}"
+                if not target.exists() or mine.get(str(target)) == digest(target):
+                    break
+                number += 1
+            if kind == "pdf":
+                office(self.pptx, target)
+            else:
+                shutil.copy2(self.pptx, target)
+            files[str(target)] = digest(target)
+            self.say(f"Saved {target}")
+        self.record(saved=dict(files={**mine, **files}, folder=str(folder), version=self.pptx.stat().st_mtime_ns))
 
 
 COURSE = """course.md describes the course this lecture belongs to. Refer back to what it lists as already taught where that helps, keep its notation, and do

@@ -38,7 +38,7 @@ HELP = """<h3>From book to lecture</h3><ol>
 <li><b>Approve and write.</b> The slides are written from the real book pages, rendered, and compared with the book.</li>
 <li><b>Inspect.</b> Click a slide to see its book page, notes and source. Edit them, or ask for a change in plain words.</li>
 <li><b>Record</b> lists every model call, its model, effort and cost, and every earlier version, which you can restore.</li></ol>
-<p><b>Old slides:</b> File &gt; Revise old slides improves a PowerPoint or PDF from a past class and writes speaker notes.</p>
+<p><b>Old slides:</b> File &gt; Revise old slides improves PowerPoint or PDF slides from past classes and writes speaker notes. Tick several to do them in one go.</p>
 <p>Everything is saved as you go. A stopped lecture continues where it left off.</p>"""
 
 
@@ -436,6 +436,8 @@ class Window(QMainWindow):
             last = str(self.settings.value("revision", ""))
             if not self.reviser.revision and not self.project and read(last or ".").get("slides"):
                 self.reviser.show_folder(Path(last))
+            else:
+                self.reviser.refresh()
         else:
             for widget in self.focused:
                 widget.show()
@@ -699,7 +701,7 @@ class Window(QMainWindow):
 
     def entry_chosen(self, item, *_):
         lecture = self.lecture_at(item)
-        if lecture is not self.entry:
+        if lecture is not self.entry or not lecture.pages and not self.reviser.revision:
             self.show_entry(lecture)
 
     def show_entry(self, lecture):

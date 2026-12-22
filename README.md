@@ -28,11 +28,15 @@ hidden (View menu), and the layout is remembered.
 **File > Revise old slides** (or the tab) improves slides from past classes and writes speaker notes. It opens PowerPoint, LibreOffice and PDF
 files. The original is copied and never changed.
 
-1. **Open.** A PDF is converted to an editable PowerPoint on your computer, without a model call. Formulas and drawings stay pictures, and
-   pages that only build up to the next one are left out.
+1. **Open.** A PDF is converted to an editable PowerPoint on your computer, without a model call. Formulas and drawings stay pictures, exactly
+   as drawn, and pages that only build up to the next one are left out.
 2. **Suggest.** One model call returns text corrections with reasons, advice, and speaker notes for the length you set.
 3. **Approve.** Compare old and new side by side. Untick or edit any suggestion, edit the notes, or ask for a change.
-4. **Export.** Save a copy of the PowerPoint. Updating it costs nothing.
+4. **Export.** **Save and close** saves it as PowerPoint, PDF or both and returns to the list. This costs nothing. A PDF has no speaker notes.
+
+**Several decks:** choose them together under **Open old slides**. The list shows where each one stands. Tick the ones you want, then choose
+**Suggest improvements** (one after the other, with the same settings) or **Save ticked**. A deck that fails is marked and the next one starts; after
+two failures in a row the rest is not started. Saved files that you changed yourself are never replaced.
 
 - **Keep the old design** is the cheapest: only changed text and notes are written, so layout, pictures and animations stay. **New design** writes
   every slide again in the clean lecture style. An 8-slide sample cost about $0.14 the first way and $0.39 the second, with Sonnet.
@@ -45,6 +49,7 @@ files. The original is copied and never changed.
 bookdeck slides open "Old class.pptx"
 bookdeck slides improve revised-slides/old-class.pptx --minutes 50      # --design new, --task notes
 bookdeck slides change revised-slides/old-class.pptx "shorten the notes on slide 3"
+bookdeck slides save revised-slides/* --to finished --format pptx pdf
 ```
 
 ## A semester course

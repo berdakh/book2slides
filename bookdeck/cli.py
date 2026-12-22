@@ -68,6 +68,10 @@ def parser():
     alter.add_argument("request")
     again = steps.add_parser("build", help="update the PowerPoint after editing revision.json (no model call)")
     again.add_argument("folder", type=Path)
+    keep = steps.add_parser("save", help="save copies of finished slides in a folder (no model call)")
+    keep.add_argument("folders", type=Path, nargs="+")
+    keep.add_argument("--to", type=Path, required=True, metavar="FOLDER")
+    keep.add_argument("--format", nargs="+", choices=("pptx", "pdf"), default=["pptx"])
     models = commands.add_parser("models", help="test a connection and list its models")
     models.add_argument("backend", choices=("claude-code", "api", "openai"))
     for command in (make, outline, write, revise, review, plan, improve, alter):
@@ -116,6 +120,16 @@ def run(args):
             revision = Revision(args.out or place(args.file))
             revision.open(args.file)
             print(f"\nNext:\n  bookdeck slides improve {shlex.quote(str(revision.folder))}")
+            return
+        if args.step == "save":
+            failed = []
+            for folder in args.folders:
+                try:
+                    Revision(folder).export(args.to, args.format)
+                except (ValueError, OSError) as exc:
+                    failed.append(f"{folder.name}: {exc}")
+            if failed:
+                raise ValueError("Not saved: "+"; ".join(failed))
             return
         revision = Revision(args.folder)
         revision.ready()
