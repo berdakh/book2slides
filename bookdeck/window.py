@@ -1,144 +1,344 @@
-"""One small window over the command line: pick a chapter, make it, look at it, ask for changes."""
+"""The workspace: the book, the outline, the slides and their record, side by side. All work runs through the command line."""
 from pathlib import Path
+import html
 import json
 import sys
+import time
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QSplitter,
-                               QStackedWidget, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from pydantic import ValidationError
+from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFontDatabase, QIcon, QKeySequence, QPalette
+from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                               QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QTextBrowser, QToolButton, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from bookdeck import author, source
 from bookdeck.cli import slug
+from bookdeck.connection import NAMES, Connection
+from bookdeck.deck import Slide
 from bookdeck.job import Job, save
 from bookdeck.viewer import Viewer
 
 DENSITY = {"Claude decides": "", "Concise": "Slide density: concise, at most about 30 words on a slide.",
            "Standard": "Slide density: standard, about 60 words on a slide.",
            "Detailed": "Slide density: detailed, as much on each slide as fits without a layout fault."}
-MODELS = {"Best (Opus)": author.MODEL, "Cheaper (Sonnet)": "claude-sonnet-5-6"}
-CARE = {"Quick": "low", "Normal": "medium", "Thorough": "high"}
+EFFORT = ["low", "medium", "high", "xhigh", "max"]
 STAGES = {"preparing": "started", "prepared": "started", "outlined": "outline", "written": "unfinished", "done": "ready"}
+HELP = """<h3>From book to lecture</h3><ol>
+<li><b>Choose the pages.</b> Click a chapter or section, type PDF pages, or use <i>Start here</i> and <i>End here</i> beside the book.</li>
+<li><b>Propose an outline.</b> Set the length, audience and requests first. Claude plans every slide and stops.</li>
+<li><b>Edit the outline.</b> It is plain text: reword, reorder, add or delete slides, or ask for a change below it.</li>
+<li><b>Approve and write.</b> The slides are written from the real book pages, rendered, and compared with the book.</li>
+<li><b>Inspect.</b> Click a slide to see its book page, notes and source. Edit them, or ask for a change in plain words.</li>
+<li><b>Record</b> lists every model call, its model, effort and cost, and every earlier version, which you can restore.</li></ol>
+<p>Everything is saved as you go. A stopped lecture continues where it left off.</p>"""
+
+
+# Window, text field, text, button, faint text, highlight.
+THEMES = {"Light": ("#f3f5f7", "#ffffff", "#1b2530", "#e9edf1", "#8a95a1", "#0f766e"),
+          "Dark": ("#1e2329", "#161a1f", "#e3e8ee", "#2b323a", "#7d8894", "#17877d")}
+
+
+def palette(window, base, text, button, faint, highlight):
+    colors, role = QPalette(QColor(button), QColor(window)), QPalette.ColorRole
+    for names, color in (((role.Window, role.AlternateBase, role.ToolTipBase), window), ((role.Base,), base), ((role.Button,), button),
+                         ((role.WindowText, role.Text, role.ButtonText, role.ToolTipText), text), ((role.PlaceholderText,), faint),
+                         ((role.Highlight, role.Link), highlight), ((role.HighlightedText,), "#ffffff")):
+        for name in names:
+            colors.setColor(name, QColor(color))
+    for name in (role.WindowText, role.Text, role.ButtonText):
+        colors.setColor(QPalette.ColorGroup.Disabled, name, QColor(faint))
+    return colors
+
+
+def small(widget):
+    """Let a pane become narrower than the widget's own text."""
+    widget.setMinimumWidth(40)
+    widget.setSizePolicy(QSizePolicy.Policy.Ignored, widget.sizePolicy().verticalPolicy())
+    return widget
 
 
 class Window(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
         self.setWindowTitle("Book2Slides")
-        self.resize(1560, 900)
         self.settings = settings or QSettings("Book2Slides", "bookdeck")
         self.pdf = self.folder = None
+        self.session, self.began, self.task = {}, 0, ""
         self.process = QProcess(self)
         self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        env = QProcessEnvironment.systemEnvironment()
-        env.insert("PYTHONUNBUFFERED", "1")
-        self.process.setProcessEnvironment(env)
         self.process.readyReadStandardOutput.connect(self.output)
         self.process.finished.connect(self.finished)
-        self.process.errorOccurred.connect(lambda _: self.finished(1))
+        self.process.errorOccurred.connect(lambda error: self.finished(1) if error == QProcess.ProcessError.FailedToStart else None)
+        self.clock = QTimer(self, interval=1000)
+        self.clock.timeout.connect(self.tick)
+        self.setDockOptions(QMainWindow.DockOption.AnimatedDocks | QMainWindow.DockOption.AllowNestedDocks | QMainWindow.DockOption.AllowTabbedDocks)
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.make_center()
+        self.make_docks()
+        self.make_actions()
+        self.reset_layout()
+        self.standard = self.saveState()
+        if self.settings.value("geometry"):
+            self.restoreGeometry(self.settings.value("geometry"))
+            self.restoreState(self.settings.value("layout"))
+        last = str(self.settings.value("pdf", ""))
+        if last and Path(last).is_file():
+            self.load(Path(last))
+        self.refresh()
 
-        self.open_button = QPushButton("Open textbook PDF…")
-        self.open_button.clicked.connect(self.choose)
+    # Building the window
+
+    def make_center(self):
+        self.next = QLabel(wordWrap=True, objectName="next")
+        self.outline = QPlainTextEdit(placeholderText="The outline appears here for you to edit and approve.")
+        self.outline.textChanged.connect(self.save_outline)
+        self.slides, self.figures = (QListWidget(viewMode=QListWidget.ViewMode.IconMode, resizeMode=QListWidget.ResizeMode.Adjust,
+                                                 movement=QListWidget.Movement.Static, spacing=8) for _ in range(2))
+        self.slides.setIconSize(self.slide_size())
+        self.slides.currentItemChanged.connect(self.slide_chosen)
+        self.slides.itemDoubleClicked.connect(self.enlarge)
+        self.slides.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.slides.customContextMenuRequested.connect(self.slide_menu)
+        self.figures.setIconSize(QSize(220, 160))
+        self.figures.currentItemChanged.connect(self.figure_chosen)
+        self.figures.itemDoubleClicked.connect(lambda item: self.ask_about(f"Use figure {item.data(Qt.ItemDataRole.UserRole)[1]} "))
+        self.record = QTextBrowser(openLinks=False)
+        self.record.anchorClicked.connect(lambda url: self.restore(url.path()))
+        self.tabs = QTabWidget(documentMode=True)
+        for widget, name in ((self.outline, "Outline"), (self.slides, "Slides"), (self.figures, "Book figures"), (self.record, "Record")):
+            self.tabs.addTab(widget, name)
+        self.request = small(QLineEdit())
+        self.request.returnPressed.connect(self.revise)
+        self.revise_button = QPushButton("Ask for change")
+        self.revise_button.clicked.connect(self.revise)
+        row = QHBoxLayout()
+        row.addWidget(self.request, 1)
+        row.addWidget(self.revise_button)
+        layout = QVBoxLayout()
+        layout.addWidget(self.next)
+        layout.addWidget(self.tabs, 1)
+        layout.addLayout(row)
+        center = QWidget()
+        center.setLayout(layout)
+        self.setCentralWidget(center)
+
+    def dock(self, title, name, widget, area):
+        dock = QDockWidget(title, self, objectName=name)
+        dock.setWidget(widget)
+        self.addDockWidget(area, dock)
+        return dock
+
+    def make_docks(self):
+        self.search = small(QLineEdit(placeholderText="Filter chapters", clearButtonEnabled=True))
+        self.search.textChanged.connect(self.filter_tree)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Chapter or section", "Pages", "Lecture"])
-        self.tree.setColumnWidth(0, 250)
-        self.tree.setColumnWidth(1, 70)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
+        for column in (1, 2):
+            self.tree.header().setSectionResizeMode(column, self.tree.header().ResizeMode.ResizeToContents)
         self.tree.currentItemChanged.connect(self.section_chosen)
+        layout = QVBoxLayout()
+        layout.addWidget(self.search)
+        layout.addWidget(self.tree)
+        contents = QWidget()
+        contents.setLayout(layout)
+
         self.pages = QLineEdit(placeholderText="or PDF pages, e.g. 87-96")
         self.pages.textChanged.connect(self.selected)
         self.minutes = QSpinBox(minimum=5, maximum=180, value=int(self.settings.value("minutes", 50)), suffix=" min")
         self.audience = QLineEdit(str(self.settings.value("audience", "university students meeting this topic for the first time")))
-        self.ask = QLineEdit(placeholderText="optional, e.g. include a short in-class exercise")
-        self.density, self.model, self.care = (self.options(key, names) for key, names in
-                                               (("density", DENSITY), ("model", MODELS), ("care", CARE)))
-        self.care.setCurrentText(str(self.settings.value("care", "Normal")))
+        self.audience.setCursorPosition(0)
+        self.ask = QPlainTextEdit(placeholderText="What should this lecture do?\ne.g. assume linear algebra; include a short in-class exercise",
+                                  tabChangesFocus=True)
+        self.ask.setFixedHeight(76)
+        self.density = QComboBox()
+        self.density.addItems(list(DENSITY))
+        self.density.setCurrentText(str(self.settings.value("density", "")))
+        self.model = QComboBox(editable=True, toolTip="Type any model name, or load the list under Settings > AI connection")
+        self.effort = QComboBox(toolTip="How hard the model thinks. Higher is slower and costs more.")
+        self.effort.addItems(EFFORT)
+        self.effort.setCurrentText(str(self.settings.value("effort", "medium")))
         self.rounds = QSpinBox(minimum=0, maximum=4, value=int(self.settings.value("rounds", 1)),
-                               toolTip="How often Claude compares the finished slides with the book and corrects them")
-        self.place = QPushButton(toolTip="Where lectures are saved")
-        self.place.clicked.connect(self.choose_place)
-        self.approve = QCheckBox("Let me approve the outline first", checked=self.settings.value("approve", "true") != "false")
-        self.approve.toggled.connect(self.refresh)
-        self.make = QPushButton("Make lecture")
-        self.make.clicked.connect(self.start)
-        left, form = QVBoxLayout(), QFormLayout()
-        left.addWidget(self.open_button)
-        left.addWidget(self.tree, 1)
+                               toolTip="How often the finished slides are compared with the book and corrected")
+        self.place = QLineEdit(readOnly=True)
+        change = QToolButton(text="…", toolTip="Choose where lectures are saved")
+        change.clicked.connect(self.choose_place)
+        place = QHBoxLayout()
+        place.addWidget(small(self.place), 1)
+        place.addWidget(change)
+        form = QFormLayout()
         for label, widget in (("Pages", self.pages), ("Length", self.minutes), ("Audience", self.audience), ("Requests", self.ask),
-                              ("Slide density", self.density), ("Model", self.model), ("Care", self.care), ("Review rounds", self.rounds),
-                              ("Save in", self.place)):
-            form.addRow(label, widget)
-        left.addLayout(form)
-        left.addWidget(self.approve)
-        left.addWidget(self.make)
+                              ("Density", self.density), ("Model", self.model), ("Effort", self.effort), ("Reviews", self.rounds)):
+            form.addRow(label, small(widget))
+        form.addRow("Save in", place)
+        holder = QWidget()
+        holder.setLayout(form)
+        plan = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        plan.setWidget(holder)
+        plan.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        self.slides = QListWidget(viewMode=QListWidget.ViewMode.IconMode, resizeMode=QListWidget.ResizeMode.Adjust,
-                                  movement=QListWidget.Movement.Static, spacing=8)
-        self.slides.setIconSize(QSize(300, 169))
-        self.slides.currentItemChanged.connect(self.slide_chosen)
-        self.slides.itemDoubleClicked.connect(lambda item: self.show_file(Path(item.data(Qt.ItemDataRole.UserRole))))
-        self.outline = QPlainTextEdit()
-        self.outline.textChanged.connect(self.save_outline)
-        self.views = QStackedWidget()
-        self.views.addWidget(self.slides)
-        self.views.addWidget(self.outline)
-        self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=2000)
-        self.notes = QPlainTextEdit(placeholderText="Click a slide to read or edit what the lecturer says.")
-        self.notes.textChanged.connect(self.save_notes)
-        self.lower = QTabWidget()
-        self.lower.addTab(self.notes, "Speaker notes")
-        self.lower.addTab(self.log, "Messages")
-        self.lower.setMaximumHeight(210)
-        self.request = QLineEdit()
-        self.request.returnPressed.connect(self.revise)
-        self.revise_button = QPushButton("Change")
-        self.revise_button.clicked.connect(self.revise)
-        self.stop = QPushButton("Stop")
-        self.stop.clicked.connect(self.halt)
-        self.powerpoint = QPushButton("Open PowerPoint")
-        self.powerpoint.clicked.connect(lambda: self.show_file(self.folder/"lecture.pptx"))
-        self.files = QPushButton("Open folder")
-        self.files.clicked.connect(lambda: self.show_file(self.folder))
-        self.update_button = QPushButton("Update PowerPoint", toolTip="Put your edited notes into lecture.pptx. No model call.")
-        self.update_button.clicked.connect(lambda: self.command("build", self.folder))
-        self.book = QPushButton("Book pages", checkable=True, checked=self.settings.value("book", "true") != "false")
         self.viewer = Viewer()
         self.viewer.start_here.connect(lambda page: self.mark(first=page))
         self.viewer.end_here.connect(lambda page: self.mark(last=page))
         self.viewer.open_file.connect(lambda: self.show_file(self.pdf))
-        self.viewer.setVisible(self.book.isChecked())
-        self.book.toggled.connect(self.viewer.setVisible)
-        self.book.toggled.connect(lambda on: self.settings.setValue("book", "true" if on else "false"))
-        QShortcut(QKeySequence.StandardKey.Find, self, self.search_book)
-        right, change, bar = QVBoxLayout(), QHBoxLayout(), QHBoxLayout()
-        self.status = QLabel("Open a textbook to begin.")
-        right.addWidget(self.status)
-        right.addWidget(self.views, 1)
-        change.addWidget(self.request, 1)
-        change.addWidget(self.revise_button)
-        right.addLayout(change)
-        for button in (self.stop, self.update_button, self.powerpoint, self.files, self.book):
-            bar.addWidget(button)
-        right.addLayout(bar)
-        right.addWidget(self.lower)
-        split = QSplitter()
-        for layout in (left, right):
-            holder = QWidget()
-            holder.setLayout(layout)
-            split.addWidget(holder)
-        split.addWidget(self.viewer)
-        split.setSizes([400, 700, 460])
-        self.setCentralWidget(split)
-        last = self.settings.value("pdf")
-        if last and Path(str(last)).is_file():
-            self.load(Path(str(last)))
-        self.refresh()
 
-    def options(self, key, names):
-        box = QComboBox()
-        box.addItems(list(names))
-        box.setCurrentText(str(self.settings.value(key, "")))
-        return box
+        self.notes = QPlainTextEdit(placeholderText="Click a slide to read or edit what the lecturer says.", readOnly=True)
+        self.notes.textChanged.connect(self.save_notes)
+        self.source = QPlainTextEdit(placeholderText="Click a slide to edit its text, LaTeX, tables and figures.", readOnly=True,
+                                     lineWrapMode=QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.source.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.source.textChanged.connect(self.save_source)
+        self.fault = small(QLabel())
+        layout = QVBoxLayout()
+        layout.addWidget(self.source)
+        layout.addWidget(self.fault)
+        page = QWidget()
+        page.setLayout(layout)
+        self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=2000)
+        self.lower = QTabWidget(documentMode=True)
+        for widget, name in ((self.notes, "Speaker notes"), (page, "Slide source"), (self.log, "Messages")):
+            self.lower.addTab(widget, name)
+
+        left, right, bottom = (getattr(Qt.DockWidgetArea, side+"DockWidgetArea") for side in ("Left", "Right", "Bottom"))
+        self.docks = [self.dock("Book contents", "contents", contents, left), self.dock("Lecture plan", "plan", plan, left),
+                      self.dock("Source PDF", "source", self.viewer, right), self.dock("Slide inspector", "inspector", self.lower, bottom)]
+
+    def reset_layout(self):
+        contents, plan, book, inspector = self.docks
+        if hasattr(self, "standard"):
+            self.restoreState(self.standard)
+        for dock in self.docks:
+            dock.setFloating(False)
+            dock.show()
+        self.resize(1560, 920)
+        self.resizeDocks([contents, book], [330, 460], Qt.Orientation.Horizontal)
+        self.resizeDocks([contents, plan], [430, 400], Qt.Orientation.Vertical)
+        self.resizeDocks([inspector], [220], Qt.Orientation.Vertical)
+
+    def action(self, menu, text, slot, key=None, tip=""):
+        made = QAction(text, self)
+        made.triggered.connect(lambda _=False: slot())
+        if key:
+            made.setShortcut(QKeySequence(key))
+        made.setToolTip(tip or text.replace("&", ""))
+        menu.addAction(made)
+        return made
+
+    def make_actions(self):
+        bar = self.menuBar()
+        file, lecture, view, options, info = (bar.addMenu(n) for n in ("&File", "&Lecture", "&View", "&Settings", "&Help"))
+        self.open_action = self.action(file, "&Open textbook PDF…", self.choose, "Ctrl+O")
+        self.recent = file.addMenu("&Recent books")
+        self.recent.aboutToShow.connect(self.fill_recent)
+        self.action(file, "Open book in PDF app", lambda: self.pdf and self.show_file(self.pdf))
+        file.addSeparator()
+        self.place_action = self.action(file, "&Save lectures in…", self.choose_place)
+        self.files = self.action(file, "Open lecture &folder", lambda: self.show_file(self.folder), "Ctrl+Shift+O")
+        file.addSeparator()
+        self.action(file, "&Quit", self.close, "Ctrl+Q")
+
+        self.propose = self.action(lecture, "Propose outline", lambda: self.start("outline"), "Ctrl+1", "Plan the slides, then stop for your approval")
+        self.write = self.action(lecture, "Approve and write", self.approve, "Ctrl+2", "Write, render and check the slides from this outline")
+        self.direct = self.action(lecture, "Write without an outline", lambda: self.start("make"))
+        lecture.addSeparator()
+        self.check = self.action(lecture, "Review again", lambda: self.command("Reviewing", "review", self.folder, *self.engine()), "Ctrl+3",
+                                 "Compare the finished slides with the book once more")
+        self.update_action = self.action(lecture, "Update PowerPoint", lambda: self.command("Rebuilding", "build", self.folder), "F5",
+                                         "Put your edited notes and slides into lecture.pptx. No model call.")
+        self.powerpoint = self.action(lecture, "Open PowerPoint", lambda: self.show_file(self.folder/"lecture.pptx"), "Ctrl+P")
+        lecture.addSeparator()
+        self.stop = self.action(lecture, "Stop", self.halt, "Ctrl+.")
+
+        for dock in self.docks:
+            view.addAction(dock.toggleViewAction())
+        self.action(view, "Reset layout", self.reset_layout)
+        view.addSeparator()
+        self.action(view, "Search the book", self.search_book, "Ctrl+F")
+        self.action(view, "Larger slides", lambda: self.resize_slides(1.25), "Ctrl+=")
+        self.action(view, "Smaller slides", lambda: self.resize_slides(.8), "Ctrl+-")
+
+        self.connect_action = self.action(options, "&AI connection and API keys…", self.connection, "Ctrl+,")
+        for title, key, choices, use in (("&Theme", "theme", ("System", "Light", "Dark"), self.use_theme),
+                                         ("Te&xt size", "text", ("Small", "Normal", "Large"), self.use_text)):
+            menu, group = options.addMenu(title), QActionGroup(self)
+            now = str(self.settings.value(key, choices[0] if key == "theme" else "Normal"))
+            for name in choices:
+                item = self.action(menu, name, lambda name=name, key=key, use=use: (self.settings.setValue(key, name), use(name)))
+                item.setCheckable(True)
+                item.setChecked(name == now)
+                group.addAction(item)
+            use(now)
+        self.action(info, "&How it works", lambda: QMessageBox.information(self, "How it works", HELP), "F1")
+        self.action(info, "Project page", lambda: QDesktopServices.openUrl(QUrl("https://github.com/berdakh/book2slides")))
+
+        tools = self.addToolBar("Steps")
+        tools.setObjectName("steps")
+        tools.setMovable(False)
+        for item in (self.open_action, None, self.propose, self.write, self.check, self.update_action, self.powerpoint, None, self.stop):
+            tools.addAction(item) if item else tools.addSeparator()
+        gap = QWidget()
+        gap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tools.addWidget(gap)
+        self.engine_button = QToolButton(toolTip="Change the AI connection or API keys")
+        self.engine_button.clicked.connect(self.connection)
+        tools.addWidget(self.engine_button)
+        self.busy = QProgressBar(maximum=0, maximumWidth=140, textVisible=False)
+        self.state = QLabel()
+        self.statusBar().addWidget(self.state, 1)
+        self.statusBar().addPermanentWidget(self.busy)
+        self.use_connection(self.kind)
+        self.model.currentTextChanged.connect(lambda text: self.settings.setValue("model/"+self.kind, text))
+        self.effort.currentTextChanged.connect(lambda text: self.settings.setValue("effort", text))
+
+    # Settings
+
+    @property
+    def kind(self):
+        kind = str(self.settings.value("connection", "claude-code"))
+        return kind if kind in NAMES else "claude-code"
+
+    def use_connection(self, kind, models=None):
+        self.settings.setValue("connection", kind)
+        if models:
+            self.settings.setValue("models/"+kind, "\n".join(models))
+        known = str(self.settings.value("models/"+kind, "")).split() or author.MODELS[kind]
+        chosen = str(self.settings.value("model/"+kind, "")) or next((m for m in author.MODELS[kind] if m in known), known[0])
+        self.model.blockSignals(True)
+        self.model.clear()
+        self.model.addItems(known)
+        self.model.setCurrentText(chosen)
+        self.model.blockSignals(False)
+        self.engine_button.setText(f"AI: {NAMES[kind]}")
+
+    def connection(self):
+        dialog = Connection(self, self.kind, self.session)
+        if dialog.exec() == dialog.DialogCode.Accepted:
+            self.use_connection(dialog.kind, dialog.found.get(dialog.kind))
+        dialog.deleteLater()
+
+    def use_theme(self, name):
+        """Set the colours themselves: not every Linux desktop lets an application choose its scheme."""
+        QApplication.setPalette(palette(*THEMES[name]) if name in THEMES else QApplication.style().standardPalette())
+        self.next.setStyleSheet("QLabel {padding: 6px 8px; border: 0px solid #0f8f86; border-left-width: 4px}")
+
+    def use_text(self, name):
+        font = QApplication.font()
+        self.text_size = getattr(self, "text_size", font.pointSizeF())
+        font.setPointSizeF(self.text_size*{"Small": .9, "Large": 1.2}.get(name, 1))
+        QApplication.setFont(font)
+
+    def slide_size(self, factor=1):
+        width = max(140, min(900, round(int(self.settings.value("slide", 300))*factor)))
+        self.settings.setValue("slide", width)
+        return QSize(width, width*9//16)
+
+    def resize_slides(self, factor):
+        self.slides.setIconSize(self.slide_size(factor))
+        self.fill_slides()
 
     def root(self):
         """The folder that holds all lectures: the chosen one, or 'lectures' beside the book."""
@@ -151,8 +351,80 @@ class Window(QMainWindow):
             self.settings.setValue("place", name)
             self.selected()
 
+    # The book
+
+    def recents(self):
+        return [p for p in str(self.settings.value("recent", "")).split("\n") if p]
+
+    def fill_recent(self):
+        self.recent.clear()
+        for name in self.recents():
+            action = self.recent.addAction(Path(name).name, lambda name=name: self.load(Path(name)))
+            action.setEnabled(Path(name).is_file() and not self.running())
+        self.recent.setToolTipsVisible(True)
+
+    def choose(self):
+        name, _ = QFileDialog.getOpenFileName(self, "Open textbook", str(self.pdf.parent if self.pdf else Path.home()), "PDF (*.pdf)")
+        if name:
+            self.load(Path(name))
+
+    def load(self, path):
+        try:
+            with source.open_pdf(path) as doc:
+                known = source.sections(doc)
+            self.viewer.load(path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot open the PDF", str(exc))
+            return
+        self.pdf = path
+        self.setWindowTitle(f"{path.stem} - Book2Slides")
+        self.settings.setValue("pdf", str(path))
+        self.settings.setValue("recent", "\n".join([str(path), *(p for p in self.recents() if p != str(path))][:10]))
+        self.pages.clear()
+        self.search.clear()
+        self.tree.clear()
+        parents = {}
+        for section in known:
+            above = max((l for l in parents if l < section.level), default=None)
+            item = QTreeWidgetItem(parents[above] if above is not None else self.tree, [section.name, f"{section.first}–{section.last}"])
+            item.setToolTip(0, section.name)
+            item.setData(0, Qt.ItemDataRole.UserRole, (section.first, section.last, section.name))
+            parents = {l: i for l, i in parents.items() if l < section.level} | {section.level: item}
+        self.selected()
+
+    def items(self):
+        waiting = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        while waiting:
+            item = waiting.pop()
+            waiting += [item.child(i) for i in range(item.childCount())]
+            yield item
+
+    def filter_tree(self, text):
+        text = text.strip().casefold()
+        for item in self.items():
+            item.setHidden(bool(text))
+        for item in self.items():
+            if text and text in item.text(0).casefold():
+                while item:    # Keep the chapters above a match visible.
+                    item.setHidden(False)
+                    item = item.parent()
+                    if item:
+                        item.setExpanded(True)
+
+    def choice(self):
+        """Always use pages: section names can repeat in a book, page ranges cannot."""
+        if self.pages.text().strip():
+            text = self.pages.text().replace("–", "-").replace(" ", "")
+            return text, f"pages-{text}"
+        item = self.tree.currentItem()
+        if item:
+            first, last, name = item.data(0, Qt.ItemDataRole.UserRole)
+            return f"{first}-{last}", name
+        return None
+
     def search_book(self):
-        self.book.setChecked(True)
+        self.docks[2].show()
+        self.docks[2].raise_()
         self.viewer.search.setFocus()
         self.viewer.search.selectAll()
 
@@ -174,96 +446,10 @@ class Window(QMainWindow):
             self.viewer.show_page(item.data(0, Qt.ItemDataRole.UserRole)[0])
         self.selected()
 
-    def slide_chosen(self, item, *_):
-        """Show the slide's notes, and the book page it came from."""
-        self.notes.blockSignals(True)
-        self.notes.setPlainText("")
-        self.notes.setReadOnly(True)
-        if item:
-            try:
-                slide = Job(self.folder).deck().slides[self.slides.row(item)]
-            except (ValueError, IndexError):
-                slide = None
-            if slide:
-                self.notes.setPlainText(slide.notes)
-                self.notes.setReadOnly(False)
-                self.lower.setCurrentWidget(self.notes)
-                if slide.pages and self.info().get("book") == self.pdf.name:
-                    self.viewer.show_page(self.info()["first"]+slide.pages[0]-1)
-        self.notes.blockSignals(False)
-
-    def save_notes(self):
-        job, row = Job(self.folder), self.slides.currentRow()
-        deck = job.deck()
-        deck.slides[row].notes = self.notes.toPlainText()
-        save(job.deck_file, deck.model_dump_json(indent=2))
-        self.update_button.setEnabled(True)
-
-    def choose(self):
-        name, _ = QFileDialog.getOpenFileName(self, "Open textbook", str(self.pdf.parent if self.pdf else Path.home()), "PDF (*.pdf)")
-        if name:
-            self.load(Path(name))
-
-    def load(self, path):
-        try:
-            with source.open_pdf(path) as doc:
-                known, count = source.sections(doc), len(doc)
-            self.viewer.load(path)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Cannot open the PDF", str(exc))
-            return
-        self.pdf = path
-        self.settings.setValue("pdf", str(path))
-        self.open_button.setText(path.name)
-        self.pages.clear()
-        self.tree.clear()
-        parents = {}
-        for section in known:
-            above = max((l for l in parents if l < section.level), default=None)
-            item = QTreeWidgetItem(parents[above] if above is not None else self.tree, [section.name, f"{section.first}–{section.last}"])
-            item.setData(0, Qt.ItemDataRole.UserRole, (section.first, section.last, section.name))
-            parents = {l: i for l, i in parents.items() if l < section.level} | {section.level: item}
-        self.status.setText(f"{count} pages. Choose a chapter or section." if known else f"{count} pages, no bookmarks. Enter PDF pages.")
-        self.selected()
-
-    def choice(self):
-        """Always use pages: section names can repeat in a book, page ranges cannot."""
-        if self.pages.text().strip():
-            text = self.pages.text().replace("–", "-").replace(" ", "")
-            return text, f"pages-{text}"
-        item = self.tree.currentItem()
-        if item:
-            first, last, name = item.data(0, Qt.ItemDataRole.UserRole)
-            return f"{first}-{last}", name
-        return None
+    # The lecture
 
     def lecture_folder(self, name):
         return self.root()/slug(self.pdf.stem)/slug(name)
-
-    def selected(self, *_):
-        choice = self.choice()
-        self.folder = self.lecture_folder(choice[1]) if self.pdf and choice else None
-        self.refresh()
-        if self.info().get("stage") == "outlined":
-            self.explain_outline()
-        elif choice:
-            self.status.setText(f"{choice[1]}: PDF pages {choice[0]}.")
-
-    def mark_lectures(self):
-        """Show in the chapter list which sections already have a lecture."""
-        items = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
-        while items:
-            item = items.pop()
-            items += [item.child(i) for i in range(item.childCount())]
-            info = self.info(self.lecture_folder(item.data(0, Qt.ItemDataRole.UserRole)[2]))
-            item.setText(2, STAGES.get(info.get("stage"), ""))
-
-    def explain_outline(self):
-        self.status.setText(f"Outline for a {self.info()['minutes']}-minute lecture. Edit it here (it saves as you type), then approve it.")
-
-    def save_outline(self):
-        if self.info().get("stage") == "outlined":
-            save(self.folder/"outline.md", self.outline.toPlainText())
 
     def info(self, folder=None):
         try:
@@ -271,84 +457,239 @@ class Window(QMainWindow):
         except (TypeError, OSError, ValueError):
             return {}
 
+    def running(self):
+        return self.process.state() != QProcess.ProcessState.NotRunning
+
+    def selected(self, *_):
+        choice = self.choice()
+        self.folder = self.lecture_folder(choice[1]) if self.pdf and choice else None
+        self.refresh()
+        self.tabs.setCurrentWidget(self.slides if self.info().get("stage") == "done" else self.outline)
+
     def refresh(self):
-        busy = self.process.state() != QProcess.ProcessState.NotRunning
-        info = self.info()
-        ready = info.get("stage") == "done" and (self.folder/"lecture.pptx").exists()
-        stage = info.get("stage")
-        outlined = stage == "outlined"
-        for widget in (self.open_button, self.tree, self.pages):
+        busy, info, choice = self.running(), self.info(), self.choice()
+        stage, ready = info.get("stage"), info.get("stage") == "done" and (self.folder/"lecture.pptx").exists()
+        for widget in (self.tree, self.pages, self.search, self.model, self.effort, self.rounds):
             widget.setEnabled(not busy)
-        for widget in (self.model, self.care, self.rounds, self.place):
-            widget.setEnabled(not busy)
-        self.place.setText(str(self.root() or "…"))
-        self.mark_lectures()
-        for widget in (self.minutes, self.audience, self.ask, self.density, self.approve):
+        for action in (self.open_action, self.place_action):
+            action.setEnabled(not busy)
+        for widget in (self.minutes, self.audience, self.ask, self.density):
             widget.setEnabled(not busy and stage not in ("outlined", "written"))    # Settled once the outline exists.
-        self.make.setEnabled(bool(not busy and self.pdf and self.choice()))
-        first = "outline" if self.approve.isChecked() else "lecture"
-        self.make.setText("Approve and write lecture" if outlined else "Continue lecture" if stage == "written" else
-                          f"Make {first} again (keeps the old one)" if ready else f"Continue {first}" if info else f"Make {first}")
-        for widget in (self.request, self.revise_button, self.files):
-            widget.setEnabled(bool((ready or outlined) and not busy))
-        self.powerpoint.setEnabled(bool(ready and not busy))
-        deck = self.folder/"deck.json" if ready else None    # Newer than the PowerPoint when notes were edited.
-        self.update_button.setEnabled(bool(ready and not busy and deck.exists() and
+        self.connect_action.setEnabled(not busy)
+        self.engine_button.setEnabled(not busy)
+        fresh = bool(not busy and self.pdf and choice and stage in (None, "preparing", "prepared", "done"))
+        self.propose.setEnabled(fresh)
+        self.propose.setText("New outline (keeps this lecture)" if stage == "done" else "Propose outline")
+        self.direct.setEnabled(fresh)
+        self.write.setEnabled(not busy and stage in ("outlined", "written"))
+        self.write.setText("Continue writing" if stage == "written" else "Approve and write")
+        for action in (self.check, self.powerpoint):
+            action.setEnabled(bool(ready and not busy))
+        self.files.setEnabled(bool(info))
+        deck = self.folder/"deck.json" if ready else None    # Newer than the PowerPoint when something was edited.
+        self.update_action.setEnabled(bool(ready and not busy and deck.exists() and
                                            deck.stat().st_mtime > (self.folder/"lecture.pptx").stat().st_mtime))
-        self.request.setPlaceholderText("Ask Claude to change the outline, e.g. “add a second worked example and drop the history”" if outlined
-                                        else "Ask for a change, e.g. “split slide 9 and add a numeric example”")
-        self.views.setCurrentWidget(self.outline if outlined else self.slides)
-        self.outline.setReadOnly(busy)
-        file = self.folder/"outline.md" if outlined else None
-        text = file.read_text(encoding="utf8") if file and file.exists() else ""
-        if text != self.outline.toPlainText():
-            self.outline.blockSignals(True)
-            self.outline.setPlainText(text)
-            self.outline.blockSignals(False)
+        for widget in (self.request, self.revise_button):
+            widget.setEnabled(bool((ready or stage == "outlined") and not busy))
+        self.request.setPlaceholderText("Change the outline, e.g. “add a second worked example and drop the history”" if stage == "outlined"
+                                        else "Change the slides, e.g. “split slide 9 and add a numeric example”")
         self.stop.setEnabled(busy)
+        self.busy.setVisible(busy)
+        self.place.setText(str(self.root() or ""))
+        self.place.setToolTip(self.place.text())
+        self.place.setCursorPosition(0)
+        where = f"<b>{html.escape(choice[1])}</b>, PDF pages {html.escape(choice[0])}. " if choice else ""
+        self.next.setText(f"{self.task}… You can keep using your computer." if busy else where+(
+            "Open a textbook PDF to begin." if not self.pdf else
+            "Choose a chapter or section, or enter PDF pages." if not choice else
+            f"Outline for {info.get('minutes')} minutes. Edit it below; it saves as you type. Then approve it." if stage == "outlined" else
+            "The slides are written but not checked yet. Continue writing." if stage == "written" else
+            "Ready. Click a slide to see its book page, notes and source." if ready else
+            "Set the lecture plan, then propose an outline."))
+        for item in self.items():
+            item.setText(2, STAGES.get(self.info(self.lecture_folder(item.data(0, Qt.ItemDataRole.UserRole)[2])).get("stage"), ""))
+        self.outline.setReadOnly(busy or stage != "outlined")
+        file = self.folder/"outline.md" if info else None
+        self.fill(self.outline, file.read_text(encoding="utf8") if file and file.exists() else "")
+        self.fill_slides()
+        self.fill_figures(info)
+        self.fill_record(info)
+
+    @staticmethod
+    def fill(editor, text):
+        """Show text without it counting as an edit."""
+        if text != editor.toPlainText():
+            editor.blockSignals(True)
+            editor.setPlainText(text)
+            editor.blockSignals(False)
+
+    def fill_slides(self):
+        row = self.slides.currentRow()
         self.slides.clear()
         self.slide_chosen(None)
-        for path in sorted((self.folder/"preview").glob("*.png")) if self.folder and not busy else ():
-            item = QListWidgetItem(QIcon(str(path)), f"Slide {int(path.stem)}")
-            item.setData(Qt.ItemDataRole.UserRole, str(path))
-            self.slides.addItem(item)
+        if self.folder and not self.running():
+            for path in sorted((self.folder/"preview").glob("*.png")):
+                item = QListWidgetItem(QIcon(str(path)), f"Slide {int(path.stem)}")
+                item.setData(Qt.ItemDataRole.UserRole, (str(path), str(self.folder)))
+                self.slides.addItem(item)
+            same = self.slides.count() > row >= 0 and getattr(self, "shown", None) == self.folder
+            if same:
+                self.slides.setCurrentRow(row)
+        self.shown = self.folder
 
-    def command(self, *arguments):
-        self.log.clear()
-        self.lower.setCurrentWidget(self.log)
-        self.status.setText("Working. A full chapter takes several minutes; you can keep using your computer.")
-        self.process.start(sys.executable, ["-m", "bookdeck", *map(str, arguments)])
-        self.refresh()
+    def fill_figures(self, info):
+        self.figures.clear()
+        captions = info.get("captions", {})
+        for path in sorted((self.folder/"figures").glob("p*f*.png"), key=lambda p: [int(n) for n in p.stem[1:].split("f")]) if info else ():
+            item = QListWidgetItem(QIcon(str(path)), f"{path.stem}  {captions.get(path.stem, '')[:34]}")
+            item.setToolTip(f"{captions.get(path.stem, '')}\nClick to see its page. Double-click to ask for it on a slide.")
+            item.setData(Qt.ItemDataRole.UserRole, (info["first"]+int(path.stem[1:].split("f")[0])-1, path.stem))
+            self.figures.addItem(item)
+
+    def fill_record(self, info):
+        """What made this lecture: settings, every model call, and earlier versions."""
+        if not info:
+            self.record.setHtml("<p>Every model call, its cost and every earlier version will be listed here.</p>")
+            return
+        safe = lambda value: html.escape(str(value))
+        rows = [("Book", info["book"]), ("Lecture", info["name"]), ("PDF pages", f"{info['first']} to {info['last']}"), ("Length", f"{info['minutes']} minutes"),
+                ("Audience", info["audience"]), ("Requests", info["ask"] or "none"), ("Cost", Job(self.folder).spent() or "nothing yet"), ("Folder", self.folder)]
+        text = "<h3>Settings</h3><table cellpadding=3>"+"".join(f"<tr><td><b>{k}</b></td><td>{safe(v)}</td></tr>" for k, v in rows)+"</table>"
+        text += "<h3>Model calls</h3><table cellpadding=4 border=1 cellspacing=0><tr><th>When</th><th>Step</th><th>Model</th><th>Effort</th><th>Cost</th><th>Result</th></tr>"
+        for call in info.get("calls", []):
+            cost = f"${call['cost']:.2f}" if call["cost"] is not None else call["used"]
+            cells = (call["when"], call["step"], f"{call['connection']}: {call['model']}", call["effort"], cost, call["note"])
+            text += "<tr>"+"".join(f"<td>{safe(c)}</td>" for c in cells)+"</tr>"
+        text += "</table><h3>Earlier versions of the slides</h3>"
+        old = sorted((self.folder/"history").glob("deck-*.json"), reverse=True)
+        text += "".join(f"<p>{p.name}, saved {time.strftime('%Y-%m-%d %H:%M', time.localtime(p.stat().st_mtime))} "
+                        f"<a href='{p.name}'>Restore</a></p>" for p in old) or "<p>None yet.</p>"
+        self.record.setHtml(text)
+
+    def save_outline(self):
+        if self.info().get("stage") == "outlined":
+            save(self.folder/"outline.md", self.outline.toPlainText())
+
+    def current(self):
+        return Job(self.folder).deck().slides[self.slides.currentRow()]
+
+    def slide_chosen(self, item, *_):
+        """Show the slide's notes and source, and the book page it came from."""
+        slide = None
+        if item:
+            try:
+                slide = Job(self.folder).deck().slides[self.slides.row(item)]
+            except (ValueError, IndexError):
+                pass
+        self.show_slide(slide)
+        if slide:
+            if self.lower.currentWidget() is self.log:
+                self.lower.setCurrentWidget(self.notes)
+            if slide.pages and self.info().get("book") == self.pdf.name:
+                self.viewer.show_page(self.info()["first"]+slide.pages[0]-1)
+
+    def show_slide(self, slide):
+        self.fill(self.notes, slide.notes if slide else "")
+        self.fill(self.source, json.dumps(slide.model_dump(exclude={"notes"}), indent=2, ensure_ascii=False) if slide else "")
+        for editor in (self.notes, self.source):
+            editor.setReadOnly(not slide)
+        self.fault.setText("")
+
+    def save_slide(self, slide):
+        job = Job(self.folder)
+        deck = job.deck()
+        deck.slides[self.slides.currentRow()] = slide
+        save(job.deck_file, deck.model_dump_json(indent=2))
+        self.update_action.setEnabled(True)
+
+    def save_notes(self):
+        self.save_slide(self.current().model_copy(update={"notes": self.notes.toPlainText()}))
+
+    def save_source(self):
+        """Only a complete, valid slide is saved."""
+        try:
+            slide = Slide.model_validate(json.loads(self.source.toPlainText()) | {"notes": self.notes.toPlainText()})
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            self.fault.setText(f"Not saved yet: {'.'.join(map(str, first['loc']))}: {first['msg']}")
+            return
+        except (ValueError, TypeError) as exc:
+            self.fault.setText(f"Not saved yet: {exc}")
+            return
+        self.save_slide(slide)
+        self.fault.setText("Saved. Press F5 to update the PowerPoint.")
+
+    def enlarge(self, item):
+        self.show_file(Path(item.data(Qt.ItemDataRole.UserRole)[0]))
+
+    def slide_menu(self, point):
+        item = self.slides.itemAt(point)
+        if item:
+            menu, number = QMenu(self), self.slides.row(item)+1
+            menu.addAction("Ask for a change…", lambda: self.ask_about(f"On slide {number}, "))
+            menu.addAction("Edit slide source", lambda: self.lower.setCurrentIndex(1))
+            menu.addAction("Enlarge", lambda: self.enlarge(item))
+            menu.exec(self.slides.viewport().mapToGlobal(point))
+
+    def ask_about(self, text):
+        if self.request.isEnabled():
+            self.request.setText(text)
+            self.request.setFocus()
+
+    def figure_chosen(self, item, *_):
+        if item:
+            self.viewer.show_page(item.data(Qt.ItemDataRole.UserRole)[0])
+
+    # Running
 
     def engine(self):
-        for key, box in (("model", self.model), ("care", self.care)):
-            self.settings.setValue(key, box.currentText())
-        self.settings.setValue("rounds", self.rounds.value())
-        return "--model", MODELS[self.model.currentText()], "--effort", CARE[self.care.currentText()]
+        return "--with", self.kind, "--model", self.model.currentText().strip() or author.MODELS[self.kind][0], "--effort", self.effort.currentText()
 
-    def start(self):
+    def command(self, task, *arguments):
+        self.log.clear()
+        self.lower.setCurrentWidget(self.log)
+        self.task, self.began = task, time.monotonic()
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONUNBUFFERED", "1")
+        for name, value in self.session.items():
+            env.insert(name, value)
+        self.process.setProcessEnvironment(env)
+        self.process.start(sys.executable, ["-m", "bookdeck", *map(str, arguments)])
+        self.clock.start()
+        self.tick()
+        self.refresh()
+
+    def tick(self):
+        seconds = int(time.monotonic()-self.began)
+        self.state.setText(f"{self.task}: {seconds//60}:{seconds%60:02}")
+
+    def start(self, command):
+        """'outline' stops for approval; 'make' writes the lecture straight away."""
         choice, info = self.choice(), self.info()
-        if info.get("stage") in ("outlined", "written"):
-            self.command("write", self.folder, "--rounds", self.rounds.value(), *self.engine())
-            return
-        minutes, audience, ask = self.minutes.value(), self.audience.text().strip(), self.ask.text().strip()
-        ask = " ".join(filter(None, (ask, DENSITY[self.density.currentText()])))
+        minutes, audience = self.minutes.value(), self.audience.text().strip()
+        ask = " ".join(filter(None, (self.ask.toPlainText().strip(), DENSITY[self.density.currentText()])))
         redo = []
         if info.get("stage") == "done":
             redo = ["--redo"]
         elif info:    # Continue with the settings the lecture was started with.
             minutes, audience, ask = info["minutes"], info["audience"], info["ask"]
-        self.settings.setValue("minutes", minutes)
-        self.settings.setValue("audience", audience)
-        self.settings.setValue("approve", "true" if self.approve.isChecked() else "false")
-        self.settings.setValue("density", self.density.currentText())
-        checks = [] if self.approve.isChecked() else ["--rounds", self.rounds.value()]
-        self.command("outline" if self.approve.isChecked() else "make", self.pdf, "--pages", choice[0], "--name", choice[1], "--out", self.folder, "--minutes", minutes,
-                     "--audience", audience, "--ask", ask, *checks, *redo, *self.engine())
+        for key, value in (("minutes", minutes), ("audience", audience), ("density", self.density.currentText()), ("rounds", self.rounds.value())):
+            self.settings.setValue(key, value)
+        checks = ["--rounds", self.rounds.value()] if command == "make" else []
+        self.command("Planning the outline" if command == "outline" else "Writing the lecture", command, self.pdf, "--pages", choice[0],
+                     "--name", choice[1], "--out", self.folder, "--minutes", minutes, "--audience", audience, f"--ask={ask}",
+                     *checks, *redo, *self.engine())
+
+    def approve(self):
+        self.command("Writing the lecture", "write", self.folder, "--rounds", self.rounds.value(), *self.engine())
 
     def revise(self):
         if self.request.text().strip() and self.revise_button.isEnabled():
-            self.command("revise", self.folder, self.request.text().strip(), *self.engine())
+            self.command("Making the change", "revise", *self.engine(), "--", self.folder, self.request.text().strip())
+
+    def restore(self, name):
+        if not self.running():
+            self.command("Restoring", "restore", self.folder, name)
 
     def halt(self):
         # A Windows console process ignores terminate().
@@ -359,29 +700,33 @@ class Window(QMainWindow):
 
     def finished(self, code, *_):
         self.output()
-        self.status.setText("Ready. Click a slide for its notes and book page, or double-click to enlarge it." if not code else "Stopped. See the message below.")
+        self.clock.stop()
+        self.state.setText(f"{self.task}: {'done' if not code else 'stopped, see Messages'}")
         if not code:
             self.request.clear()
         self.refresh()
-        if not code and self.info().get("stage") == "outlined":
-            self.explain_outline()
+        if not code:
+            self.tabs.setCurrentWidget(self.outline if self.info().get("stage") == "outlined" else self.slides)
 
     def show_file(self, path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
 
     def closeEvent(self, event):
-        if self.process.state() != QProcess.ProcessState.NotRunning:
+        if self.running():
             answer = QMessageBox.question(self, "Stop this lecture?", "A lecture is being made. Stop it and close? You can continue later.")
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
             self.halt()
             self.process.waitForFinished(3000)
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("layout", self.saveState())
         event.accept()
 
 
 def main():
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     window = Window()
     window.show()
     return app.exec()

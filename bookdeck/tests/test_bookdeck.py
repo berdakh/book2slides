@@ -4,13 +4,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import threading
 
 import pymupdf
 import pytest
 from pptx import Presentation
 
-from bookdeck import author, cli, mathtext, render, source
+from bookdeck import author, cli, keys, mathtext, render, source
 from bookdeck.deck import Deck, Edit, Outline, Part, Review, Slide, apply
 from bookdeck.job import Job
 
@@ -163,6 +164,7 @@ def test_interrupted_run_resumes_and_hand_edits_survive(book, tmp_path):
     again.make(model, 1)
     assert len(model.calls) == 1 and "deck.json" in model.calls[0][1] and "slides-1.png" in model.calls[0][1]
     assert again.deck().slides[1].title == "Better" and again.info["stage"] == "done" and again.info["cost"] == 1.0
+    assert [c["step"] for c in again.info["calls"]] == ["write", "review"] and again.info["calls"][1]["note"] == "Fixed one title."
     assert len(list((folder/"preview").glob("*.png"))) == 3 and (folder/"history"/"deck-01.json").exists()
     with pytest.raises(ValueError, match="different minutes"):
         Job(folder).prepare(book, "1.2", minutes=30, audience="a", ask="")
@@ -171,6 +173,9 @@ def test_interrupted_run_resumes_and_hand_edits_survive(book, tmp_path):
         file.write(b" ")
     assert cli.main(["build", str(folder)]) == 0
     assert (folder/"lecture-edited-1.pptx").exists()
+    assert cli.main(["restore", str(folder), "deck-01.json"]) == 0
+    assert Job(folder).deck().slides[1].title == "B" and (folder/"history"/"deck-02.json").exists()
+    assert cli.main(["restore", str(folder), "../job.json"]) == 1
 
 
 def plan(*titles, pages=(1,)):
@@ -289,6 +294,117 @@ echo "{\\"structured_output\\": {\\"key\\": \\"$ANTHROPIC_API_KEY\\"}, \\"total_
         author.backend("auto", author.MODEL, "medium")
 
 
+def test_openai_request(book, tmp_path, monkeypatch):
+    pytest.importorskip("openai")
+    seen, end = [], ["completed"]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = json.dumps(dict(object="list", data=[dict(id=i, object="model", created=1, owned_by="x") for i in
+                                                        ("gpt-5.1", "gpt-6.2-sol", "gpt-realtime-2", "tts-9")])).encode()
+            self.send_response(200 if self.headers["authorization"] == "Bearer sk-test" else 401)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+            part = dict(type="refusal", refusal="No.") if end[0] == "refused" else dict(type="output_text", text=deck().model_dump_json(), annotations=[])
+            status = "completed" if end[0] == "refused" else end[0]
+            reply = dict(id="r", object="response", created_at=1, model="m", status=status, error=None, parallel_tool_calls=False, tools=[],
+                         tool_choice="auto", incomplete_details=dict(reason="max_output_tokens") if status == "incomplete" else None,
+                         output=[dict(type="message", id="i", role="assistant", status="completed", content=[part])],
+                         usage=dict(input_tokens=1000, output_tokens=100, total_tokens=1100, input_tokens_details=dict(cached_tokens=0),
+                                    output_tokens_details=dict(reasoning_tokens=0)))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            if end[0] != "cut":
+                event = dict(type=f"response.{status}", sequence_number=1, response=reply)
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+        def log_message(self, *_):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    image = tmp_path/"figures-1.png"
+    image.write_bytes(mathtext.display("x")[0])
+    try:
+        assert author.models("openai") == ["gpt-6.2-sol", "gpt-5.1"]
+        model = author.backend("openai", author.MODEL, "high")
+        assert model.model == "gpt-6.2-sol"
+        result, _ = author.validated(model, tmp_path, "Write", [book, image], Deck)
+        assert len(result.slides) == 3 and model.used == "1,000 tokens in, 100 out"
+        sent, content = seen[0], seen[0]["input"][0]["content"]
+        assert [c["type"] for c in content] == ["input_file", "input_text", "input_image", "input_text"]
+        assert content[0]["file_data"].startswith("data:application/pdf;base64,") and content[-1]["text"] == "Write"
+        assert sent["store"] is False and sent["reasoning"] == {"effort": "high"} and sent["text"]["format"]["strict"] is True
+
+        def strict(node):    # The rules OpenAI sets for strict schemas.
+            if isinstance(node, dict):
+                if node.get("type") == "object":
+                    assert node["additionalProperties"] is False and set(node["required"]) == set(node["properties"])
+                assert "default" not in node or "properties" in node
+                for value in node.values():
+                    strict(value)
+            elif isinstance(node, list):
+                for value in node:
+                    strict(value)
+        for shape in (Deck, Outline, Review):
+            strict(shape.model_json_schema())
+        for how, message in (("incomplete", "max_output_tokens"), ("refused", "declined: No"), ("cut", "before the answer was complete")):
+            end[0] = how
+            with pytest.raises(ValueError, match=message):
+                model.ask(tmp_path, "Write", [book], Deck)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-wrong")
+        with pytest.raises(ValueError, match="rejected"):
+            author.models("openai")
+    finally:
+        server.shutdown()
+
+
+@pytest.fixture
+def ring(tmp_path, monkeypatch):
+    """A stand-in for the Linux keyring tool that records its arguments."""
+    if sys.platform != "linux":
+        pytest.skip("uses the Linux keyring tool")
+    folder = tmp_path/"ring"
+    folder.mkdir()
+    program = folder/"secret-tool"
+    program.write_text(f"""#!/bin/sh
+echo "$@" >> {folder}/calls
+for last; do :; done
+case $1 in
+store) cat > {folder}/$last ;;
+lookup) [ -f {folder}/$last ] && cat {folder}/$last ;;
+clear) rm -f {folder}/$last ;;
+esac
+""")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    for name in keys.LABELS:
+        monkeypatch.delenv(name, raising=False)
+    return folder
+
+
+def test_keys_stay_in_the_keyring(ring, monkeypatch):
+    assert keys.find(keys.OPENAI) == ""
+    keys.store(keys.OPENAI, "sk-secret")
+    assert keys.find(keys.OPENAI) == "sk-secret" and "sk-secret" not in (ring/"calls").read_text()
+    assert "application book2slides provider OPENAI_API_KEY" in (ring/"calls").read_text()    # As version 4 stored it.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    assert keys.find(keys.OPENAI) == "sk-env"
+    keys.forget(keys.OPENAI)
+    assert keys.saved(keys.OPENAI) == ""
+    for name, value in ((keys.OPENAI, "sk-ant-x"), (keys.CLAUDE, "sk-x"), (keys.OPENAI, "two words"), (keys.CLAUDE, "")):
+        with pytest.raises(ValueError):
+            keys.store(name, value)
+
+
 def test_missing_api_key_is_explained(book, tmp_path, monkeypatch, capsys):
     pytest.importorskip("anthropic")
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
@@ -298,53 +414,90 @@ def test_missing_api_key_is_explained(book, tmp_path, monkeypatch, capsys):
     assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
 
 
-def test_window_outline(book, tmp_path, monkeypatch):
+@pytest.fixture
+def window(book, tmp_path, monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
     from bookdeck.window import Window
     app = QApplication.instance() or QApplication([])
-    window = Window(QSettings(str(tmp_path/"s.ini"), QSettings.Format.IniFormat))
-    window.load(book)
-    alpha, beta = (window.tree.topLevelItem(0).child(i) for i in (0, 1))
-    window.tree.setCurrentItem(beta)
-    assert window.make.text() == "Make outline"
+    made = Window(QSettings(str(tmp_path/"s.ini"), QSettings.Format.IniFormat))
+    made.load(book)
+    made.show()
+    app.processEvents()
+    made.started = []
+    monkeypatch.setattr(made.process, "start", lambda program, arguments: made.started.append(arguments[2:]))
+    yield made
+    made.close()
+    app.processEvents()
+
+
+def beta(window):
+    item = window.tree.topLevelItem(0).child(1)
+    window.tree.setCurrentItem(item)
+    return item
+
+
+def job_file(folder, stage, **values):
+    folder.mkdir(parents=True, exist_ok=True)
+    info = dict(book="book.pdf", name="1.2 Beta", first=3, last=4, stage=stage, minutes=25, audience="a", ask="", cost=0) | values
+    (folder/"job.json").write_text(json.dumps(info))
+
+
+def test_window_starts_and_continues(window):
+    window.tree.setCurrentItem(None)
+    assert not window.propose.isEnabled() and not window.write.isEnabled()
+    beta(window)
+    assert window.choice() == ("3-4", "1.2 Beta") and window.propose.isEnabled() and not window.write.isEnabled()
+    window.ask.setPlainText("- short\n- clear")    # A leading dash must not look like an option.
+    window.density.setCurrentText("Concise")
+    window.effort.setCurrentText("high")
+    window.start("outline")
+    args = cli.parser().parse_args(window.started[-1])
+    assert (args.command, args.pages, args.name, args.minutes, args.effort) == ("outline", "3-4", "1.2 Beta", 50, "high")
+    assert args.ask.startswith("- short") and "concise" in args.ask and args.backend == "claude-code"
+    window.start("make")
+    assert cli.parser().parse_args(window.started[-1]).rounds == 1
+
+    job_file(window.folder, "written")
+    window.refresh()
+    assert window.write.text() == "Continue writing" and not window.propose.isEnabled()
+    window.approve()
+    assert cli.parser().parse_args(window.started[-1]).folder == window.folder
+    job_file(window.folder, "prepared")
+    window.start("make")
+    args = cli.parser().parse_args(window.started[-1])
+    assert args.minutes == 25 and args.ask == ""
+
+
+def test_window_outline(window):
+    item = beta(window)
     file = window.folder/"outline.md"
-    file.parent.mkdir(parents=True)
+    job_file(window.folder, "outlined")
     file.write_text("1. Théorème\n", encoding="utf8")
-    (window.folder/"job.json").write_text(json.dumps(dict(stage="outlined", minutes=25, audience="a", ask="")))
     window.selected()
-    assert window.outline.toPlainText() == "1. Théorème\n" and window.views.currentWidget() is window.outline
-    assert window.make.text() == "Approve and write lecture" and not window.minutes.isEnabled() and "25-minute" in window.status.text()
+    assert window.outline.toPlainText() == "1. Théorème\n" and window.tabs.currentWidget() is window.outline
+    assert window.write.isEnabled() and not window.minutes.isEnabled() and "25 minutes" in window.next.text()
     window.outline.setPlainText("1. Mine\n")
-    window.tree.setCurrentItem(alpha)    # Leaving the section neither loses the edit nor clears the file.
+    window.tree.setCurrentItem(window.tree.topLevelItem(0).child(0))    # Leaving neither loses the edit nor clears the file.
     assert window.outline.toPlainText() == "" and file.read_text() == "1. Mine\n"
-    window.tree.setCurrentItem(beta)
-    assert window.outline.toPlainText() == "1. Mine\n"
-    started = []
-    monkeypatch.setattr(window.process, "start", lambda program, arguments: started.append(arguments[2:]))
-    window.start()
-    assert started[0][:2] == ["write", str(window.folder)] and cli.parser().parse_args(started[0]).effort == "medium"
-    window.close()
-    app.processEvents()
+    window.tree.setCurrentItem(item)
+    assert window.outline.toPlainText() == "1. Mine\n" and item.text(2) == "outline"
+    window.request.setText("--shorter")
+    window.revise()
+    args = cli.parser().parse_args(window.started[-1])
+    assert args.request == "--shorter" and args.folder == window.folder
 
 
-def test_window_reads_the_book_and_edits_notes(book, tmp_path, monkeypatch):
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtCore import QSettings
+def test_window_reads_the_book(window, tmp_path):
     from PySide6.QtWidgets import QApplication
-    from bookdeck.window import Window
-    app = QApplication.instance() or QApplication([])
-    window = Window(QSettings(str(tmp_path/"s.ini"), QSettings.Format.IniFormat))
-    window.settings.setValue("place", str(tmp_path/"elsewhere"))
-    window.load(book)
-    window.show()
-    app.processEvents()
-    viewer, beta = window.viewer, window.tree.topLevelItem(0).child(1)
-    window.tree.setCurrentItem(beta)
-    assert viewer.page.value() == 3 and window.folder.is_relative_to(tmp_path/"elsewhere")
+    window.settings.setValue("place", str(tmp_path/("a-very-long-folder-name-"*8)))
+    viewer, item = window.viewer, beta(window)
+    QApplication.processEvents()
+    assert window.folder.is_relative_to(tmp_path)
+    assert all(dock.minimumSizeHint().width() < 330 for dock in window.docks) and window.minimumSizeHint().width() < 1100
+    assert viewer.page.value() == 3
     viewer.search.setText("running head")
     for step, page in ((1, 3), (1, 4), (-1, 3), (-1, 2), (-1, 1), (-1, 6), (1, 1)):    # Wraps at both ends.
         viewer.find(step)
@@ -355,72 +508,79 @@ def test_window_reads_the_book_and_edits_notes(book, tmp_path, monkeypatch):
     for zoom in range(viewer.zoom.count()):
         viewer.zoom.setCurrentIndex(zoom)
         assert not viewer.image.pixmap().isNull()
-
-    viewer.show_page(2)
     window.mark(first=2)
     assert window.choice()[0] == "2-4"
     window.mark(last=1)
-    assert window.choice()[0] == "1-1" and viewer.page.value() == 2
+    assert window.choice()[0] == "1-1"
     window.tree.setCurrentItem(window.tree.topLevelItem(0).child(0))
     assert window.choice()[1] == "1.1 Alpha"    # Choosing a section replaces the typed pages.
+    window.search.setText("beta")
+    assert not item.isHidden() and not item.parent().isHidden() and window.tree.topLevelItem(1).isHidden()
+    window.search.clear()
+    assert not window.tree.topLevelItem(1).isHidden() and window.recents() == [str(window.pdf)]
 
-    window.tree.setCurrentItem(beta)
-    folder = window.folder
-    (folder/"preview").mkdir(parents=True)
-    (folder/"job.json").write_text(json.dumps(dict(stage="done", book="book.pdf", first=3, minutes=25, audience="a", ask="")))
+
+def test_window_inspects_and_edits_slides(window):
+    item, folder = beta(window), window.folder
+    call = dict(when="now", step="write", connection="OpenAI API", model="m", effort="low", cost=None, used="5 tokens in", note="<b>x")
+    job_file(folder, "done", calls=[call], captions={"p1f1": "Figure 1.1"})
+    for name in ("preview", "figures", "history"):
+        (folder/name).mkdir()
+    for path in ("preview/001.png", "preview/002.png", "figures/p1f1.png"):
+        (folder/path).write_bytes(mathtext.display("x")[0])
     (folder/"deck.json").write_text(deck(slide("A"), slide("B", notes="Old words", pages=(2,))).model_dump_json())
-    for n in (1, 2):
-        mathtext_png = mathtext.display("x")[0]
-        (folder/"preview"/f"{n:03}.png").write_bytes(mathtext_png)
+    shutil.copy(folder/"deck.json", folder/"history"/"deck-01.json")
     (folder/"lecture.pptx").write_bytes(b"x")
     os.utime(folder/"deck.json", (1, 1))
-    window.refresh()
-    assert beta.text(2) == "ready" and window.slides.count() == 2 and not window.update_button.isEnabled()
+    window.selected()
+    assert item.text(2) == "ready" and window.slides.count() == 2 and window.tabs.currentWidget() is window.slides
+    assert not window.update_action.isEnabled() and window.check.isEnabled()
+    record = window.record.toPlainText()
+    assert "5 tokens in" in record and "<b>x" in record and "deck-01.json" in record and "OpenAI usage" in record
+
     window.slides.setCurrentRow(1)
-    assert window.notes.toPlainText() == "Old words" and viewer.page.value() == 4
+    assert window.notes.toPlainText() == "Old words" and window.viewer.page.value() == 4
     window.notes.setPlainText("New words")
-    saved = [s.notes for s in Job(folder).deck().slides]
-    assert saved == ["Spoken words.", "New words"] and window.update_button.isEnabled()
-    window.refresh()    # Clearing the list must not write empty notes.
-    assert [s.notes for s in Job(folder).deck().slides] == saved and window.notes.isReadOnly()
-    started = []
-    monkeypatch.setattr(window.process, "start", lambda program, arguments: started.append(arguments[2:]))
-    window.density.setCurrentText("Concise")
-    window.model.setCurrentText("Cheaper (Sonnet)")
-    window.start()
-    args = cli.parser().parse_args(started[0])
-    assert args.redo and "concise" in args.ask and "sonnet" in args.model
-    window.close()
-    app.processEvents()
+    saved = lambda: [(s.title, s.notes) for s in Job(folder).deck().slides]
+    assert saved() == [("A", "Spoken words."), ("B", "New words")] and window.update_action.isEnabled()
+    text = window.source.toPlainText()
+    window.source.setPlainText(text.replace('"B"', '"Better"'))
+    assert saved()[1] == ("Better", "New words")
+    for broken in ("{", "[]", text.replace('"content"', '"poster"')):
+        window.source.setPlainText(broken)
+        assert "Not saved" in window.fault.text() and saved()[1][0] == "Better"
+    window.refresh()    # Keeps the selected slide, and showing it is not an edit.
+    assert window.slides.currentRow() == 1 and saved()[1] == ("Better", "New words")
+
+    window.figures.setCurrentRow(0)
+    assert window.viewer.page.value() == 3
+    window.figures.itemDoubleClicked.emit(window.figures.item(0))
+    assert "p1f1" in window.request.text()
+    window.restore("deck-01.json")
+    assert window.started[-1] == ["restore", str(folder), "deck-01.json"]
+    window.start("outline")
+    assert cli.parser().parse_args(window.started[-1]).redo
 
 
-def test_window(book, tmp_path, monkeypatch):
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtCore import QSettings
-    from PySide6.QtWidgets import QApplication
-    from bookdeck.window import Window
-    app = QApplication.instance() or QApplication([])
-    window = Window(QSettings(str(tmp_path/"s.ini"), QSettings.Format.IniFormat))
-    assert not window.make.isEnabled()
-    window.load(book)
-    window.tree.setCurrentItem(window.tree.topLevelItem(0).child(1))
-    assert window.choice() == ("3-4", "1.2 Beta") and window.make.isEnabled()
-    started = []
-    monkeypatch.setattr(window.process, "start", lambda program, arguments: started.append(arguments))
-    window.start()
-    args = cli.parser().parse_args(started[0][2:])
-    assert args.command == "outline" and args.pages == "3-4" and args.name == "1.2 Beta" and args.minutes == 50
-    window.folder.mkdir(parents=True)
-    (window.folder/"job.json").write_text(json.dumps(dict(stage="written", minutes=25, audience="a", ask="")))
-    window.refresh()
-    assert window.make.text() == "Continue lecture"
-    window.start()
-    assert started[1][2:4] == ["write", str(window.folder)]
-    (window.folder/"job.json").write_text(json.dumps(dict(stage="prepared", minutes=25, audience="a", ask="")))
-    window.approve.setChecked(False)
-    window.start()
-    args = cli.parser().parse_args(started[2][2:])
-    assert args.command == "make" and args.minutes == 25
-    window.close()
-    app.processEvents()
+def test_connection_dialog(window, ring, monkeypatch):
+    from bookdeck.connection import Connection
+    dialog = Connection(window, "openai", window.session)
+    dialog.key.setText("sk-ant-wrong")
+    dialog.store()
+    assert "another company" in dialog.status.text() and not (ring/"OPENAI_API_KEY").exists()
+    dialog.key.setText("sk-good")
+    dialog.store()
+    assert (ring/"OPENAI_API_KEY").read_text() == "sk-good" and dialog.key.text() == ""
+    dialog.choices["api"].setChecked(True)
+    assert "No key yet" in dialog.status.text()
+    dialog.key.setText("sk-ant-session")
+    dialog.hold()
+    assert window.session == {"ANTHROPIC_API_KEY": "sk-ant-session"}
+    window.use_connection("openai", ["gpt-9", "gpt-8"])
+    beta(window)
+    window.start("outline")
+    args = cli.parser().parse_args(window.started[-1])
+    assert args.backend == "openai" and args.model == "gpt-9"
+    assert "session" not in " ".join(window.started[-1])
+    assert window.process.processEnvironment().value("ANTHROPIC_API_KEY") == "sk-ant-session"
+    dialog.reject()

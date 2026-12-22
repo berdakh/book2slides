@@ -2,7 +2,7 @@
 import pymupdf
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QImage, QPainter, QColor, QPixmap
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QVBoxLayout, QWidget
 
 from bookdeck import source
 
@@ -13,7 +13,7 @@ class Viewer(QWidget):
     def __init__(self):
         super().__init__()
         self.doc, self.hits, self.hit, self.term = None, [], -1, ""
-        self.page = QSpinBox(minimum=1, maximum=1, prefix="PDF page ")
+        self.page = QSpinBox(minimum=1, maximum=1, prefix="Page ")
         self.page.setKeyboardTracking(False)
         self.page.valueChanged.connect(self.turned)
         self.zoom = QComboBox()
@@ -26,14 +26,16 @@ class Viewer(QWidget):
         self.area = QScrollArea(widgetResizable=True)
         self.area.setWidget(self.image)
         self.area.viewport().installEventFilter(self)
+        for widget in (self.page, self.search, self.zoom):    # Let the pane be narrow.
+            widget.setMinimumWidth(60)
+            widget.setSizePolicy(QSizePolicy.Policy.Ignored if widget is not self.zoom else QSizePolicy.Policy.Maximum, widget.sizePolicy().verticalPolicy())
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
         back, forward, before, after, first, last, other = self.buttons = [
             self.button("‹", lambda: self.page.stepDown(), "Previous page"), self.button("›", lambda: self.page.stepUp(), "Next page"),
-            self.button("Previous", lambda: self.find(-1), "Previous match"), self.button("Next", lambda: self.find(1), "Next match"),
+            self.button("▲", lambda: self.find(-1), "Previous match"), self.button("▼", lambda: self.find(1), "Next match"),
             self.button("Start here", lambda: self.start_here.emit(self.page.value()), "Teach from this page"),
             self.button("End here", lambda: self.end_here.emit(self.page.value()), "Teach up to this page"),
-            self.button("Open in PDF app", self.open_file.emit, "Open the whole book in your usual PDF program")]
+            self.button("PDF app", self.open_file.emit, "Open the whole book in your usual PDF program")]
         for widgets, wide in (((back, self.page, forward, self.zoom), self.page), ((self.search, before, after), self.search)):
             row = QHBoxLayout()
             for widget in widgets:
@@ -43,6 +45,7 @@ class Viewer(QWidget):
         layout.addWidget(self.area, 1)
         row = QHBoxLayout()
         for widget in (first, last, other):
+            widget.setMinimumWidth(50)
             row.addWidget(widget)
         layout.addLayout(row)
         self.found.hide()

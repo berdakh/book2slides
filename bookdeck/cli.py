@@ -41,9 +41,16 @@ def parser():
     revise.add_argument("request", help='for example "split slide 9 and add a numeric example"')
     build = commands.add_parser("build", help="rebuild the PowerPoint after editing deck.json (no model call)")
     build.add_argument("folder", type=Path)
-    for command in (make, outline, write, revise):
-        command.add_argument("--with", dest="backend", choices=("auto", "claude-code", "api"), default="auto",
-                             help="Claude Code login or API key (default: Claude Code when installed)")
+    review = commands.add_parser("review", help="check a finished lecture against the book once more")
+    review.add_argument("folder", type=Path)
+    restore = commands.add_parser("restore", help="go back to an earlier version of the slides (no model call)")
+    restore.add_argument("folder", type=Path)
+    restore.add_argument("version", help="a file in the lecture's history folder, for example deck-02.json")
+    models = commands.add_parser("models", help="test a connection and list its models")
+    models.add_argument("backend", choices=("claude-code", "api", "openai"))
+    for command in (make, outline, write, revise, review):
+        command.add_argument("--with", dest="backend", choices=("auto", "claude-code", "api", "openai"), default="auto",
+                             help="Claude Code login, Claude API key or OpenAI API key (default: Claude Code when installed)")
         command.add_argument("--model", default=author.MODEL)
         command.add_argument("--effort", default="medium", choices=("low", "medium", "high", "xhigh", "max"))
     return root
@@ -65,6 +72,15 @@ def run(args):
         return
     if args.command == "build":
         existing(args.folder).finish()
+        return
+    if args.command == "models":
+        print("\n".join(author.models(args.backend)))
+        return
+    if args.command == "restore":
+        existing(args.folder).restore(args.version)
+        return
+    if args.command == "review":
+        existing(args.folder).check(author.backend(args.backend, args.model, args.effort))
         return
     if args.command == "revise":
         job = existing(args.folder)
