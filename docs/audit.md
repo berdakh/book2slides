@@ -42,5 +42,5 @@ Video stays with SlideStudio, which reads the speaker notes.
 
 ## Not carried over
 
-Moodle packages, flashcards, simulations, local Ollama models, Markdown/Beamer export and OpenAI models exist only in the old
-workflow. Nothing has been removed.
+Moodle packages, flashcards, simulations, local Ollama models, Markdown/Beamer export and OpenAI models existed only in the old
+workflow. It was removed in 5.0; its last version is commit `58df544`.
